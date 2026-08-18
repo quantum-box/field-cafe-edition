@@ -1,0 +1,54 @@
+[tools]
+node = "24"
+rust = "stable"
+
+[tasks.setup]
+description = "Install frontend dependencies and fetch Rust dependencies"
+run = """
+npm --prefix desktop ci
+cargo fetch
+cargo fetch --manifest-path desktop/src-tauri/Cargo.toml
+"""
+
+[tasks."api:dev"]
+description = "Start the Rust API on 127.0.0.1:8080"
+run = "cargo run --bin field-cafe-api"
+
+[tasks."api:test"]
+description = "Format-check, lint, and test the Rust API"
+run = """
+cargo fmt -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+"""
+
+[tasks."desktop:dev"]
+description = "Start the React/Vite development server"
+dir = "desktop"
+run = "npm run dev"
+
+[tasks."desktop:test"]
+description = "Type-check and test the React UI"
+dir = "desktop"
+run = """
+npm run type-check
+npm run test
+"""
+
+[tasks."desktop:build"]
+description = "Build the React UI"
+dir = "desktop"
+run = "npm run build"
+
+[tasks."tauri:dev"]
+description = "Start the Tauri desktop application"
+dir = "desktop"
+run = "npm run tauri:dev"
+
+[tasks."tauri:check"]
+description = "Check the Tauri Rust crate"
+run = "cargo check --manifest-path desktop/src-tauri/Cargo.toml"
+
+[tasks.check]
+description = "Run the lightweight project quality checks"
+depends = ["api:test", "desktop:test", "desktop:build", "tauri:check"]

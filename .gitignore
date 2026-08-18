@@ -1,0 +1,21 @@
+/target/
+**/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/*.tsbuildinfo
+
+# Local environment overrides
+.env
+.env.*
+!.env.example
+!desktop/.env.example
+
+# Local editor and OS files
+.DS_Store
+.idea/
+.vscode/
+
+# Local test artifacts
+.playwright-mcp/
+coverage/
