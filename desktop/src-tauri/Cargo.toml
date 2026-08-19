@@ -1,6 +1,6 @@
 [package]
 name = "field-cafe-edition-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "Field Cafe Edition desktop application"
 authors = ["Quantum Box"]
 edition = "2021"
