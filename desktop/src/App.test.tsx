@@ -15,55 +15,88 @@ function healthResponse() {
   })
 }
 
-test('shows the reception form when the API health check succeeds', async () => {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(healthResponse())
-
+async function renderConnected() {
   render(<App />)
+  await screen.findByText('受付できます')
+}
 
-  expect(await screen.findByText('受付API 稼働中')).toBeInTheDocument()
-  expect(screen.getByRole('heading', { name: '本日の受付' })).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: /受付を完了する/ })).toBeDisabled()
+function chooseCourse(size: 1 | 2) {
+  fireEvent.click(screen.getByLabelText(new RegExp(`愛犬 ${size}頭`)))
+  fireEvent.click(screen.getByRole('button', { name: /次へ進む/ }))
+}
+
+function fillOwner() {
+  fireEvent.change(screen.getByLabelText(/お名前 必須/), { target: { value: '山田 花子' } })
+  fireEvent.change(screen.getByLabelText(/ふりがな 必須/), { target: { value: 'やまだ はなこ' } })
+  fireEvent.change(screen.getByLabelText(/電話番号 必須/), { target: { value: '090-1234-5678' } })
+}
+
+test('starts with a simple self check-in course step', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(healthResponse())
+  await renderConnected()
+
+  expect(screen.getByRole('heading', { name: 'ドッグラン受付' })).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: '利用コースを選ぶ' })).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: 'あなたの受付票' })).toBeInTheDocument()
+  expect(screen.getByText('選択すると印字されます')).toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: /次へ進む/ }))
+  expect(screen.getByRole('alert')).toHaveTextContent('愛犬の頭数を選んでください')
 })
 
-test('adds a second dog when the two-dog course is selected', async () => {
+test('prints entered details onto the receipt as each step is completed', async () => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(healthResponse())
-  render(<App />)
+  await renderConnected()
 
-  await screen.findByText('受付API 稼働中')
-  fireEvent.click(screen.getByLabelText(/犬 2頭/))
+  chooseCourse(2)
+  expect(screen.getByText('2,600円 / 飲食利用券込み')).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: 'お客さま情報' })).toBeInTheDocument()
 
-  expect(screen.getByText('02', { selector: '.dog-card legend' })).toBeInTheDocument()
-  expect(screen.getAllByText('2,600円')).toHaveLength(2)
+  fillOwner()
+  expect(screen.getByText('山田 花子', { selector: '.receipt-entry strong' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: /次へ進む/ }))
+
+  expect(screen.getByRole('heading', { name: '愛犬について' })).toBeInTheDocument()
+  expect(screen.getAllByLabelText(/愛犬のお名前 必須/)).toHaveLength(2)
 })
 
-test('submits a one-dog reception and shows the issued number', async () => {
+test('lets a guest return to a completed step from the receipt', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(healthResponse())
+  await renderConnected()
+
+  chooseCourse(1)
+  fillOwner()
+  fireEvent.click(screen.getByRole('button', { name: /次へ進む/ }))
+  fireEvent.click(screen.getAllByRole('button', { name: '変更' })[0])
+
+  expect(screen.getByRole('heading', { name: '利用コースを選ぶ' })).toBeInTheDocument()
+  expect(screen.getByLabelText(/愛犬 1頭/)).toBeChecked()
+})
+
+test('submits the completed self check-in and shows the issued number', async () => {
   const fetchMock = vi.spyOn(globalThis, 'fetch')
   fetchMock
     .mockResolvedValueOnce(healthResponse())
     .mockResolvedValueOnce(
       new Response(
-        JSON.stringify({
-          receptionId: 1,
-          status: 'accepted',
-          dogCount: 1,
-          totalAmount: 1600,
-        }),
+        JSON.stringify({ receptionId: 1, status: 'accepted', dogCount: 1, totalAmount: 1600 }),
         { status: 201, headers: { 'Content-Type': 'application/json' } },
       ),
     )
 
-  render(<App />)
-  await screen.findByText('受付API 稼働中')
+  await renderConnected()
+  chooseCourse(1)
+  fillOwner()
+  fireEvent.click(screen.getByRole('button', { name: /次へ進む/ }))
 
-  fireEvent.change(screen.getByLabelText(/氏名 必須/), { target: { value: '山田 花子' } })
-  fireEvent.change(screen.getByLabelText(/ふりがな 必須/), { target: { value: 'やまだ はなこ' } })
-  fireEvent.change(screen.getByLabelText(/電話番号 必須/), { target: { value: '090-1234-5678' } })
-  fireEvent.change(screen.getByLabelText(/愛犬名 必須/), { target: { value: 'モカ' } })
+  fireEvent.change(screen.getByLabelText(/愛犬のお名前 必須/), { target: { value: 'モカ' } })
   fireEvent.change(screen.getByLabelText(/犬種 必須/), { target: { value: 'トイプードル' } })
-  screen.getAllByRole('checkbox').forEach((checkbox) => fireEvent.click(checkbox))
+  fireEvent.click(screen.getByRole('button', { name: /次へ進む/ }))
 
-  fireEvent.click(screen.getByRole('button', { name: /受付を完了する/ }))
+  screen.getAllByRole('checkbox').forEach((checkbox) => fireEvent.click(checkbox))
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
 
   expect(await screen.findByText('RCP-0001')).toBeInTheDocument()
+  expect(screen.getByText(/この画面をスタッフへお見せください/)).toBeInTheDocument()
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
 })
