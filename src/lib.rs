@@ -1,18 +1,31 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+//! HTTP surface of the Field Cafe API.
+//!
+//! The app is a thin front for TACHYON Field. Anything two TACHYON apps would
+//! otherwise each implement — the menu, carts, consumer orders, the customer
+//! ledger — lives in Field and is reached through [`field::FieldClient`]. What
+//! stays here is what only this cafe has: the shape of its screens, the dog run
+//! reception, and the encodings Field has no field for yet.
+
+pub mod config;
+pub mod field;
+pub mod gateway;
+pub mod menu;
+pub mod orders;
+pub mod reception;
 
 use axum::{
-    extract::{rejection::JsonRejection, Json},
-    http::{header, HeaderValue, Method, StatusCode},
-    response::{IntoResponse, Response},
-    routing::{get, post},
-    Router,
+    http::{header, HeaderValue, Method},
+    routing::{delete, get, patch, post},
+    Json, Router,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tower_http::{
     cors::CorsLayer,
     trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer},
 };
 use tracing::Level;
+
+pub use gateway::AppState;
 
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
@@ -20,78 +33,53 @@ pub struct HealthResponse {
     pub service: &'static str,
 }
 
-const ONE_DOG_AMOUNT: u32 = 1_600;
-const TWO_DOG_AMOUNT: u32 = 2_600;
-const REQUIRED_RULE_COUNT: usize = 4;
+pub fn app(state: AppState) -> Router {
+    let allowed_origins = state
+        .config
+        .allowed_origins()
+        .unwrap_or_else(|_| Vec::new());
 
-/// Reception records are intentionally process-local for this first vertical
-/// slice. There is no database or file persistence behind this counter.
-static NEXT_RECEPTION_ID: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReceptionRequest {
-    pub owner: Owner,
-    pub dogs: Vec<Dog>,
-    pub confirmed_rules: Vec<String>,
+    router_with_origins(state, allowed_origins)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Owner {
-    pub name: String,
-    pub name_kana: String,
-    pub phone: String,
-    pub email: Option<String>,
-    pub address: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Dog {
-    pub name: String,
-    pub breed: String,
-    pub age_years: u8,
-    pub sex: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReceptionResponse {
-    pub reception_id: u64,
-    pub status: &'static str,
-    pub dog_count: usize,
-    pub total_amount: u32,
-}
-
-#[derive(Debug, Serialize)]
-struct ErrorResponse {
-    error: &'static str,
-    message: String,
-}
-
-pub fn app() -> Router {
-    let allowed_origins = [
-        HeaderValue::from_static("http://127.0.0.1:5173"),
-        HeaderValue::from_static("http://localhost:5173"),
-        HeaderValue::from_static("http://tauri.localhost"),
-        HeaderValue::from_static("tauri://localhost"),
-    ];
-
+/// Split out so startup can fail loudly on an unusable origin list while
+/// [`app`] stays convenient for tests.
+pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -> Router {
     Router::new()
         .route("/healthz", get(health))
-        .route("/v1/receptions", post(create_reception))
+        .route("/v1/receptions", post(reception::create_reception))
+        // What a guest sees on their phone, and what a staff member taps.
+        .route("/v1/menu", get(menu::get_menu))
+        // The manager's view of the same menu, plus its ERP master edits.
+        .route("/v1/menu/items", get(menu::list_menu_items))
+        .route("/v1/menu/items", post(menu::create_menu_item))
+        .route("/v1/menu/items/{item_id}", patch(menu::update_menu_item))
+        .route("/v1/menu/items/{item_id}", delete(menu::delete_menu_item))
+        .route("/v1/orders", get(orders::list_orders))
+        .route("/v1/orders", post(orders::place_order))
+        .route("/v1/orders/{order_id}", get(orders::get_order))
+        .route(
+            "/v1/orders/{order_id}/{transition}",
+            post(orders::advance_order),
+        )
         .layer(
             CorsLayer::new()
                 .allow_origin(allowed_origins)
-                .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-                .allow_headers([header::CONTENT_TYPE]),
+                .allow_methods([
+                    Method::GET,
+                    Method::POST,
+                    Method::PATCH,
+                    Method::DELETE,
+                    Method::OPTIONS,
+                ])
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]),
         )
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().include_headers(false))
                 .on_response(DefaultOnResponse::new().level(Level::INFO)),
         )
+        .with_state(state)
 }
 
 async fn health() -> Json<HealthResponse> {
@@ -101,77 +89,10 @@ async fn health() -> Json<HealthResponse> {
     })
 }
 
-async fn create_reception(payload: Result<Json<ReceptionRequest>, JsonRejection>) -> Response {
-    let request = match payload {
-        Ok(Json(request)) => request,
-        Err(rejection) => {
-            return invalid_reception(format!("invalid JSON request: {rejection}"));
-        }
-    };
-
-    if let Err(message) = validate_reception(&request) {
-        return invalid_reception(message);
-    }
-
-    let dog_count = request.dogs.len();
-    let total_amount = match dog_count {
-        1 => ONE_DOG_AMOUNT,
-        2 => TWO_DOG_AMOUNT,
-        _ => unreachable!("validate_reception accepts only one or two dogs"),
-    };
-    let reception_id = NEXT_RECEPTION_ID.fetch_add(1, Ordering::Relaxed);
-
-    (
-        StatusCode::CREATED,
-        Json(ReceptionResponse {
-            reception_id,
-            status: "accepted",
-            dog_count,
-            total_amount,
-        }),
-    )
-        .into_response()
-}
-
-fn validate_reception(request: &ReceptionRequest) -> Result<(), String> {
-    match request.dogs.len() {
-        1 | 2 => {}
-        count => {
-            return Err(format!(
-                "dogs must contain 1 or 2 entries (received {count})"
-            ))
-        }
-    }
-
-    if request.owner.name.trim().is_empty() {
-        return Err("owner.name must not be empty".to_owned());
-    }
-    if request.owner.phone.trim().is_empty() {
-        return Err("owner.phone must not be empty".to_owned());
-    }
-    if request.confirmed_rules.len() < REQUIRED_RULE_COUNT {
-        return Err(format!(
-            "confirmedRules must contain at least {REQUIRED_RULE_COUNT} entries"
-        ));
-    }
-
-    Ok(())
-}
-
-fn invalid_reception(message: impl Into<String>) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(ErrorResponse {
-            error: "invalid_reception",
-            message: message.into(),
-        }),
-    )
-        .into_response()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{config::RuntimeConfig, field::FieldClient};
     use axum::{
         body::Body,
         http::{header, Request, StatusCode},
@@ -180,9 +101,17 @@ mod tests {
     use serde_json::json;
     use tower::ServiceExt;
 
+    /// Points at a port nothing listens on: these cases never reach Field.
+    fn test_state() -> AppState {
+        AppState::new(
+            RuntimeConfig::default(),
+            FieldClient::new("http://127.0.0.1:1".to_owned()).expect("client should build"),
+        )
+    }
+
     #[tokio::test]
     async fn health_reports_the_service_status() {
-        let response = app()
+        let response = app(test_state())
             .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -196,7 +125,7 @@ mod tests {
 
     #[tokio::test]
     async fn accepts_one_dog_at_the_single_dog_price() {
-        let response = app()
+        let response = app(test_state())
             .oneshot(
                 Request::post("/v1/receptions")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -217,7 +146,7 @@ mod tests {
 
     #[tokio::test]
     async fn accepts_two_dogs_at_the_bundle_price() {
-        let response = app()
+        let response = app(test_state())
             .oneshot(
                 Request::post("/v1/receptions")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -240,7 +169,7 @@ mod tests {
             (0, "dogs must contain 1 or 2 entries"),
             (3, "dogs must contain 1 or 2 entries"),
         ] {
-            let response = app()
+            let response = app(test_state())
                 .oneshot(
                     Request::post("/v1/receptions")
                         .header(header::CONTENT_TYPE, "application/json")
@@ -263,7 +192,7 @@ mod tests {
         let mut request = valid_request(1);
         request["owner"]["name"] = json!("   ");
 
-        let response = app()
+        let response = app(test_state())
             .oneshot(
                 Request::post("/v1/receptions")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -285,7 +214,7 @@ mod tests {
         let mut request = valid_request(1);
         request["owner"]["phone"] = json!("  ");
 
-        let response = app()
+        let response = app(test_state())
             .oneshot(
                 Request::post("/v1/receptions")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -307,7 +236,7 @@ mod tests {
         let mut request = valid_request(1);
         request["confirmedRules"] = json!(["rule-1", "rule-2", "rule-3"]);
 
-        let response = app()
+        let response = app(test_state())
             .oneshot(
                 Request::post("/v1/receptions")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -326,7 +255,7 @@ mod tests {
 
     #[tokio::test]
     async fn cors_allows_post_json_requests() {
-        let response = app()
+        let response = app(test_state())
             .oneshot(
                 Request::builder()
                     .method("OPTIONS")
@@ -387,5 +316,77 @@ mod tests {
             "dogs": dogs,
             "confirmedRules": ["rule-1", "rule-2", "rule-3", "rule-4"]
         })
+    }
+
+    #[tokio::test]
+    async fn menu_reads_need_a_configured_tenant_before_anything_else() {
+        // Without FIELD_CAFE_OPERATOR_ID there is no tenant to ask, and the
+        // answer must say so rather than time out against Field.
+        let response = app(test_state())
+            .oneshot(Request::get("/v1/menu").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"], "field_not_configured");
+    }
+
+    #[tokio::test]
+    async fn an_empty_order_is_rejected_without_calling_field() {
+        let state = AppState::new(
+            RuntimeConfig {
+                operator_id: Some("tn_test".to_owned()),
+                store_token: Some("store-token".to_owned()),
+                ..RuntimeConfig::default()
+            },
+            FieldClient::new("http://127.0.0.1:1".to_owned()).expect("client should build"),
+        );
+
+        let response = app(state)
+            .oneshot(
+                Request::post("/v1/orders")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "sessionId": "session-1",
+                            "channel": "self",
+                            "items": []
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"], "invalid_request");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_order_transition_never_reaches_field() {
+        let state = AppState::new(
+            RuntimeConfig {
+                operator_id: Some("tn_test".to_owned()),
+                store_token: Some("store-token".to_owned()),
+                ..RuntimeConfig::default()
+            },
+            FieldClient::new("http://127.0.0.1:1".to_owned()).expect("client should build"),
+        );
+
+        let response = app(state)
+            .oneshot(
+                Request::post("/v1/orders/co_1/serve")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }
