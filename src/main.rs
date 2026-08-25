@@ -1,12 +1,10 @@
-use std::{env, net::SocketAddr};
-
-use anyhow::{Context, Result};
-use field_cafe_edition::app;
+use anyhow::{anyhow, Context, Result};
+use field_cafe_edition::{
+    config::RuntimeConfig, field::FieldClient, router_with_origins, AppState,
+};
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
-
-const DEFAULT_ADDRESS: &str = "127.0.0.1:8080";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -17,16 +15,22 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let address = env::var("FIELD_CAFE_API_ADDR").unwrap_or_else(|_| DEFAULT_ADDRESS.to_owned());
-    let address: SocketAddr = address
-        .parse()
-        .with_context(|| format!("invalid FIELD_CAFE_API_ADDR: {address}"))?;
+    let config = RuntimeConfig::from_env().map_err(|error| anyhow!(error))?;
+    // An unusable origin list shows up in the UI as a bare connection failure,
+    // with the reason only in the browser console, so it stops startup here.
+    let allowed_origins = config.allowed_origins().map_err(|error| anyhow!(error))?;
+    let field = FieldClient::new(config.field_api_base_url.clone())
+        .context("failed to build the TACHYON Field HTTP client")?;
+    let address = config.bind_addr;
+    let field_api_base_url = config.field_api_base_url.clone();
+    let state = AppState::new(config, field);
+
     let listener = TcpListener::bind(address)
         .await
         .with_context(|| format!("failed to bind API server to {address}"))?;
 
-    info!(%address, "Field Cafe API listening");
-    axum::serve(listener, app())
+    info!(%address, field_api = %field_api_base_url, "Field Cafe API listening");
+    axum::serve(listener, router_with_origins(state, allowed_origins))
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("API server stopped unexpectedly")?;

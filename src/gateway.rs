@@ -1,0 +1,229 @@
+//! Shared plumbing between the HTTP surface and TACHYON Field.
+//!
+//! The desktop and phone UIs never talk to Field directly: the browser has no
+//! way to hold a Field token safely, and CORS on `tachyon-field-api` does not
+//! know about this app. Every call arrives here first, gains tenant context,
+//! and goes out under a single client.
+
+use std::sync::Arc;
+
+use axum::{
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::Serialize;
+
+use crate::{
+    config::RuntimeConfig,
+    field::{FieldClient, FieldCredentials, FieldError},
+};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<RuntimeConfig>,
+    pub field: FieldClient,
+}
+
+impl AppState {
+    pub fn new(config: RuntimeConfig, field: FieldClient) -> Self {
+        Self {
+            config: Arc::new(config),
+            field,
+        }
+    }
+}
+
+/// Owned form of [`FieldCredentials`], resolved once per request.
+pub struct CallerCredentials {
+    authorization: String,
+    operator_id: String,
+    platform_id: Option<String>,
+}
+
+impl CallerCredentials {
+    pub fn as_field(&self) -> FieldCredentials<'_> {
+        FieldCredentials {
+            authorization: &self.authorization,
+            operator_id: &self.operator_id,
+            platform_id: self.platform_id.as_deref(),
+        }
+    }
+}
+
+/// Works out who this request acts as upstream.
+///
+/// A staff member's bearer is forwarded verbatim so Field applies that person's
+/// permissions. A guest ordering from their own phone has no bearer at all —
+/// no `/v1/storekit/*` route is anonymous — so the store's configured token
+/// stands in for them.
+pub fn resolve_credentials(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<CallerCredentials, ApiError> {
+    let operator_id = state.config.operator_id.clone().ok_or_else(|| {
+        ApiError::not_configured(
+            "FIELD_CAFE_OPERATOR_ID が未設定のため TACHYON Field に接続できません",
+        )
+    })?;
+
+    let forwarded = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+
+    let authorization = match forwarded {
+        Some(authorization) => authorization,
+        None => {
+            let token = state.config.store_token.clone().ok_or_else(|| {
+                ApiError::not_configured(
+                    "FIELD_CAFE_STORE_TOKEN が未設定のため、お客さまからの注文を受け付けられません",
+                )
+            })?;
+            format!("Bearer {token}")
+        }
+    };
+
+    Ok(CallerCredentials {
+        authorization,
+        operator_id,
+        platform_id: state.config.platform_id.clone(),
+    })
+}
+
+#[derive(Debug, Serialize)]
+struct ErrorBody {
+    error: &'static str,
+    message: String,
+}
+
+#[derive(Debug)]
+pub struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiError {
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_request",
+            message: message.into(),
+        }
+    }
+
+    /// The operator has not finished wiring this app to Field. It is a
+    /// deployment state, not a caller mistake, so it does not read as a 4xx.
+    pub fn not_configured(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "field_not_configured",
+            message: message.into(),
+        }
+    }
+}
+
+impl From<FieldError> for ApiError {
+    fn from(error: FieldError) -> Self {
+        let (status, code) = match &error {
+            FieldError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "field_unauthorized"),
+            FieldError::Forbidden(_) => (StatusCode::FORBIDDEN, "field_forbidden"),
+            FieldError::NotFound(_) => (StatusCode::NOT_FOUND, "field_not_found"),
+            FieldError::BadRequest(_) => (StatusCode::BAD_REQUEST, "field_rejected_request"),
+            FieldError::Transport(_) => (StatusCode::BAD_GATEWAY, "field_unavailable"),
+        };
+
+        Self {
+            status,
+            code,
+            message: error.to_string(),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(ErrorBody {
+                error: self.code,
+                message: self.message,
+            }),
+        )
+            .into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{header, HeaderValue};
+
+    fn state_with(operator_id: Option<&str>, store_token: Option<&str>) -> AppState {
+        AppState::new(
+            RuntimeConfig {
+                operator_id: operator_id.map(str::to_owned),
+                store_token: store_token.map(str::to_owned),
+                ..RuntimeConfig::default()
+            },
+            FieldClient::new("http://127.0.0.1:1".to_owned()).expect("client should build"),
+        )
+    }
+
+    #[test]
+    fn forwards_a_signed_in_staff_bearer() {
+        let state = state_with(Some("tn_test"), Some("store-token"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer staff-token"),
+        );
+
+        let credentials = resolve_credentials(&state, &headers).expect("staff bearer is enough");
+        assert_eq!(credentials.as_field().authorization, "Bearer staff-token");
+        assert_eq!(credentials.as_field().operator_id, "tn_test");
+    }
+
+    #[test]
+    fn falls_back_to_the_store_token_for_a_guest() {
+        let state = state_with(Some("tn_test"), Some("store-token"));
+
+        let credentials =
+            resolve_credentials(&state, &HeaderMap::new()).expect("the store token stands in");
+        assert_eq!(credentials.as_field().authorization, "Bearer store-token");
+    }
+
+    /// `CallerCredentials` deliberately has no `Debug`, so it cannot be
+    /// unwrapped out of an error case: a bearer must not reach a panic message
+    /// or a log line.
+    fn expect_error(result: Result<CallerCredentials, ApiError>) -> ApiError {
+        match result {
+            Ok(_) => panic!("expected the request to be refused"),
+            Err(error) => error,
+        }
+    }
+
+    #[test]
+    fn refuses_to_guess_the_tenant() {
+        let error = expect_error(resolve_credentials(
+            &state_with(None, Some("store-token")),
+            &HeaderMap::new(),
+        ));
+
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn a_guest_order_without_a_store_token_is_a_deployment_problem() {
+        let error = expect_error(resolve_credentials(
+            &state_with(Some("tn_test"), None),
+            &HeaderMap::new(),
+        ));
+
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(error.code, "field_not_configured");
+    }
+}

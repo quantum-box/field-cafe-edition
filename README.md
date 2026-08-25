@@ -11,8 +11,15 @@ CourseBoard と同じく、Rust API と React/Vite UI を分離し、UI を Taur
 - `desktop/src-tauri/`: Tauri v2 のネイティブシェル
 - `docs/src/tasks/`: 実装タスクと設計メモ
 
-現時点では API の `GET /healthz` と、UI からその状態を確認する最小画面だけを
-実装しています。認証、永続化、業務 API、配布設定は今後追加します。
+1台の端末をお客さまとスタッフで共有します。お客さまはモバイルオーダーと
+ドッグラン受付を、スタッフは注文入力・注文状況・メニュー管理を使います。
+
+メニュー、カート、注文、注文ステータス、顧客は本アプリで保持せず、
+**TACHYON Field** を正とします。Rust API は Field への薄い前面であり、
+ブラウザから Field を直接呼ぶことはありません。スタッフの操作はリクエストの
+bearer をそのまま Field へ転送し、お客さまの注文は店舗トークンで代理呼び出しします。
+
+認証、永続化、配布設定は今後追加します。
 
 ## 必要なツール
 
@@ -26,6 +33,13 @@ CourseBoard と同じく、Rust API と React/Vite UI を分離し、UI を Taur
 mise install
 mise run setup
 ```
+
+## 設定
+
+`.env.example` と `desktop/.env.example` をそれぞれ `.env` へ複写して埋めます。
+API 側は接続先の Field、テナント (`FIELD_CAFE_OPERATOR_ID`)、お客さまの注文に使う
+店舗トークン (`FIELD_CAFE_STORE_TOKEN`) を指定します。未設定のままでも起動しますが、
+メニューと注文の画面は「TACHYON Field に接続できません」と表示します。
 
 ## 開発
 
@@ -52,3 +66,8 @@ mise run check
 ```
 
 個別には `api:test`、`desktop:test`、`desktop:build`、`tauri:check` を利用できます。
+
+## 設計メモ
+
+- [モバイルオーダーとメニューシステム](docs/src/tasks/in-progress/mobile-order-menu-system/design.md)
+  に、Field との境界と、Field 側に足りていない機能をまとめています。
