@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use crate::{
     config::RuntimeConfig,
+    db::Db,
     field::{FieldClient, FieldCredentials, FieldError},
 };
 
@@ -23,13 +24,16 @@ use crate::{
 pub struct AppState {
     pub config: Arc<RuntimeConfig>,
     pub field: FieldClient,
+    /// 愛犬と来場受付だけを持つ。お客さま本体は Field 側にある。
+    pub pool: Db,
 }
 
 impl AppState {
-    pub fn new(config: RuntimeConfig, field: FieldClient) -> Self {
+    pub fn new(config: RuntimeConfig, field: FieldClient, pool: Db) -> Self {
         Self {
             config: Arc::new(config),
             field,
+            pool,
         }
     }
 }
@@ -99,11 +103,14 @@ struct ErrorBody {
     message: String,
 }
 
+/// 来場者が読むのは店頭端末の画面なので、`message` は必ず日本語にする。
+/// serde や sqlx の英語メッセージは `source` に入れてログにだけ残す。
 #[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    source: Option<anyhow::Error>,
 }
 
 impl ApiError {
@@ -112,7 +119,43 @@ impl ApiError {
             status: StatusCode::BAD_REQUEST,
             code: "invalid_request",
             message: message.into(),
+            source: None,
         }
+    }
+
+    /// 受付内容そのものが要件を満たしていない場合。
+    pub fn invalid_reception(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_reception",
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "not_found",
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    pub fn internal(source: impl Into<anyhow::Error>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal_error",
+            message: "サーバ側で問題が発生しました。しばらくしてからもう一度お試しください。"
+                .to_owned(),
+            source: Some(source.into()),
+        }
+    }
+
+    /// 内部の詳細をログにだけ残し、利用者向けの文言は変えない。
+    pub fn with_source(mut self, source: impl Into<anyhow::Error>) -> Self {
+        self.source = Some(source.into());
+        self
     }
 
     /// The operator has not finished wiring this app to Field. It is a
@@ -122,7 +165,14 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "field_not_configured",
             message: message.into(),
+            source: None,
         }
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::internal(error)
     }
 }
 
@@ -140,12 +190,23 @@ impl From<FieldError> for ApiError {
             status,
             code,
             message: error.to_string(),
+            source: None,
         }
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        match &self.source {
+            Some(source) if self.status.is_server_error() => {
+                tracing::error!(error = %source, code = self.code, "request failed");
+            }
+            Some(source) => {
+                tracing::warn!(error = %source, code = self.code, "request rejected");
+            }
+            None => {}
+        }
+
         (
             self.status,
             Json(ErrorBody {
@@ -170,11 +231,13 @@ mod tests {
                 ..RuntimeConfig::default()
             },
             FieldClient::new("http://127.0.0.1:1".to_owned()).expect("client should build"),
+            // これらのテストはデータベースへ触れないので接続は張らない。
+            crate::db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
         )
     }
 
-    #[test]
-    fn forwards_a_signed_in_staff_bearer() {
+    #[tokio::test]
+    async fn forwards_a_signed_in_staff_bearer() {
         let state = state_with(Some("tn_test"), Some("store-token"));
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -187,8 +250,8 @@ mod tests {
         assert_eq!(credentials.as_field().operator_id, "tn_test");
     }
 
-    #[test]
-    fn falls_back_to_the_store_token_for_a_guest() {
+    #[tokio::test]
+    async fn falls_back_to_the_store_token_for_a_guest() {
         let state = state_with(Some("tn_test"), Some("store-token"));
 
         let credentials =
@@ -206,8 +269,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn refuses_to_guess_the_tenant() {
+    #[tokio::test]
+    async fn refuses_to_guess_the_tenant() {
         let error = expect_error(resolve_credentials(
             &state_with(None, Some("store-token")),
             &HeaderMap::new(),
@@ -216,8 +279,8 @@ mod tests {
         assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
-    #[test]
-    fn a_guest_order_without_a_store_token_is_a_deployment_problem() {
+    #[tokio::test]
+    async fn a_guest_order_without_a_store_token_is_a_deployment_problem() {
         let error = expect_error(resolve_credentials(
             &state_with(Some("tn_test"), None),
             &HeaderMap::new(),

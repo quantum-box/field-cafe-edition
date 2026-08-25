@@ -1,0 +1,103 @@
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, test, vi } from 'vitest'
+import CustomerAdmin from './CustomerAdmin'
+import { CUSTOMER, defaultRoutes, json, mockApi } from './test/mockApi'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+async function renderAdmin() {
+  render(<CustomerAdmin />)
+  await screen.findByRole('heading', { name: '顧客管理', level: 1 })
+}
+
+test("summarises today's receptions from the API", async () => {
+  mockApi(defaultRoutes())
+  await renderAdmin()
+
+  expect(await screen.findByText('3件')).toBeInTheDocument()
+  expect(screen.getByText('4頭')).toBeInTheDocument()
+  expect(screen.getByText('6,800円')).toBeInTheDocument()
+  expect(screen.getByText('2名')).toBeInTheDocument()
+  expect(screen.getByText('うち 1名がはじめて')).toBeInTheDocument()
+})
+
+test('lists the customers held in the Field ledger with their dogs and visits', async () => {
+  mockApi(defaultRoutes())
+  await renderAdmin()
+
+  expect(await screen.findByText('ヤマダ ハナコ')).toBeInTheDocument()
+  expect(screen.getByText('モカ（トイプードル）')).toBeInTheDocument()
+  expect(screen.getByText('3回')).toBeInTheDocument()
+})
+
+test('shows the contact details, dogs and visit history of the selected customer', async () => {
+  mockApi(defaultRoutes())
+  await renderAdmin()
+
+  fireEvent.click(await screen.findByRole('button', { name: /山田 花子/ }))
+
+  expect(await screen.findByText('hanako@example.com')).toBeInTheDocument()
+  expect(screen.getByText('5歳 / メス')).toBeInTheDocument()
+  expect(screen.getByText('RCP-0007')).toBeInTheDocument()
+  // どの Field 顧客を見ているかが分かるようにしておく。
+  expect(screen.getByText('cus_7')).toBeInTheDocument()
+})
+
+test('passes the search term to the API', async () => {
+  const requested: string[] = []
+  const routes = defaultRoutes()
+  routes.unshift([
+    /\/v1\/customers\?/,
+    (url) => {
+      requested.push(url)
+      return json({ customers: url.includes('query=') ? [] : [CUSTOMER] })
+    },
+  ])
+  mockApi(routes)
+  await renderAdmin()
+
+  fireEvent.change(screen.getByPlaceholderText(/お名前・ふりがな・電話番号で検索/), {
+    target: { value: 'ヤマダ' },
+  })
+
+  await waitFor(() =>
+    expect(requested.some((url) => url.includes(`query=${encodeURIComponent('ヤマダ')}`))).toBe(true),
+  )
+  expect(await screen.findByText('該当するお客さまがいません。')).toBeInTheDocument()
+})
+
+test('lists the receptions this app recorded', async () => {
+  mockApi(defaultRoutes())
+  await renderAdmin()
+
+  fireEvent.click(screen.getByRole('tab', { name: '受付履歴' }))
+
+  expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
+  expect(screen.getByText('1,600円')).toBeInTheDocument()
+})
+
+test('reports a failure to reach the customer ledger', async () => {
+  mockApi([[/\/v1\//, () => json({ message: 'TACHYON Field に接続できません' }, 503)]])
+  await renderAdmin()
+
+  expect(await screen.findByText(/TACHYON Field に接続できません/)).toBeInTheDocument()
+})
+
+/** 本日の集計はこのアプリのデータベースから来る。Field が落ちても消えない。 */
+test("still shows today's totals when the customer ledger is unreachable", async () => {
+  const routes = defaultRoutes()
+  routes.unshift([
+    /\/v1\/customers/,
+    () => json({ message: 'TACHYON Field に接続できません' }, 503),
+  ])
+  mockApi(routes)
+  await renderAdmin()
+
+  expect(await screen.findByText(/TACHYON Field に接続できません/)).toBeInTheDocument()
+  expect(screen.getByText('3件')).toBeInTheDocument()
+  expect(screen.getByText('6,800円')).toBeInTheDocument()
+})

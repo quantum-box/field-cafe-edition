@@ -33,6 +33,9 @@ pub struct RuntimeConfig {
     /// store's own token stands in. Staff requests forward the staff bearer
     /// instead and never reach for this.
     pub store_token: Option<String>,
+    /// 愛犬と来場受付の保存先。Tachyon が払い出す TiDB を想定する。
+    /// お客さま本体は Field 側にあるため、ここには保存しない。
+    pub database_url: Option<String>,
     pub(crate) allowed_origins: Vec<String>,
 }
 
@@ -59,6 +62,9 @@ impl RuntimeConfig {
             operator_id: non_empty_var("FIELD_CAFE_OPERATOR_ID"),
             platform_id: non_empty_var("FIELD_CAFE_PLATFORM_ID"),
             store_token: non_empty_var("FIELD_CAFE_STORE_TOKEN"),
+            // Tachyon が払い出す接続情報は DATABASE_URL で渡されることがある。
+            database_url: non_empty_var("FIELD_CAFE_DATABASE_URL")
+                .or_else(|| non_empty_var("DATABASE_URL")),
             allowed_origins: parse_csv_list(non_empty_var("FIELD_CAFE_ALLOWED_ORIGINS")),
         })
     }
@@ -108,6 +114,7 @@ impl Default for RuntimeConfig {
             field_api_base_url: DEFAULT_FIELD_API_BASE_URL.to_owned(),
             operator_id: None,
             platform_id: None,
+            database_url: None,
             store_token: None,
             allowed_origins: Vec::new(),
         }

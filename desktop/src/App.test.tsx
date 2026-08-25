@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import App from './App'
+import { defaultRoutes, mockApi } from './test/mockApi'
 
 afterEach(() => {
   cleanup()
@@ -9,12 +10,7 @@ afterEach(() => {
 })
 
 function mockEmptyMenu() {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-    new Response(JSON.stringify({ categories: [], items: [] }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    }),
-  )
+  mockApi(defaultRoutes())
 }
 
 test('opens on the guest ordering screen', async () => {
@@ -37,4 +33,7 @@ test('switches between the guest and staff screens', async () => {
 
   fireEvent.click(screen.getByRole('button', { name: 'ドッグラン受付' }))
   expect(screen.getByRole('heading', { name: 'ドッグラン受付', level: 1 })).toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: '顧客管理' }))
+  expect(await screen.findByRole('heading', { name: '顧客管理', level: 1 })).toBeInTheDocument()
 })

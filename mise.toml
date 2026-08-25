@@ -2,6 +2,11 @@
 node = "24"
 rust = "stable"
 
+[env]
+# ローカル開発用の既定値。TiDB など別のデータベースを使うときは .env で上書きする。
+FIELD_CAFE_DATABASE_URL = "mysql://root:fieldcafe@127.0.0.1:13306/field_cafe"
+FIELD_CAFE_TEST_DATABASE_URL = "mysql://root:fieldcafe@127.0.0.1:13306/field_cafe"
+
 [tasks.setup]
 description = "Install frontend dependencies and fetch Rust dependencies"
 run = """
@@ -10,12 +15,30 @@ cargo fetch
 cargo fetch --manifest-path desktop/src-tauri/Cargo.toml
 """
 
+[tasks."db:up"]
+description = "Start the local MySQL container used by the API and its tests"
+run = """
+docker start field-cafe-mysql 2>/dev/null || docker run -d --name field-cafe-mysql \
+  -e MYSQL_ROOT_PASSWORD=fieldcafe -e MYSQL_DATABASE=field_cafe -p 13306:3306 \
+  mysql:8.4 --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+until docker exec field-cafe-mysql mysqladmin ping -uroot -pfieldcafe --silent >/dev/null 2>&1; do
+  sleep 1
+done
+echo "MySQL is ready on 127.0.0.1:13306"
+"""
+
+[tasks."db:down"]
+description = "Stop the local MySQL container"
+run = "docker rm -f field-cafe-mysql"
+
 [tasks."api:dev"]
 description = "Start the Rust API on 127.0.0.1:8080"
+depends = ["db:up"]
 run = "cargo run --bin field-cafe-api"
 
 [tasks."api:test"]
 description = "Format-check, lint, and test the Rust API"
+depends = ["db:up"]
 run = """
 cargo fmt -- --check
 cargo clippy --all-targets -- -D warnings
@@ -41,7 +64,8 @@ dir = "desktop"
 run = "npm run build"
 
 [tasks."tauri:dev"]
-description = "Start the Tauri desktop application"
+description = "Start the Tauri desktop application (the API runs inside it)"
+depends = ["db:up"]
 dir = "desktop"
 run = "npm run tauri:dev"
 

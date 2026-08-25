@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import CustomerAdmin from './CustomerAdmin'
 import MenuAdmin from './MenuAdmin'
 import OrderPad from './OrderPad'
 import OrderQueue from './OrderQueue'
@@ -13,7 +14,7 @@ import Reception from './Reception'
  * back to the store's own token — so the tabs are a way of switching screens,
  * not a permission boundary.
  */
-type View = 'order' | 'reception' | 'staff-order' | 'queue' | 'menu'
+type View = 'order' | 'reception' | 'staff-order' | 'queue' | 'menu' | 'customers'
 
 const GUEST_VIEWS: { id: View; label: string }[] = [
   { id: 'order', label: 'モバイルオーダー' },
@@ -24,6 +25,7 @@ const STAFF_VIEWS: { id: View; label: string }[] = [
   { id: 'staff-order', label: '注文入力' },
   { id: 'queue', label: '注文状況' },
   { id: 'menu', label: 'メニュー管理' },
+  { id: 'customers', label: '顧客管理' },
 ]
 
 export default function App() {
@@ -79,6 +81,7 @@ export default function App() {
         {view === 'queue' && <OrderQueue />}
         {view === 'menu' && <MenuAdmin />}
         {view === 'reception' && <Reception />}
+        {view === 'customers' && <CustomerAdmin />}
       </main>
     </div>
   )

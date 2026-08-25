@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use field_cafe_edition::{
-    config::RuntimeConfig, field::FieldClient, router_with_origins, AppState,
+    config::RuntimeConfig, db, field::FieldClient, router_with_origins, AppState,
 };
 use tokio::net::TcpListener;
 use tracing::info;
@@ -21,9 +21,21 @@ async fn main() -> Result<()> {
     let allowed_origins = config.allowed_origins().map_err(|error| anyhow!(error))?;
     let field = FieldClient::new(config.field_api_base_url.clone())
         .context("failed to build the TACHYON Field HTTP client")?;
+
+    // 愛犬と来場受付だけをこのアプリが持つ。お客さま本体は Field 側にある。
+    let pool = db::connect(
+        config
+            .database_url
+            .as_deref()
+            .context("FIELD_CAFE_DATABASE_URL（または DATABASE_URL）を設定してください")?,
+    )
+    .await?;
+    db::migrate(&pool).await?;
+    info!("reception schema is ready");
+
     let address = config.bind_addr;
     let field_api_base_url = config.field_api_base_url.clone();
-    let state = AppState::new(config, field);
+    let state = AppState::new(config, field, pool);
 
     let listener = TcpListener::bind(address)
         .await

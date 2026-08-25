@@ -13,7 +13,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use field_cafe_edition::{app, config::RuntimeConfig, field::FieldClient, AppState};
+use field_cafe_edition::{app, config::RuntimeConfig, db, field::FieldClient, AppState};
 use serde_json::{json, Value};
 use tokio::{net::TcpListener, sync::mpsc};
 
@@ -254,6 +254,8 @@ async fn call(address: SocketAddr, method: &str, path: &str, body: Option<Value>
             STORE_TOKEN.to_owned(),
         ),
         FieldClient::new(format!("http://{address}")).expect("client should build"),
+        // メニューと注文は Field だけを使うので、データベースへは接続しない。
+        db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
     );
 
     // Driving the router through a real socket keeps the test honest about
@@ -354,6 +356,7 @@ async fn a_staff_bearer_is_forwarded_instead_of_the_store_token() {
             STORE_TOKEN.to_owned(),
         ),
         FieldClient::new(format!("http://{field}")).expect("client should build"),
+        db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let app_address = listener.local_addr().expect("port");

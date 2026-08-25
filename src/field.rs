@@ -20,7 +20,7 @@
 
 use std::time::Duration;
 
-use reqwest::{header::AUTHORIZATION, Method, StatusCode};
+use reqwest::{header::AUTHORIZATION, Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
@@ -32,11 +32,15 @@ const CARTS_PATH: &str = "/v1/storekit/carts";
 const CHECKOUT_PATH: &str = "/v1/storekit/checkout_sessions";
 const ORDERS_PATH: &str = "/v1/storekit/orders";
 const MENU_ITEMS_PATH: &str = "/v1/order/products";
+const CUSTOMERS_PATH: &str = "/v1/storekit/customers";
 
 /// Field prices storefront products in whole yen and stores order money in
 /// nanodollars, where 1 JPY = 1,000,000 nanodollars
 /// (`packages/value_object/src/nano_dollar.rs`).
 const NANODOLLARS_PER_JPY: i64 = 1_000_000;
+
+/// Field が `limit` を 100 で頭打ちにするため、一覧はその範囲で扱う。
+const DEFAULT_CUSTOMER_LIMIT: u32 = 100;
 
 pub fn yen_from_nanodollar(nanodollar: i64) -> i64 {
     nanodollar / NANODOLLARS_PER_JPY
@@ -270,6 +274,57 @@ impl FieldClient {
         Ok(())
     }
 
+    // ── Customers ────────────────────────────────────────────────────────
+
+    /// Field は候補を返すだけで、決して名寄せしない。同じ電話番号を共有する
+    /// 世帯が別の記録として残る前提なので、どれが同じお客さまかの判断は
+    /// 呼び出し側で行う（`receptions::resolve_customer`）。
+    pub async fn list_customers(
+        &self,
+        credentials: FieldCredentials<'_>,
+        query: CustomerQuery<'_>,
+    ) -> Result<Vec<Customer>, FieldError> {
+        let list: StoreKitList<Customer> = self
+            .request(Method::GET, &customers_path(&query), credentials, None)
+            .await?;
+        Ok(list.items)
+    }
+
+    pub async fn get_customer(
+        &self,
+        credentials: FieldCredentials<'_>,
+        customer_id: &str,
+    ) -> Result<Customer, FieldError> {
+        let path = format!("{CUSTOMERS_PATH}/{customer_id}");
+        self.request(Method::GET, &path, credentials, None).await
+    }
+
+    pub async fn create_customer(
+        &self,
+        credentials: FieldCredentials<'_>,
+        input: CustomerInput<'_>,
+    ) -> Result<Customer, FieldError> {
+        self.request(
+            Method::POST,
+            CUSTOMERS_PATH,
+            credentials,
+            Some(input.to_body()),
+        )
+        .await
+    }
+
+    /// Field の更新は POST（PATCH ではない）で、省略した項目は変更されない。
+    pub async fn update_customer(
+        &self,
+        credentials: FieldCredentials<'_>,
+        customer_id: &str,
+        input: CustomerInput<'_>,
+    ) -> Result<Customer, FieldError> {
+        let path = format!("{CUSTOMERS_PATH}/{customer_id}");
+        self.request(Method::POST, &path, credentials, Some(input.to_body()))
+            .await
+    }
+
     async fn request<T: for<'de> Deserialize<'de>>(
         &self,
         method: Method,
@@ -304,6 +359,92 @@ impl FieldClient {
         response.json().await.map_err(|error| {
             FieldError::Transport(format!("Field API returned unreadable JSON: {error}"))
         })
+    }
+}
+
+/// TACHYON Field の顧客台帳の1件。
+///
+/// `address` は `CreateCustomerRequest` にはあるが `CustomerResponse` には
+/// 含まれないため、書けても読み戻せない。表示できない項目を受付で集めないよう、
+/// この画面では住所を扱わない。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Customer {
+    pub id: String,
+    pub name: String,
+    /// 未登録のとき Field は空文字を返す。
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub name_kana: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+}
+
+impl Customer {
+    /// 未登録を空文字で表す Field の表現を、`Option` に戻す。
+    pub fn email(&self) -> Option<&str> {
+        Some(self.email.trim()).filter(|email| !email.is_empty())
+    }
+}
+
+/// `name` と `phone` は部分一致、`email` は完全一致で照合される。
+#[derive(Debug, Clone, Default)]
+pub struct CustomerQuery<'a> {
+    pub name: Option<&'a str>,
+    pub phone: Option<&'a str>,
+    pub email: Option<&'a str>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CustomerInput<'a> {
+    pub name: &'a str,
+    pub name_kana: Option<&'a str>,
+    pub phone: Option<&'a str>,
+    pub email: Option<&'a str>,
+}
+
+impl CustomerInput<'_> {
+    /// 値のある項目だけを送る。`null` を明示すると Field 側で消えるのか
+    /// 無視されるのか契約に書かれていないため、登録済みの値を消しうる形は
+    /// そもそも送らない。
+    fn to_body(&self) -> Value {
+        let mut body = serde_json::Map::new();
+        body.insert("name".to_owned(), json!(self.name));
+        for (key, value) in [
+            ("name_kana", self.name_kana),
+            ("phone", self.phone),
+            ("email", self.email),
+        ] {
+            if let Some(value) = value {
+                body.insert(key.to_owned(), json!(value));
+            }
+        }
+        Value::Object(body)
+    }
+}
+
+fn customers_path(query: &CustomerQuery<'_>) -> String {
+    let limit = query.limit.unwrap_or(DEFAULT_CUSTOMER_LIMIT);
+    let mut url = Url::parse("http://field.invalid").expect("the literal base URL parses");
+    url.set_path(CUSTOMERS_PATH);
+    {
+        let mut pairs = url.query_pairs_mut();
+        if let Some(name) = query.name {
+            pairs.append_pair("name", name);
+        }
+        if let Some(phone) = query.phone {
+            pairs.append_pair("phone", phone);
+        }
+        if let Some(email) = query.email {
+            pairs.append_pair("email", email);
+        }
+        pairs.append_pair("limit", &limit.to_string());
+    }
+
+    match url.query() {
+        Some(query) => format!("{CUSTOMERS_PATH}?{query}"),
+        None => CUSTOMERS_PATH.to_owned(),
     }
 }
 

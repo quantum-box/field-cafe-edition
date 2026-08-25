@@ -5,16 +5,32 @@
 //! ledger — lives in Field and is reached through [`field::FieldClient`]. What
 //! stays here is what only this cafe has: the shape of its screens, the dog run
 //! reception, and the encodings Field has no field for yet.
+//!
+//! ドッグランの受付そのもの（愛犬と来場履歴）は Field に対応する概念がないため、
+//! このアプリが MySQL へ保存する。ただし来場したお客さま本体は保存せず、
+//! Field の顧客台帳を参照する。
 
+pub mod clock;
 pub mod config;
+pub mod customers;
+pub mod dashboard;
+pub mod db;
 pub mod field;
 pub mod gateway;
+pub mod limits;
 pub mod menu;
 pub mod orders;
-pub mod reception;
+pub mod pricing;
+pub mod receptions;
+pub mod records;
+pub mod rules;
+
+use std::time::Duration;
 
 use axum::{
-    http::{header, HeaderValue, Method},
+    extract::State,
+    http::{header, HeaderValue, Method, StatusCode},
+    response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
     Json, Router,
 };
@@ -27,10 +43,26 @@ use tracing::Level;
 
 pub use gateway::AppState;
 
+use crate::{
+    limits::{Limits, LIMITS},
+    pricing::Course,
+    rules::Rule,
+};
+
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
     pub status: &'static str,
     pub service: &'static str,
+    pub database: &'static str,
+}
+
+/// 画面が描画に使うコースと確認事項。金額も文言もサーバ側の定義が唯一の出所。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceptionFormResponse {
+    pub courses: &'static [Course],
+    pub rules: &'static [Rule],
+    pub limits: Limits,
 }
 
 pub fn app(state: AppState) -> Router {
@@ -47,7 +79,15 @@ pub fn app(state: AppState) -> Router {
 pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -> Router {
     Router::new()
         .route("/healthz", get(health))
-        .route("/v1/receptions", post(reception::create_reception))
+        .route("/v1/reception-form", get(reception_form))
+        .route(
+            "/v1/receptions",
+            post(receptions::create_reception).get(receptions::list_receptions),
+        )
+        // Field の顧客台帳に、このアプリが持つ愛犬と来場履歴を重ねて返す。
+        .route("/v1/customers", get(customers::list_customers))
+        .route("/v1/customers/{customer_id}", get(customers::get_customer))
+        .route("/v1/dashboard", get(dashboard::dashboard))
         // What a guest sees on their phone, and what a staff member taps.
         .route("/v1/menu", get(menu::get_menu))
         // The manager's view of the same menu, plus its ERP master edits.
@@ -82,311 +122,52 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .with_state(state)
 }
 
-async fn health() -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok",
-        service: "field-cafe-api",
-    })
-}
+/// 死活確認が接続待ちで長引かないようにする上限。接続を待ち続けるより、
+/// 「受付できます」を早く取り下げる方を優先する。
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{config::RuntimeConfig, field::FieldClient};
-    use axum::{
-        body::Body,
-        http::{header, Request, StatusCode},
-    };
-    use http_body_util::BodyExt;
-    use serde_json::json;
-    use tower::ServiceExt;
+/// 受付を実際に登録できるかどうかを返す。受付は愛犬と来場履歴の保存を伴うため、
+/// データベースへ到達できない間は端末に「受付できます」と表示させない。
+async fn health(State(state): State<AppState>) -> Response {
+    let probe = tokio::time::timeout(HEALTH_TIMEOUT, sqlx::query("SELECT 1").execute(&state.pool));
 
-    /// Points at a port nothing listens on: these cases never reach Field.
-    fn test_state() -> AppState {
-        AppState::new(
-            RuntimeConfig::default(),
-            FieldClient::new("http://127.0.0.1:1".to_owned()).expect("client should build"),
+    match probe.await {
+        Ok(Ok(_)) => (
+            StatusCode::OK,
+            Json(HealthResponse {
+                status: "ok",
+                service: "field-cafe-api",
+                database: "ok",
+            }),
         )
-    }
-
-    #[tokio::test]
-    async fn health_reports_the_service_status() {
-        let response = app(test_state())
-            .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["status"], "ok");
-        assert_eq!(json["service"], "field-cafe-api");
-    }
-
-    #[tokio::test]
-    async fn accepts_one_dog_at_the_single_dog_price() {
-        let response = app(test_state())
-            .oneshot(
-                Request::post("/v1/receptions")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(valid_request(1).to_string()))
-                    .unwrap(),
+            .into_response(),
+        result => {
+            match result {
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "health check could not reach the database")
+                }
+                _ => tracing::error!(
+                    timeout_secs = HEALTH_TIMEOUT.as_secs(),
+                    "health check timed out waiting for the database"
+                ),
+            }
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(HealthResponse {
+                    status: "degraded",
+                    service: "field-cafe-api",
+                    database: "unreachable",
+                }),
             )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::CREATED);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(json["receptionId"].as_u64().unwrap() > 0);
-        assert_eq!(json["status"], "accepted");
-        assert_eq!(json["dogCount"], 1);
-        assert_eq!(json["totalAmount"], 1_600);
-    }
-
-    #[tokio::test]
-    async fn accepts_two_dogs_at_the_bundle_price() {
-        let response = app(test_state())
-            .oneshot(
-                Request::post("/v1/receptions")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(valid_request(2).to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::CREATED);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["dogCount"], 2);
-        assert_eq!(json["totalAmount"], 2_600);
-    }
-
-    #[tokio::test]
-    async fn rejects_invalid_reception_with_a_json_error() {
-        for (dogs, expected_message) in [
-            (0, "dogs must contain 1 or 2 entries"),
-            (3, "dogs must contain 1 or 2 entries"),
-        ] {
-            let response = app(test_state())
-                .oneshot(
-                    Request::post("/v1/receptions")
-                        .header(header::CONTENT_TYPE, "application/json")
-                        .body(Body::from(valid_request(dogs).to_string()))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(json["error"], "invalid_reception");
-            assert!(json["message"].as_str().unwrap().contains(expected_message));
+                .into_response()
         }
     }
+}
 
-    #[tokio::test]
-    async fn rejects_an_empty_owner_name() {
-        let mut request = valid_request(1);
-        request["owner"]["name"] = json!("   ");
-
-        let response = app(test_state())
-            .oneshot(
-                Request::post("/v1/receptions")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(request.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"], "invalid_reception");
-        assert!(json["message"].as_str().unwrap().contains("owner.name"));
-    }
-
-    #[tokio::test]
-    async fn rejects_an_empty_owner_phone() {
-        let mut request = valid_request(1);
-        request["owner"]["phone"] = json!("  ");
-
-        let response = app(test_state())
-            .oneshot(
-                Request::post("/v1/receptions")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(request.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"], "invalid_reception");
-        assert!(json["message"].as_str().unwrap().contains("owner.phone"));
-    }
-
-    #[tokio::test]
-    async fn rejects_fewer_than_four_confirmed_rules() {
-        let mut request = valid_request(1);
-        request["confirmedRules"] = json!(["rule-1", "rule-2", "rule-3"]);
-
-        let response = app(test_state())
-            .oneshot(
-                Request::post("/v1/receptions")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(request.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"], "invalid_reception");
-        assert!(json["message"].as_str().unwrap().contains("confirmedRules"));
-    }
-
-    #[tokio::test]
-    async fn cors_allows_post_json_requests() {
-        let response = app(test_state())
-            .oneshot(
-                Request::builder()
-                    .method("OPTIONS")
-                    .uri("/v1/receptions")
-                    .header(header::ORIGIN, "http://127.0.0.1:5173")
-                    .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
-                    .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            response
-                .headers()
-                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-                .unwrap(),
-            "http://127.0.0.1:5173"
-        );
-        assert!(response
-            .headers()
-            .get(header::ACCESS_CONTROL_ALLOW_METHODS)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("POST"));
-        assert!(response
-            .headers()
-            .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("content-type"));
-    }
-
-    fn valid_request(dog_count: usize) -> serde_json::Value {
-        let dogs = (0..dog_count)
-            .map(|index| {
-                json!({
-                    "name": format!("Dog {index}"),
-                    "breed": "Shiba Inu",
-                    "ageYears": 3,
-                    "sex": "female"
-                })
-            })
-            .collect::<Vec<_>>();
-
-        json!({
-            "owner": {
-                "name": "山田 花子",
-                "nameKana": "ヤマダ ハナコ",
-                "phone": "090-1234-5678",
-                "email": "hanako@example.com",
-                "address": "東京都"
-            },
-            "dogs": dogs,
-            "confirmedRules": ["rule-1", "rule-2", "rule-3", "rule-4"]
-        })
-    }
-
-    #[tokio::test]
-    async fn menu_reads_need_a_configured_tenant_before_anything_else() {
-        // Without FIELD_CAFE_OPERATOR_ID there is no tenant to ask, and the
-        // answer must say so rather than time out against Field.
-        let response = app(test_state())
-            .oneshot(Request::get("/v1/menu").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"], "field_not_configured");
-    }
-
-    #[tokio::test]
-    async fn an_empty_order_is_rejected_without_calling_field() {
-        let state = AppState::new(
-            RuntimeConfig {
-                operator_id: Some("tn_test".to_owned()),
-                store_token: Some("store-token".to_owned()),
-                ..RuntimeConfig::default()
-            },
-            FieldClient::new("http://127.0.0.1:1".to_owned()).expect("client should build"),
-        );
-
-        let response = app(state)
-            .oneshot(
-                Request::post("/v1/orders")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({
-                            "sessionId": "session-1",
-                            "channel": "self",
-                            "items": []
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"], "invalid_request");
-    }
-
-    #[tokio::test]
-    async fn an_unknown_order_transition_never_reaches_field() {
-        let state = AppState::new(
-            RuntimeConfig {
-                operator_id: Some("tn_test".to_owned()),
-                store_token: Some("store-token".to_owned()),
-                ..RuntimeConfig::default()
-            },
-            FieldClient::new("http://127.0.0.1:1".to_owned()).expect("client should build"),
-        );
-
-        let response = app(state)
-            .oneshot(
-                Request::post("/v1/orders/co_1/serve")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
+async fn reception_form() -> Json<ReceptionFormResponse> {
+    Json(ReceptionFormResponse {
+        courses: &pricing::COURSES,
+        rules: &rules::RULES,
+        limits: LIMITS,
+    })
 }

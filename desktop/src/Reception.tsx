@@ -2,51 +2,54 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   createReception,
   fetchHealth,
-  type ReceptionDog,
-  type ReceptionOwner,
-  type ReceptionResponse,
+  fetchReceptionForm,
+  type CreateReceptionResponse,
+  type ReceptionForm,
+  type ReceptionOwnerInput,
 } from './api'
-
-type ConnectionState = 'loading' | 'connected' | 'error'
-type CourseSize = 1 | 2
+import { formatYen, today } from './format'
+import {
+  EMPTY_OWNER,
+  emptyDog,
+  toDogInput,
+  toOwnerInput,
+  validateDog,
+  validateDogs,
+  validateOwner,
+  type DogForm,
+} from './receptionForm'
+import { CONNECTION_LABELS, HEALTH_POLL_INTERVAL_MS, type ConnectionState } from './connection'
 
 const STEPS = [
   { short: 'コース', title: '利用コースを選ぶ', help: '一緒に利用する愛犬の頭数を選んでください。' },
   { short: 'お客さま', title: 'お客さま情報', help: '受付に必要な連絡先を入力してください。' },
   { short: '愛犬', title: '愛犬について', help: '本日利用する愛犬の情報を入力してください。' },
-  { short: '確認', title: 'ご利用前の確認', help: '安全にご利用いただくため、4項目をご確認ください。' },
+  { short: '確認', title: 'ご利用前の確認', help: '安全にご利用いただくため、確認事項にご同意ください。' },
 ] as const
-
-const RULES = [
-  { id: 'vaccination', title: '混合ワクチンを確認しました', detail: '接種証明書が有効期間内であること' },
-  { id: 'health', title: '本日の体調に問題はありません', detail: '皮膚病・伝染性疾患などの異常がないこと' },
-  { id: 'supervision', title: '愛犬から目を離しません', detail: 'トラブル時は当事者同士で対応すること' },
-  { id: 'manners', title: '施設内のマナーに同意します', detail: '無駄吠え防止・持ち込みルールを守ること' },
-] as const
-
-const EMPTY_OWNER: ReceptionOwner = { name: '', nameKana: '', phone: '', email: '', address: '' }
-const emptyDog = (): ReceptionDog => ({ name: '', breed: '', ageYears: 0, sex: 'male' })
-const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
 /**
- * Dog run self check-in, unchanged from the first slice: four steps, a receipt
- * that fills in as the guest types, and no storage until the API answers.
+ * Dog run self check-in: four steps, a receipt that fills in as the guest
+ * types, and no storage until the API answers.
+ *
+ * コースの金額も確認事項の文言も入力の上下限も、この画面は持たない。
+ * `GET /v1/reception-form` が唯一の定義元で、ここはそれを描くだけである。
  */
 export default function Reception() {
   const [connection, setConnection] = useState<ConnectionState>('loading')
+  const [form, setForm] = useState<ReceptionForm | null>(null)
+  const [formError, setFormError] = useState<string | null>(null)
   const [currentStep, setCurrentStep] = useState(0)
-  const [courseSize, setCourseSize] = useState<CourseSize | null>(null)
-  const [owner, setOwner] = useState<ReceptionOwner>(EMPTY_OWNER)
-  const [dogs, setDogs] = useState<ReceptionDog[]>([emptyDog()])
+  const [dogCount, setDogCount] = useState<number | null>(null)
+  const [owner, setOwner] = useState<ReceptionOwnerInput>(EMPTY_OWNER)
+  const [dogs, setDogs] = useState<DogForm[]>([emptyDog()])
   const [confirmedRules, setConfirmedRules] = useState<string[]>([])
   const [stepError, setStepError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
-  const [receipt, setReceipt] = useState<ReceptionResponse | null>(null)
+  const [receipt, setReceipt] = useState<CreateReceptionResponse | null>(null)
   const stepHeadingRef = useRef<HTMLHeadingElement>(null)
 
   const checkConnection = useCallback(async (signal?: AbortSignal) => {
-    setConnection('loading')
     try {
       await fetchHealth(signal)
       setConnection('connected')
@@ -55,36 +58,67 @@ export default function Reception() {
     }
   }, [])
 
+  const loadForm = useCallback(async (signal?: AbortSignal) => {
+    setFormError(null)
+    try {
+      setForm(await fetchReceptionForm(signal))
+    } catch (error) {
+      if (signal?.aborted) return
+      setFormError(error instanceof Error ? error.message : '受付フォームを読み込めませんでした')
+    }
+  }, [])
+
+  // 起動時だけでなく一定間隔でも確認する。API やデータベースが途中で落ちたまま
+  // 「受付できます」と表示し続けないため。
   useEffect(() => {
     const controller = new AbortController()
     void checkConnection(controller.signal)
-    return () => controller.abort()
-  }, [checkConnection])
+    void loadForm(controller.signal)
 
-  const today = useMemo(
-    () => new Intl.DateTimeFormat('ja-JP', { month: 'long', day: 'numeric', weekday: 'short' }).format(new Date()),
-    [],
-  )
-  const totalAmount = courseSize === 2 ? 2600 : courseSize === 1 ? 1600 : 0
-  const ownerComplete = Boolean(owner.name.trim() && owner.nameKana.trim() && owner.phone.trim())
-  const dogsComplete = Boolean(
-    courseSize && dogs.length === courseSize && dogs.every((dog) => dog.name.trim() && dog.breed.trim()),
-  )
-  const allRulesConfirmed = confirmedRules.length === RULES.length
+    const timer = window.setInterval(() => {
+      void checkConnection(controller.signal)
+    }, HEALTH_POLL_INTERVAL_MS)
 
-  const selectCourse = (size: CourseSize) => {
-    setCourseSize(size)
-    setDogs((current) =>
-      size === 2 ? [current[0] ?? emptyDog(), current[1] ?? emptyDog()] : [current[0] ?? emptyDog()],
-    )
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [checkConnection, loadForm])
+
+  const retry = () => {
+    void checkConnection()
+    void loadForm()
+  }
+
+  const businessDate = useMemo(today, [])
+  const limits = form?.limits
+  const course = form?.courses.find((entry) => entry.dogCount === dogCount)
+  const totalAmount = course?.amount ?? 0
+  const ownerComplete = Boolean(limits) && validateOwner(owner, limits!) === null
+  const dogsComplete =
+    Boolean(limits) &&
+    dogCount !== null &&
+    dogs.length === dogCount &&
+    validateDogs(dogs, limits!) === null
+  const allRulesConfirmed = Boolean(
+    form && form.rules.length > 0 && form.rules.every((rule) => confirmedRules.includes(rule.id)),
+  )
+
+  const selectCourse = (size: number) => {
+    setDogCount(size)
+    setDogs((current) => Array.from({ length: size }, (_, index) => current[index] ?? emptyDog()))
     setStepError(null)
   }
 
-  const updateOwner = (field: keyof ReceptionOwner, value: string) => {
+  const updateOwner = (field: keyof ReceptionOwnerInput, value: string) => {
     setOwner((current) => ({ ...current, [field]: value }))
   }
 
-  const updateDog = <Field extends keyof ReceptionDog>(index: number, field: Field, value: ReceptionDog[Field]) => {
+  const updateDog = <Field extends keyof DogForm>(
+    index: number,
+    field: Field,
+    value: DogForm[Field],
+  ) => {
     setDogs((current) =>
       current.map((dog, dogIndex) => (dogIndex === index ? { ...dog, [field]: value } : dog)),
     )
@@ -105,35 +139,51 @@ export default function Reception() {
   }
 
   const continueToNextStep = () => {
-    if (currentStep === 0 && !courseSize) {
+    if (!limits) return
+    if (currentStep === 0 && dogCount === null) {
       setStepError('利用する愛犬の頭数を選んでください。')
       return
     }
-    if (currentStep === 1 && !ownerComplete) {
-      setStepError('氏名、ふりがな、電話番号を入力してください。')
-      return
+    if (currentStep === 1) {
+      const error = validateOwner(owner, limits)
+      if (error) {
+        setStepError(error)
+        return
+      }
     }
-    if (currentStep === 2 && !dogsComplete) {
-      setStepError('愛犬の名前と犬種を入力してください。')
-      return
+    if (currentStep === 2) {
+      const error = validateDogs(dogs, limits)
+      if (error) {
+        setStepError(error)
+        return
+      }
     }
     moveToStep(Math.min(currentStep + 1, STEPS.length - 1))
   }
 
   const submitReception = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!courseSize || !ownerComplete || !dogsComplete || !allRulesConfirmed) {
-      setStepError('未入力の項目があります。受付票を確認してください。')
+    if (!limits || dogCount === null) return
+    const error = validateOwner(owner, limits) ?? validateDogs(dogs, limits)
+    if (error || !allRulesConfirmed) {
+      setStepError(error ?? '未入力の項目があります。受付票を確認してください。')
       return
     }
     if (connection !== 'connected') {
       setSubmitError('受付サービスへ接続できません。再接続してからお試しください。')
       return
     }
+
     setSubmitting(true)
     setSubmitError(null)
     try {
-      setReceipt(await createReception({ owner, dogs, confirmedRules }))
+      setReceipt(
+        await createReception({
+          owner: toOwnerInput(owner),
+          dogs: dogs.map(toDogInput),
+          confirmedRules,
+        }),
+      )
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : '受付を登録できませんでした')
     } finally {
@@ -143,7 +193,7 @@ export default function Reception() {
 
   const resetReception = () => {
     setCurrentStep(0)
-    setCourseSize(null)
+    setDogCount(null)
     setOwner(EMPTY_OWNER)
     setDogs([emptyDog()])
     setConfirmedRules([])
@@ -154,21 +204,29 @@ export default function Reception() {
   }
 
   const renderCurrentStep = () => {
+    if (!form || !limits) return null
+
     if (currentStep === 0) {
       return (
         <div className="course-options">
-          {([1, 2] as const).map((size) => {
-            const amount = size === 1 ? 1600 : 2600
-            return (
-              <label className={`course-option ${courseSize === size ? 'is-selected' : ''}`} key={size}>
-                <input type="radio" name="courseSize" value={size} checked={courseSize === size} onChange={() => selectCourse(size)} />
-                <span className="course-dog-count">愛犬 {size}頭</span>
-                <strong>{formatYen(amount)}</strong>
-                <small>ドッグラン1日利用 + ご飲食利用券</small>
-                <span className="selection-mark" aria-hidden="true">✓</span>
-              </label>
-            )
-          })}
+          {form.courses.map((option) => (
+            <label
+              className={`course-option ${dogCount === option.dogCount ? 'is-selected' : ''}`}
+              key={option.dogCount}
+            >
+              <input
+                type="radio"
+                name="courseSize"
+                value={option.dogCount}
+                checked={dogCount === option.dogCount}
+                onChange={() => selectCourse(option.dogCount)}
+              />
+              <span className="course-dog-count">{option.title}</span>
+              <strong>{formatYen(option.amount)}</strong>
+              <small>{option.note}</small>
+              <span className="selection-mark" aria-hidden="true">✓</span>
+            </label>
+          ))}
         </div>
       )
     }
@@ -192,10 +250,6 @@ export default function Reception() {
             <span>メール <em>任意</em></span>
             <input type="email" inputMode="email" autoComplete="email" value={owner.email} onChange={(event) => updateOwner('email', event.target.value)} placeholder="guest@example.com" />
           </label>
-          <label className="field field-wide">
-            <span>住所 <em>任意</em></span>
-            <input autoComplete="street-address" value={owner.address} onChange={(event) => updateOwner('address', event.target.value)} placeholder="市区町村から入力" />
-          </label>
         </div>
       )
     }
@@ -218,16 +272,29 @@ export default function Reception() {
                 <label className="field field-compact">
                   <span>年齢 <b>必須</b></span>
                   <span className="input-suffix">
-                    <input min="0" max="30" inputMode="numeric" type="number" value={dog.ageYears} onChange={(event) => updateDog(index, 'ageYears', Number(event.target.value))} />歳
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={limits.dogAgeYears.min}
+                      max={limits.dogAgeYears.max}
+                      value={dog.ageYears}
+                      onChange={(event) => updateDog(index, 'ageYears', event.target.value)}
+                      placeholder="3"
+                    />歳
                   </span>
                 </label>
                 <label className="field field-compact">
                   <span>性別 <b>必須</b></span>
-                  <select value={dog.sex} onChange={(event) => updateDog(index, 'sex', event.target.value as ReceptionDog['sex'])}>
-                    <option value="male">オス</option><option value="female">メス</option>
+                  <select value={dog.sex} onChange={(event) => updateDog(index, 'sex', event.target.value as DogForm['sex'])}>
+                    <option value="">選択してください</option>
+                    <option value="male">オス</option>
+                    <option value="female">メス</option>
                   </select>
                 </label>
               </div>
+              {validateDog(index, dog, limits) === null && (
+                <p className="dog-card-status" aria-hidden="true">入力できました</p>
+              )}
             </fieldset>
           ))}
         </div>
@@ -237,7 +304,7 @@ export default function Reception() {
     return (
       <fieldset className="rules-list">
         <legend className="sr-only">ご利用前の確認事項</legend>
-        {RULES.map((rule) => (
+        {form.rules.map((rule) => (
           <label key={rule.id} className={confirmedRules.includes(rule.id) ? 'is-checked' : ''}>
             <input type="checkbox" checked={confirmedRules.includes(rule.id)} onChange={() => toggleRule(rule.id)} />
             <span className="check-box" aria-hidden="true">✓</span>
@@ -254,9 +321,7 @@ export default function Reception() {
         <span className="self-service-label">セルフ受付</span>
         <div className={`api-pill api-${connection}`} aria-live="polite">
           <span aria-hidden="true" />
-          {connection === 'loading' && '接続確認中'}
-          {connection === 'connected' && '受付できます'}
-          {connection === 'error' && 'ただいま受付できません'}
+          {CONNECTION_LABELS[connection]}
         </div>
       </header>
 
@@ -276,11 +341,26 @@ export default function Reception() {
       <form className={`reception-workspace ${receipt ? 'is-complete' : ''}`} onSubmit={submitReception} noValidate>
         <main className="form-column">
           <section className="page-intro">
-            <div><p className="section-code">Self check-in / {today}</p><h1>ドッグラン受付</h1></div>
+            <div><p className="section-code">Self check-in / {businessDate}</p><h1>ドッグラン受付</h1></div>
             <p>画面に沿って入力すると、受付票ができあがります。所要時間は約3分です。</p>
           </section>
 
-          {!receipt && (
+          {!receipt && !form && (
+            <section className="checkin-card">
+              <div className="step-body loading-body" role="status">
+                {formError ? (
+                  <>
+                    <p>{formError}</p>
+                    <button type="button" className="retry-api" onClick={retry}>受付サービスへ再接続する</button>
+                  </>
+                ) : (
+                  <p>受付フォームを読み込んでいます…</p>
+                )}
+              </div>
+            </section>
+          )}
+
+          {!receipt && form && (
             <section className="checkin-card" aria-labelledby="step-heading">
               <header className="step-heading">
                 <span>Step {String(currentStep + 1).padStart(2, '0')}</span>
@@ -290,7 +370,7 @@ export default function Reception() {
               {stepError && <p className="step-error" role="alert">{stepError}</p>}
               {submitError && <p className="step-error" role="alert">{submitError}</p>}
               {connection === 'error' && currentStep === STEPS.length - 1 && (
-                <button type="button" className="retry-api" onClick={() => void checkConnection()}>受付サービスへ再接続する</button>
+                <button type="button" className="retry-api" onClick={retry}>受付サービスへ再接続する</button>
               )}
               <footer className="step-actions">
                 {currentStep > 0 ? <button type="button" className="back-button" onClick={() => moveToStep(currentStep - 1)}>戻る</button> : <span />}
@@ -311,14 +391,14 @@ export default function Reception() {
           <div className="receipt-paper">
             <div className="receipt-notch" aria-hidden="true" />
             <header className="receipt-header">
-              <div><span>Day pass</span><h2 id="receipt-title">あなたの受付票</h2></div><strong>{today}</strong>
+              <div><span>Day pass</span><h2 id="receipt-title">あなたの受付票</h2></div><strong>{businessDate}</strong>
             </header>
 
             {receipt ? (
               <div className="reception-complete" aria-live="polite">
                 <span className="complete-stamp">受付済</span>
                 <p>Reception number</p>
-                <strong>{`RCP-${String(receipt.receptionId).padStart(4, '0')}`}</strong>
+                <strong>{receipt.receptionNumber}</strong>
                 <p className="complete-message">受付が完了しました。<br />この画面をスタッフへお見せください。</p>
                 <dl><div><dt>愛犬</dt><dd>{receipt.dogCount}頭</dd></div><div><dt>お会計</dt><dd>{formatYen(receipt.totalAmount)}</dd></div></dl>
                 <button type="button" className="next-button" onClick={resetReception}>はじめの画面へ戻る</button>
@@ -326,10 +406,10 @@ export default function Reception() {
             ) : (
               <div className="receipt-preview" aria-live="polite">
                 <div className="receipt-progress"><span>受付票を作成中</span><strong>{currentStep + 1} / {STEPS.length}</strong></div>
-                <div className={`receipt-entry ${courseSize ? 'is-filled' : ''}`}>
+                <div className={`receipt-entry ${course ? 'is-filled' : ''}`}>
                   <span className="receipt-entry-number">01</span>
-                  <div><small>ご利用コース</small><strong>{courseSize ? `愛犬 ${courseSize}頭` : '選択すると印字されます'}</strong><em>{courseSize ? `${formatYen(totalAmount)} / 飲食利用券込み` : '—'}</em></div>
-                  {courseSize && currentStep > 0 && <button type="button" onClick={() => moveToStep(0)}>変更</button>}
+                  <div><small>ご利用コース</small><strong>{course ? course.title : '選択すると印字されます'}</strong><em>{course ? `${formatYen(totalAmount)} / 飲食利用券込み` : '—'}</em></div>
+                  {course && currentStep > 0 && <button type="button" onClick={() => moveToStep(0)}>変更</button>}
                 </div>
                 <div className={`receipt-entry ${ownerComplete ? 'is-filled' : ''}`}>
                   <span className="receipt-entry-number">02</span>
@@ -343,7 +423,7 @@ export default function Reception() {
                 </div>
                 <div className={`receipt-entry ${allRulesConfirmed ? 'is-filled' : ''}`}>
                   <span className="receipt-entry-number">04</span>
-                  <div><small>ご利用前の確認</small><strong>{confirmedRules.length} / {RULES.length} 項目 確認済み</strong><em>{allRulesConfirmed ? '受付の準備ができました' : 'すべての項目をご確認ください'}</em></div>
+                  <div><small>ご利用前の確認</small><strong>{confirmedRules.length} / {form?.rules.length ?? 0} 項目 確認済み</strong><em>{allRulesConfirmed ? '受付の準備ができました' : 'すべての項目をご確認ください'}</em></div>
                 </div>
               </div>
             )}
