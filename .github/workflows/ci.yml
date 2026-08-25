@@ -9,6 +9,19 @@ jobs:
   rust:
     name: Rust API
     runs-on: tachyoncloud
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: fieldcafe
+          MYSQL_DATABASE: field_cafe
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -uroot -pfieldcafe --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -28,6 +41,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Run tests
+        env:
+          FIELD_CAFE_TEST_DATABASE_URL: mysql://root:fieldcafe@127.0.0.1:3306/field_cafe
         run: cargo test
 
   frontend:
