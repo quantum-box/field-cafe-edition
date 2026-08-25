@@ -16,10 +16,11 @@ pub struct DogRecord {
     pub sex: String,
 }
 
-#[derive(Debug, Serialize, FromRow)]
+/// 受付時点のお客さま。Field の顧客台帳の複製ではなく、その回の控えである。
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CustomerRef {
-    pub customer_id: u64,
+pub struct ReceptionGuest {
+    pub customer_id: String,
     pub name: String,
     pub name_kana: String,
     pub phone: String,
@@ -35,7 +36,7 @@ pub struct ReceptionRecord {
     pub dog_count: u8,
     pub total_amount: u32,
     pub confirmed_rules: Vec<String>,
-    pub customer: CustomerRef,
+    pub customer: ReceptionGuest,
     pub dogs: Vec<DogRecord>,
 }
 
@@ -49,7 +50,7 @@ pub struct ReceptionRow {
     pub dog_count: u8,
     pub total_amount: u32,
     pub confirmed_rules: String,
-    pub customer_id: u64,
+    pub field_customer_id: String,
     pub customer_name: String,
     pub customer_name_kana: String,
     pub customer_phone: String,
@@ -66,8 +67,8 @@ impl ReceptionRow {
             total_amount: self.total_amount,
             // 保存済みの値が壊れていても一覧全体を落とさない。
             confirmed_rules: serde_json::from_str(&self.confirmed_rules).unwrap_or_default(),
-            customer: CustomerRef {
-                customer_id: self.customer_id,
+            customer: ReceptionGuest {
+                customer_id: self.field_customer_id,
                 name: self.customer_name,
                 name_kana: self.customer_name_kana,
                 phone: self.customer_phone,
@@ -85,14 +86,13 @@ pub const RECEPTION_SELECT: &str = r"SELECT
         r.dog_count AS dog_count,
         r.total_amount AS total_amount,
         r.confirmed_rules AS confirmed_rules,
-        c.id AS customer_id,
-        c.name AS customer_name,
-        c.name_kana AS customer_name_kana,
-        c.phone AS customer_phone
-    FROM receptions r
-    JOIN customers c ON c.id = r.customer_id";
+        r.field_customer_id AS field_customer_id,
+        r.customer_name AS customer_name,
+        r.customer_name_kana AS customer_name_kana,
+        r.customer_phone AS customer_phone
+    FROM receptions r";
 
-/// 受付行に犬を紐付けて返す。受付ごとに問い合わせず、1回のクエリでまとめて解決する。
+/// 受付行に愛犬を紐付けて返す。受付ごとに問い合わせず、1回のクエリで解決する。
 pub async fn attach_dogs(
     pool: &Db,
     rows: Vec<ReceptionRow>,
@@ -136,6 +136,92 @@ pub async fn attach_dogs(
                 })
                 .collect();
             row.into_record(dogs)
+        })
+        .collect())
+}
+
+/// 顧客ごとの愛犬を1回のクエリで解決する。
+pub async fn dogs_for_customers(
+    pool: &Db,
+    customer_ids: &[String],
+) -> Result<Vec<(String, DogRecord)>, sqlx::Error> {
+    if customer_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut builder = sqlx::QueryBuilder::new(
+        r"SELECT field_customer_id, id AS dog_id, name, breed, age_years, sex
+          FROM dogs WHERE field_customer_id IN (",
+    );
+    let mut separated = builder.separated(", ");
+    for id in customer_ids {
+        separated.push_bind(id);
+    }
+    builder.push(") ORDER BY field_customer_id, id");
+
+    let rows: Vec<(String, u64, String, String, u8, String)> =
+        builder.build_query_as().fetch_all(pool).await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.0,
+                DogRecord {
+                    dog_id: row.1,
+                    name: row.2,
+                    breed: row.3,
+                    age_years: row.4,
+                    sex: row.5,
+                },
+            )
+        })
+        .collect())
+}
+
+/// 顧客ごとの来場実績。Field は来場を知らないので、この集計はこちらが持つ。
+#[derive(Debug, Clone, Default, FromRow)]
+pub struct VisitStats {
+    pub visit_count: u64,
+    pub last_visited_at: Option<NaiveDateTime>,
+    pub total_amount: u64,
+}
+
+pub async fn visits_for_customers(
+    pool: &Db,
+    customer_ids: &[String],
+) -> Result<Vec<(String, VisitStats)>, sqlx::Error> {
+    if customer_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut builder = sqlx::QueryBuilder::new(
+        r"SELECT field_customer_id,
+                 CAST(COUNT(*) AS UNSIGNED) AS visit_count,
+                 MAX(received_at) AS last_visited_at,
+                 CAST(COALESCE(SUM(total_amount), 0) AS UNSIGNED) AS total_amount
+          FROM receptions WHERE field_customer_id IN (",
+    );
+    let mut separated = builder.separated(", ");
+    for id in customer_ids {
+        separated.push_bind(id);
+    }
+    builder.push(") GROUP BY field_customer_id");
+
+    let rows: Vec<(String, u64, Option<NaiveDateTime>, u64)> =
+        builder.build_query_as().fetch_all(pool).await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.0,
+                VisitStats {
+                    visit_count: row.1,
+                    last_visited_at: row.2,
+                    total_amount: row.3,
+                },
+            )
         })
         .collect())
 }

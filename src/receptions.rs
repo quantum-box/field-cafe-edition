@@ -2,10 +2,14 @@
 //!
 //! 画面側のチェックとは独立に、ここだけで受付が成立するかを判断する。
 //! 画面を経由しないリクエストでも、保存される値は同じ条件を満たす。
+//!
+//! お客さま本体は TACHYON Field の顧客台帳に置き、こちらは愛犬と来場受付だけを
+//! 持つ。Field は候補を返すだけで名寄せしないため、同じお客さまかどうかの判断は
+//! [`resolve_customer`] が行う。
 
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use chrono::NaiveDate;
@@ -14,16 +18,16 @@ use serde::{Deserialize, Serialize};
 use crate::{
     clock,
     db::{self, Db},
-    error::ApiError,
+    field::{Customer, CustomerInput, CustomerQuery, FieldCredentials},
+    gateway::{resolve_credentials, ApiError},
     limits::LIMITS,
     pricing,
-    records::{self, CustomerRef, DogRecord, ReceptionRecord, ReceptionRow, RECEPTION_SELECT},
+    records::{self, DogRecord, ReceptionGuest, ReceptionRecord, ReceptionRow, RECEPTION_SELECT},
     rules, AppState,
 };
 
 const MAX_NAME_LEN: usize = 100;
 const MAX_EMAIL_LEN: usize = 254;
-const MAX_ADDRESS_LEN: usize = 200;
 const MAX_DOG_TEXT_LEN: usize = 60;
 const SEXES: [&str; 2] = ["male", "female"];
 
@@ -48,7 +52,6 @@ pub struct OwnerInput {
     pub name_kana: String,
     pub phone: String,
     pub email: Option<String>,
-    pub address: Option<String>,
 }
 
 /// 年齢は `i64` で受ける。`u8` で受けると範囲外の値が serde の英語エラーになり、
@@ -68,7 +71,6 @@ pub struct ValidOwner {
     pub name_kana: String,
     pub phone: String,
     pub email: Option<String>,
-    pub address: Option<String>,
 }
 
 #[derive(Debug)]
@@ -105,12 +107,13 @@ pub struct ReceptionListResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ListQuery {
     pub limit: Option<u32>,
-    pub customer_id: Option<u64>,
+    pub customer_id: Option<String>,
     pub date: Option<NaiveDate>,
 }
 
 pub async fn create_reception(
     State(state): State<AppState>,
+    headers: HeaderMap,
     payload: Result<Json<ReceptionRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CreateReceptionResponse>), ApiError> {
     let Json(request) = payload.map_err(|rejection| {
@@ -119,7 +122,9 @@ pub async fn create_reception(
     })?;
 
     let reception = validate(request).map_err(ApiError::invalid_reception)?;
-    let record = persist_with_retry(&state.pool, &reception).await?;
+    let credentials = resolve_credentials(&state, &headers)?;
+    let customer = resolve_customer(&state, credentials.as_field(), &reception.owner).await?;
+    let record = persist_with_retry(&state.pool, &customer, &reception).await?;
 
     Ok((
         StatusCode::CREATED,
@@ -138,8 +143,10 @@ pub async fn list_receptions(
 
     let mut builder = sqlx::QueryBuilder::new(RECEPTION_SELECT);
     builder.push(" WHERE 1 = 1");
-    if let Some(customer_id) = query.customer_id {
-        builder.push(" AND r.customer_id = ").push_bind(customer_id);
+    if let Some(customer_id) = &query.customer_id {
+        builder
+            .push(" AND r.field_customer_id = ")
+            .push_bind(customer_id);
     }
     if let Some(date) = query.date {
         builder.push(" AND r.business_date = ").push_bind(date);
@@ -156,10 +163,8 @@ pub async fn list_receptions(
 pub fn list_limit(requested: Option<u32>) -> Result<u32, ApiError> {
     match requested {
         None => Ok(DEFAULT_LIST_LIMIT),
-        Some(0) => Err(ApiError::invalid_request(
-            "limit は1以上で指定してください。",
-        )),
-        Some(limit) if limit > MAX_LIST_LIMIT => Err(ApiError::invalid_request(format!(
+        Some(0) => Err(ApiError::bad_request("limit は1以上で指定してください。")),
+        Some(limit) if limit > MAX_LIST_LIMIT => Err(ApiError::bad_request(format!(
             "limit は{MAX_LIST_LIMIT}以下で指定してください。"
         ))),
         Some(limit) => Ok(limit),
@@ -212,14 +217,11 @@ fn validate_owner(owner: OwnerInput) -> Result<ValidOwner, String> {
         }
     }
 
-    let address = optional(owner.address.as_deref(), "住所", MAX_ADDRESS_LEN)?;
-
     Ok(ValidOwner {
         name,
         name_kana,
         phone,
         email,
-        address,
     })
 }
 
@@ -291,19 +293,79 @@ fn is_email_like(value: &str) -> bool {
         && !value.contains(char::is_whitespace)
 }
 
+/// 氏名の比較キー。空白の入れ方だけが違う入力を同じ名前として扱う。
+fn name_key(name: &str) -> String {
+    name.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
 fn reception_number(daily_number: u32) -> String {
     format!("RCP-{daily_number:04}")
+}
+
+/// Field の顧客台帳から、この受付のお客さまを決める。
+///
+/// Field の検索は候補を返すだけで、決して名寄せしない（世帯で電話番号を共有する
+/// 二人が別々の記録として残る前提）。そのため電話番号だけでなく氏名も一致した
+/// 候補にかぎって同じお客さまとみなし、そうでなければ新規に登録する。
+async fn resolve_customer(
+    state: &AppState,
+    credentials: FieldCredentials<'_>,
+    owner: &ValidOwner,
+) -> Result<Customer, ApiError> {
+    let phone_key = db::phone_key(&owner.phone);
+    let owner_name_key = name_key(&owner.name);
+
+    let candidates = state
+        .field
+        .list_customers(
+            credentials,
+            CustomerQuery {
+                phone: Some(&owner.phone),
+                ..CustomerQuery::default()
+            },
+        )
+        .await?;
+
+    let matched = candidates.into_iter().find(|candidate| {
+        candidate
+            .phone
+            .as_deref()
+            .map(db::phone_key)
+            .is_some_and(|candidate_phone| candidate_phone == phone_key)
+            && name_key(&candidate.name) == owner_name_key
+    });
+
+    // 任意項目は入力があったときだけ送る。空で再送しても台帳の値を消さない。
+    let input = CustomerInput {
+        name: &owner.name,
+        name_kana: Some(&owner.name_kana),
+        phone: Some(&owner.phone),
+        email: owner.email.as_deref(),
+    };
+
+    let customer = match matched {
+        Some(existing) => {
+            state
+                .field
+                .update_customer(credentials, &existing.id, input)
+                .await?
+        }
+        None => state.field.create_customer(credentials, input).await?,
+    };
+
+    Ok(customer)
 }
 
 /// 受付番号は営業日ごとの連番で採番する。他端末と競合したら採番からやり直す。
 async fn persist_with_retry(
     pool: &Db,
+    customer: &Customer,
     reception: &ValidReception,
 ) -> Result<ReceptionRecord, ApiError> {
     let mut last_error = None;
 
     for attempt in 1..=MAX_PERSIST_ATTEMPTS {
-        match persist(pool, reception).await {
+        match persist(pool, customer, reception).await {
             Ok(record) => return Ok(record),
             Err(error) if db::is_duplicate_entry(&error) && attempt < MAX_PERSIST_ATTEMPTS => {
                 tracing::warn!(attempt, "reception numbering collided, retrying");
@@ -318,62 +380,21 @@ async fn persist_with_retry(
     )))
 }
 
-async fn persist(pool: &Db, reception: &ValidReception) -> Result<ReceptionRecord, sqlx::Error> {
+async fn persist(
+    pool: &Db,
+    customer: &Customer,
+    reception: &ValidReception,
+) -> Result<ReceptionRecord, sqlx::Error> {
     let now = clock::naive_now();
     let business_date = clock::business_date();
-    let phone_key = db::phone_key(&reception.owner.phone);
 
     let mut tx = pool.begin().await?;
-
-    let existing: Option<(u64,)> = sqlx::query_as("SELECT id FROM customers WHERE phone_key = ?")
-        .bind(&phone_key)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-    // 任意項目は入力があったときだけ上書きし、過去に登録済みの値を空で消さない。
-    let customer_id = match existing {
-        Some((id,)) => {
-            sqlx::query(
-                r"UPDATE customers
-                  SET name = ?, name_kana = ?, phone = ?,
-                      email = COALESCE(?, email), address = COALESCE(?, address),
-                      updated_at = ?
-                  WHERE id = ?",
-            )
-            .bind(&reception.owner.name)
-            .bind(&reception.owner.name_kana)
-            .bind(&reception.owner.phone)
-            .bind(&reception.owner.email)
-            .bind(&reception.owner.address)
-            .bind(now)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-            id
-        }
-        None => sqlx::query(
-            r"INSERT INTO customers
-                    (name, name_kana, phone, phone_key, email, address, created_at, updated_at)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&reception.owner.name)
-        .bind(&reception.owner.name_kana)
-        .bind(&reception.owner.phone)
-        .bind(&phone_key)
-        .bind(&reception.owner.email)
-        .bind(&reception.owner.address)
-        .bind(now)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?
-        .last_insert_id(),
-    };
 
     let mut dogs = Vec::with_capacity(reception.dogs.len());
     for dog in &reception.dogs {
         let existing: Option<(u64,)> =
-            sqlx::query_as("SELECT id FROM dogs WHERE customer_id = ? AND name = ?")
-                .bind(customer_id)
+            sqlx::query_as("SELECT id FROM dogs WHERE field_customer_id = ? AND name = ?")
+                .bind(&customer.id)
                 .bind(&dog.name)
                 .fetch_optional(&mut *tx)
                 .await?;
@@ -395,10 +416,10 @@ async fn persist(pool: &Db, reception: &ValidReception) -> Result<ReceptionRecor
             }
             None => sqlx::query(
                 r"INSERT INTO dogs
-                        (customer_id, name, breed, age_years, sex, created_at, updated_at)
+                        (field_customer_id, name, breed, age_years, sex, created_at, updated_at)
                       VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
-            .bind(customer_id)
+            .bind(&customer.id)
             .bind(&dog.name)
             .bind(&dog.breed)
             .bind(dog.age_years)
@@ -433,11 +454,12 @@ async fn persist(pool: &Db, reception: &ValidReception) -> Result<ReceptionRecor
 
     let reception_id = sqlx::query(
         r"INSERT INTO receptions
-            (customer_id, business_date, daily_number, reception_number,
-             dog_count, total_amount, confirmed_rules, received_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (field_customer_id, business_date, daily_number, reception_number,
+             dog_count, total_amount, confirmed_rules, received_at,
+             customer_name, customer_name_kana, customer_phone)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(customer_id)
+    .bind(&customer.id)
     .bind(business_date)
     .bind(daily_number)
     .bind(&reception_number)
@@ -445,6 +467,9 @@ async fn persist(pool: &Db, reception: &ValidReception) -> Result<ReceptionRecor
     .bind(reception.total_amount)
     .bind(&confirmed_rules)
     .bind(now)
+    .bind(&reception.owner.name)
+    .bind(&reception.owner.name_kana)
+    .bind(&reception.owner.phone)
     .execute(&mut *tx)
     .await?
     .last_insert_id();
@@ -472,12 +497,30 @@ async fn persist(pool: &Db, reception: &ValidReception) -> Result<ReceptionRecor
             .iter()
             .map(|id| (*id).to_owned())
             .collect(),
-        customer: CustomerRef {
-            customer_id,
+        customer: ReceptionGuest {
+            customer_id: customer.id.clone(),
             name: reception.owner.name.clone(),
             name_kana: reception.owner.name_kana.clone(),
             phone: reception.owner.phone.clone(),
         },
         dogs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn treats_names_that_differ_only_in_spacing_as_the_same_person() {
+        assert_eq!(name_key("山田 花子"), name_key("山田花子"));
+        assert_eq!(name_key("山田　花子"), name_key("山田花子"));
+        assert_ne!(name_key("山田花子"), name_key("山田太郎"));
+    }
+
+    #[test]
+    fn formats_the_daily_number_as_a_reception_number() {
+        assert_eq!(reception_number(1), "RCP-0001");
+        assert_eq!(reception_number(42), "RCP-0042");
+    }
 }

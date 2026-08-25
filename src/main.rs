@@ -1,12 +1,10 @@
-use std::{env, net::SocketAddr};
-
-use anyhow::{Context, Result};
-use field_cafe_edition::{app, db, AppState};
+use anyhow::{anyhow, Context, Result};
+use field_cafe_edition::{
+    config::RuntimeConfig, db, field::FieldClient, router_with_origins, AppState,
+};
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
-
-const DEFAULT_ADDRESS: &str = "127.0.0.1:8080";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -17,34 +15,39 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let address = env::var("FIELD_CAFE_API_ADDR").unwrap_or_else(|_| DEFAULT_ADDRESS.to_owned());
-    let address: SocketAddr = address
-        .parse()
-        .with_context(|| format!("invalid FIELD_CAFE_API_ADDR: {address}"))?;
+    let config = RuntimeConfig::from_env().map_err(|error| anyhow!(error))?;
+    // An unusable origin list shows up in the UI as a bare connection failure,
+    // with the reason only in the browser console, so it stops startup here.
+    let allowed_origins = config.allowed_origins().map_err(|error| anyhow!(error))?;
+    let field = FieldClient::new(config.field_api_base_url.clone())
+        .context("failed to build the TACHYON Field HTTP client")?;
 
-    let pool = db::connect(&database_url()?).await?;
+    // 愛犬と来場受付だけをこのアプリが持つ。お客さま本体は Field 側にある。
+    let pool = db::connect(
+        config
+            .database_url
+            .as_deref()
+            .context("FIELD_CAFE_DATABASE_URL（または DATABASE_URL）を設定してください")?,
+    )
+    .await?;
     db::migrate(&pool).await?;
-    info!("database schema is ready");
+    info!("reception schema is ready");
+
+    let address = config.bind_addr;
+    let field_api_base_url = config.field_api_base_url.clone();
+    let state = AppState::new(config, field, pool);
 
     let listener = TcpListener::bind(address)
         .await
         .with_context(|| format!("failed to bind API server to {address}"))?;
 
-    info!(%address, "Field Cafe API listening");
-    axum::serve(listener, app(AppState::new(pool)))
+    info!(%address, field_api = %field_api_base_url, "Field Cafe API listening");
+    axum::serve(listener, router_with_origins(state, allowed_origins))
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("API server stopped unexpectedly")?;
 
     Ok(())
-}
-
-/// Tachyon が払い出す TiDB の接続情報は `DATABASE_URL` で渡されることがあるため、
-/// アプリ固有の変数を優先しつつ、どちらでも起動できるようにする。
-fn database_url() -> Result<String> {
-    env::var("FIELD_CAFE_DATABASE_URL")
-        .or_else(|_| env::var("DATABASE_URL"))
-        .context("FIELD_CAFE_DATABASE_URL（または DATABASE_URL）を設定してください")
 }
 
 async fn shutdown_signal() {

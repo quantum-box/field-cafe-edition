@@ -37,12 +37,18 @@ export interface ReceptionForm {
 
 export type DogSex = 'male' | 'female'
 
+/**
+ * 受付で聞く連絡先。
+ *
+ * 住所は含まない。お客さまは TACHYON Field の顧客台帳に載るが、Field の
+ * `CustomerResponse` は住所を返さないため、書けても顧客管理へ出せない。
+ * 出せない項目は受付でも聞かない。
+ */
 export interface ReceptionOwnerInput {
   name: string
   nameKana: string
   phone: string
   email?: string
-  address?: string
 }
 
 export interface ReceptionDogInput {
@@ -66,8 +72,9 @@ export interface DogRecord {
   sex: DogSex
 }
 
-export interface CustomerRef {
-  customerId: number
+/** 受付時点のお客さま。`customerId` は TACHYON Field の顧客 ID。 */
+export interface ReceptionGuest {
+  customerId: string
   name: string
   nameKana: string
   phone: string
@@ -81,7 +88,7 @@ export interface ReceptionRecord {
   dogCount: number
   totalAmount: number
   confirmedRules: string[]
-  customer: CustomerRef
+  customer: ReceptionGuest
   dogs: DogRecord[]
 }
 
@@ -89,15 +96,13 @@ export interface CreateReceptionResponse extends ReceptionRecord {
   status: 'accepted'
 }
 
+/** Field の顧客台帳の1件に、このアプリが持つ愛犬と来場実績を重ねたもの。 */
 export interface CustomerRecord {
-  customerId: number
+  customerId: string
   name: string
-  nameKana: string
-  phone: string
+  nameKana: string | null
+  phone: string | null
   email: string | null
-  address: string | null
-  createdAt: string
-  updatedAt: string
   visitCount: number
   lastVisitedAt: string | null
   totalAmount: number
@@ -114,9 +119,9 @@ export interface DashboardResponse {
     receptionCount: number
     dogCount: number
     totalAmount: number
+    guestCount: number
+    firstVisitCount: number
   }
-  customerCount: number
-  newCustomerCount: number
 }
 
 const configuredBaseUrl = import.meta.env.VITE_FIELD_CAFE_API_BASE_URL?.replace(/\/$/, '')
@@ -132,13 +137,20 @@ async function apiError(response: Response): Promise<Error> {
   }
 }
 
+// Every call below is served by the Rust API, which forwards it to TACHYON
+// Field. The browser never holds a Field token itself.
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${apiBaseUrl}${path}`, {
     ...init,
-    headers: { Accept: 'application/json', ...init?.headers },
+    headers: {
+      Accept: 'application/json',
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...init?.headers,
+    },
   })
 
   if (!response.ok) throw await apiError(response)
+  if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
 }
 
@@ -162,13 +174,12 @@ export function fetchReceptionForm(signal?: AbortSignal): Promise<ReceptionForm>
 export function createReception(input: CreateReceptionInput): Promise<CreateReceptionResponse> {
   return request<CreateReceptionResponse>('/v1/receptions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   })
 }
 
 export async function fetchReceptions(
-  params: { limit?: number; customerId?: number; date?: string } = {},
+  params: { limit?: number; customerId?: string; date?: string } = {},
   signal?: AbortSignal,
 ): Promise<ReceptionRecord[]> {
   const body = await request<{ receptions: ReceptionRecord[] }>(
@@ -189,10 +200,117 @@ export async function fetchCustomers(
   return body.customers
 }
 
-export function fetchCustomer(customerId: number, signal?: AbortSignal): Promise<CustomerDetail> {
-  return request<CustomerDetail>(`/v1/customers/${customerId}`, { signal })
+export function fetchCustomer(customerId: string, signal?: AbortSignal): Promise<CustomerDetail> {
+  return request<CustomerDetail>(`/v1/customers/${encodeURIComponent(customerId)}`, { signal })
 }
 
 export function fetchDashboard(signal?: AbortSignal): Promise<DashboardResponse> {
   return request<DashboardResponse>('/v1/dashboard', { signal })
+}
+
+export interface MenuCategory {
+  id: string
+  name: string
+}
+
+export interface MenuEntry {
+  id: string
+  name: string
+  description: string | null
+  price: number
+  categoryId: string | null
+}
+
+export interface Menu {
+  categories: MenuCategory[]
+  items: MenuEntry[]
+}
+
+export type OrderChannel = 'self' | 'staff'
+
+export interface PlaceOrderInput {
+  sessionId: string
+  channel: OrderChannel
+  tableNumber?: string
+  customerName?: string
+  items: { productId: string; quantity: number }[]
+}
+
+export interface OrderItem {
+  productId: string
+  name: string
+  quantity: number
+  amount: number
+}
+
+export interface Order {
+  orderId: string
+  status: string
+  paymentStatus: string
+  channel: OrderChannel | null
+  tableNumber: string | null
+  customerName: string | null
+  totalAmount: number
+  placedAt: string
+  items: OrderItem[]
+}
+
+// Field's pickup lifecycle, in the order a cafe walks through it.
+export type OrderTransition = 'confirm' | 'prepare' | 'ready' | 'pickup' | 'cancel'
+
+export interface MenuItem {
+  id: string
+  name: string
+  description: string | null
+  price: number
+  category: string | null
+  published: boolean
+  // False while the item exists only in the ERP master and no storefront
+  // product answers to its name.
+  orderable: boolean
+}
+
+export interface MenuItemInput {
+  name: string
+  description?: string | null
+  price: number
+  category?: string | null
+  published: boolean
+}
+
+export function fetchMenu(signal?: AbortSignal): Promise<Menu> {
+  return request<Menu>('/v1/menu', { signal })
+}
+
+export function placeOrder(input: PlaceOrderInput): Promise<Order> {
+  return request<Order>('/v1/orders', { method: 'POST', body: JSON.stringify(input) })
+}
+
+export function fetchOrders(scope: 'open' | 'all' = 'open', signal?: AbortSignal): Promise<Order[]> {
+  return request<{ orders: Order[] }>(`/v1/orders?scope=${scope}`, { signal }).then(
+    (body) => body.orders,
+  )
+}
+
+export function advanceOrder(orderId: string, transition: OrderTransition): Promise<Order> {
+  return request<Order>(`/v1/orders/${orderId}/${transition}`, { method: 'POST' })
+}
+
+export function fetchMenuItems(signal?: AbortSignal): Promise<MenuItem[]> {
+  return request<{ items: MenuItem[] }>('/v1/menu/items', { signal }).then((body) => body.items)
+}
+
+export function createMenuItem(input: MenuItemInput): Promise<MenuItem> {
+  return request<MenuItem>('/v1/menu/items', { method: 'POST', body: JSON.stringify(input) })
+}
+
+export function updateMenuItem(itemId: string, input: MenuItemInput): Promise<MenuItem> {
+  return request<MenuItem>(`/v1/menu/items/${itemId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  })
+}
+
+export function deleteMenuItem(itemId: string): Promise<void> {
+  return request<void>(`/v1/menu/items/${itemId}`, { method: 'DELETE' })
 }

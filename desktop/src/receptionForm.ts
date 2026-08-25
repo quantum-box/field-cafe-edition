@@ -20,7 +20,6 @@ export const EMPTY_OWNER: ReceptionOwnerInput = {
   nameKana: '',
   phone: '',
   email: '',
-  address: '',
 }
 
 export const emptyDog = (): DogForm => ({ name: '', breed: '', ageYears: '', sex: '' })
@@ -90,6 +89,5 @@ export function toOwnerInput(owner: ReceptionOwnerInput): ReceptionOwnerInput {
     nameKana: owner.nameKana.trim(),
     phone: owner.phone.trim(),
     email: owner.email?.trim() || undefined,
-    address: owner.address?.trim() || undefined,
   }
 }

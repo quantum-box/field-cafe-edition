@@ -12,9 +12,19 @@ CourseBoard と同じく、Rust API と React/Vite UI を分離し、UI を Taur
 - `tests/`: API の統合テスト
 - `docs/src/tasks/`: 実装タスクと設計メモ
 
-現時点では、来場者向けのドッグラン・セルフ受付と、スタッフ向けの顧客管理を
-実装しています。受付内容は MySQL（Tachyon が払い出す TiDB）へ保存します。
-認証、決済、配布設定は今後追加します。
+1台の端末をお客さまとスタッフで共有します。お客さまはモバイルオーダーと
+ドッグラン受付を、スタッフは注文入力・注文状況・メニュー管理・顧客管理を使います。
+
+メニュー、カート、注文、注文ステータス、顧客は本アプリで保持せず、
+**TACHYON Field** を正とします。Rust API は Field への薄い前面であり、
+ブラウザから Field を直接呼ぶことはありません。スタッフの操作はリクエストの
+bearer をそのまま Field へ転送し、お客さまの注文は店舗トークンで代理呼び出しします。
+
+Field に対応する概念がないものだけを、このアプリが持ちます。いまのところ
+ドッグランの**愛犬と来場受付**がそれにあたり、MySQL（Tachyon が払い出す TiDB）へ
+保存します。受付したお客さま本体は保存せず、Field の顧客台帳を参照します。
+
+認証と配布設定は今後追加します。
 
 ## 必要なツール
 
@@ -30,13 +40,16 @@ mise install
 mise run setup
 ```
 
-## データベース
+## 設定
 
-接続情報は `FIELD_CAFE_DATABASE_URL`（無ければ `DATABASE_URL`）から読みます。
-`.env.example` を参考にしてください。テーブルは起動時に自動で作成されます。
+`.env.example` と `desktop/.env.example` をそれぞれ `.env` へ複写して埋めます。
+API 側は接続先の Field、テナント (`FIELD_CAFE_OPERATOR_ID`)、お客さまの注文に使う
+店舗トークン (`FIELD_CAFE_STORE_TOKEN`) を指定します。未設定のままでも起動しますが、
+メニュー・注文・顧客の画面は「TACHYON Field に接続できません」と表示します。
 
-ローカルでは MySQL をコンテナで起動します。`api:dev` などのタスクからも
-自動的に呼ばれます。
+受付の保存先は `FIELD_CAFE_DATABASE_URL`（無ければ `DATABASE_URL`）から読みます。
+テーブルは起動時に自動で作成されます。ローカルでは MySQL をコンテナで起動します
+（`api:dev` などのタスクからも自動的に呼ばれます）。
 
 ```bash
 mise run db:up
@@ -51,8 +64,8 @@ mise run api:dev
 mise run desktop:dev
 ```
 
-ブラウザで `http://127.0.0.1:5173` を開くと、Vite のプロキシを通して
-API へ接続します。ヘッダーの切り替えで「セルフ受付」と「顧客管理」を行き来できます。
+ブラウザで `http://127.0.0.1:5173` を開くと、Vite のプロキシを通して API へ接続します。
+ヘッダーのタブで各画面を行き来できます。
 
 Tauri アプリとして起動する場合は次を実行します。API はアプリの中で動くため、
 `api:dev` を別に立ち上げる必要はありません。
@@ -76,3 +89,10 @@ API の統合テストは実際の MySQL を使います。`FIELD_CAFE_TEST_DATA
 ```bash
 FIELD_CAFE_TEST_DATABASE_URL=mysql://root:fieldcafe@127.0.0.1:13306/field_cafe cargo test
 ```
+
+## 設計メモ
+
+- [モバイルオーダーとメニューシステム](docs/src/tasks/in-progress/mobile-order-menu-system/design.md)
+  に、Field との境界と、Field 側に足りていない機能をまとめています。
+- [顧客管理と受付記録の永続化](docs/src/tasks/in-progress/customer-management/design.md)
+  に、顧客台帳を Field に置いたまま来場履歴を持つ方法をまとめています。

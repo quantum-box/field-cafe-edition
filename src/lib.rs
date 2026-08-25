@@ -1,15 +1,25 @@
-//! Field Cafe Edition の業務 API。
+//! HTTP surface of the Field Cafe API.
 //!
-//! - セルフ受付（`/v1/receptions`）
-//! - 顧客管理（`/v1/customers`）
-//! - 画面が読み込むコース・確認事項の定義（`/v1/reception-form`）
+//! The app is a thin front for TACHYON Field. Anything two TACHYON apps would
+//! otherwise each implement — the menu, carts, consumer orders, the customer
+//! ledger — lives in Field and is reached through [`field::FieldClient`]. What
+//! stays here is what only this cafe has: the shape of its screens, the dog run
+//! reception, and the encodings Field has no field for yet.
+//!
+//! ドッグランの受付そのもの（愛犬と来場履歴）は Field に対応する概念がないため、
+//! このアプリが MySQL へ保存する。ただし来場したお客さま本体は保存せず、
+//! Field の顧客台帳を参照する。
 
 pub mod clock;
+pub mod config;
 pub mod customers;
 pub mod dashboard;
 pub mod db;
-pub mod error;
+pub mod field;
+pub mod gateway;
 pub mod limits;
+pub mod menu;
+pub mod orders;
 pub mod pricing;
 pub mod receptions;
 pub mod records;
@@ -21,7 +31,7 @@ use axum::{
     extract::State,
     http::{header, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use serde::Serialize;
@@ -31,26 +41,15 @@ use tower_http::{
 };
 use tracing::Level;
 
+pub use gateway::AppState;
+
 use crate::{
-    db::Db,
     limits::{Limits, LIMITS},
     pricing::Course,
     rules::Rule,
 };
 
-#[derive(Clone)]
-pub struct AppState {
-    pub pool: Db,
-}
-
-impl AppState {
-    pub fn new(pool: Db) -> Self {
-        Self { pool }
-    }
-}
-
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct HealthResponse {
     pub status: &'static str,
     pub service: &'static str,
@@ -67,13 +66,17 @@ pub struct ReceptionFormResponse {
 }
 
 pub fn app(state: AppState) -> Router {
-    let allowed_origins = [
-        HeaderValue::from_static("http://127.0.0.1:5173"),
-        HeaderValue::from_static("http://localhost:5173"),
-        HeaderValue::from_static("http://tauri.localhost"),
-        HeaderValue::from_static("tauri://localhost"),
-    ];
+    let allowed_origins = state
+        .config
+        .allowed_origins()
+        .unwrap_or_else(|_| Vec::new());
 
+    router_with_origins(state, allowed_origins)
+}
+
+/// Split out so startup can fail loudly on an unusable origin list while
+/// [`app`] stays convenient for tests.
+pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -> Router {
     Router::new()
         .route("/healthz", get(health))
         .route("/v1/reception-form", get(reception_form))
@@ -81,14 +84,35 @@ pub fn app(state: AppState) -> Router {
             "/v1/receptions",
             post(receptions::create_reception).get(receptions::list_receptions),
         )
+        // Field の顧客台帳に、このアプリが持つ愛犬と来場履歴を重ねて返す。
         .route("/v1/customers", get(customers::list_customers))
         .route("/v1/customers/{customer_id}", get(customers::get_customer))
         .route("/v1/dashboard", get(dashboard::dashboard))
+        // What a guest sees on their phone, and what a staff member taps.
+        .route("/v1/menu", get(menu::get_menu))
+        // The manager's view of the same menu, plus its ERP master edits.
+        .route("/v1/menu/items", get(menu::list_menu_items))
+        .route("/v1/menu/items", post(menu::create_menu_item))
+        .route("/v1/menu/items/{item_id}", patch(menu::update_menu_item))
+        .route("/v1/menu/items/{item_id}", delete(menu::delete_menu_item))
+        .route("/v1/orders", get(orders::list_orders))
+        .route("/v1/orders", post(orders::place_order))
+        .route("/v1/orders/{order_id}", get(orders::get_order))
+        .route(
+            "/v1/orders/{order_id}/{transition}",
+            post(orders::advance_order),
+        )
         .layer(
             CorsLayer::new()
                 .allow_origin(allowed_origins)
-                .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-                .allow_headers([header::CONTENT_TYPE]),
+                .allow_methods([
+                    Method::GET,
+                    Method::POST,
+                    Method::PATCH,
+                    Method::DELETE,
+                    Method::OPTIONS,
+                ])
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]),
         )
         .layer(
             TraceLayer::new_for_http()
@@ -102,8 +126,8 @@ pub fn app(state: AppState) -> Router {
 /// 「受付できます」を早く取り下げる方を優先する。
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// 受付を実際に登録できるかどうかを返す。データベースへ到達できない間は
-/// 端末に「受付できます」と表示させない。
+/// 受付を実際に登録できるかどうかを返す。受付は愛犬と来場履歴の保存を伴うため、
+/// データベースへ到達できない間は端末に「受付できます」と表示させない。
 async fn health(State(state): State<AppState>) -> Response {
     let probe = tokio::time::timeout(HEALTH_TIMEOUT, sqlx::query("SELECT 1").execute(&state.pool));
 

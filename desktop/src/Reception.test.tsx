@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import App from './App'
+import Reception from './Reception'
 import { RECEPTION, defaultRoutes, json, mockApi } from './test/mockApi'
 
 afterEach(() => {
@@ -10,7 +10,7 @@ afterEach(() => {
 })
 
 async function renderConnected() {
-  render(<App />)
+  render(<Reception />)
   await screen.findByText('受付できます')
   await screen.findByRole('heading', { name: '利用コースを選ぶ' })
 }
@@ -75,6 +75,15 @@ test('rejects a phone number that is too short', async () => {
   expect(screen.getByRole('alert')).toHaveTextContent('10桁または11桁')
 })
 
+/** 住所は TACHYON Field が読み戻せないので、そもそも聞かない。 */
+test('does not ask for an address it could never show back', async () => {
+  mockApi(defaultRoutes())
+  await renderConnected()
+
+  chooseCourse(1)
+  expect(screen.queryByLabelText(/住所/)).not.toBeInTheDocument()
+})
+
 test('keeps the age and sex required rather than accepting the defaults', async () => {
   mockApi(defaultRoutes())
   await renderConnected()
@@ -114,7 +123,6 @@ test('sends every entered field and shows the number issued by the API', async (
   chooseCourse(1)
   fillOwner()
   fireEvent.change(screen.getByLabelText(/メール 任意/), { target: { value: 'hanako@example.com' } })
-  fireEvent.change(screen.getByLabelText(/住所 任意/), { target: { value: '東京都渋谷区1-2-3' } })
   next()
   fillDog()
   next()
@@ -129,7 +137,6 @@ test('sends every entered field and shows the number issued by the API', async (
         nameKana: 'やまだ はなこ',
         phone: '090-1234-5678',
         email: 'hanako@example.com',
-        address: '東京都渋谷区1-2-3',
       },
       dogs: [{ name: 'モカ', breed: 'トイプードル', ageYears: 5, sex: 'female' }],
       confirmedRules: ['vaccination', 'health', 'supervision', 'manners'],
@@ -157,7 +164,10 @@ test('shows the message the API returns and keeps what was entered', async () =>
     /\/v1\/receptions$/,
     (_url, init) =>
       init?.method === 'POST'
-        ? json({ error: 'invalid_reception', message: 'ご利用前の確認事項をすべてご確認ください。' }, 400)
+        ? json(
+            { error: 'invalid_reception', message: 'ご利用前の確認事項をすべてご確認ください。' },
+            400,
+          )
         : json({ receptions: [] }),
   ])
   mockApi(routes)
@@ -175,9 +185,15 @@ test('shows the message the API returns and keeps what was entered', async () =>
   expect(screen.getByText('山田 花子', { selector: '.receipt-entry strong' })).toBeInTheDocument()
 })
 
-test('does not report that the service is available when the API is down', async () => {
-  mockApi([[/\/healthz$/, () => json({ message: 'サーバ側で問題が発生しました。' }, 503)]])
-  render(<App />)
+test('does not report that the service is available when the database is unreachable', async () => {
+  mockApi([
+    [
+      /\/healthz$/,
+      () => json({ status: 'degraded', service: 'field-cafe-api', database: 'unreachable' }, 503),
+    ],
+    [/\/v1\/reception-form$/, () => json({ message: 'サーバ側で問題が発生しました。' }, 503)],
+  ])
+  render(<Reception />)
 
   expect(await screen.findByText('ただいま受付できません')).toBeInTheDocument()
 })

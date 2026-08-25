@@ -9,7 +9,6 @@ const owner = (overrides: Partial<ReceptionOwnerInput> = {}): ReceptionOwnerInpu
   nameKana: 'やまだ はなこ',
   phone: '090-1234-5678',
   email: '',
-  address: '',
   ...overrides,
 })
 

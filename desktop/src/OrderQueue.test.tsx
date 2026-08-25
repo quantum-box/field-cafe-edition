@@ -1,0 +1,82 @@
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, test, vi } from 'vitest'
+import OrderQueue from './OrderQueue'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+function order(overrides: Record<string, unknown> = {}) {
+  return {
+    orderId: 'co_01k9zzabcdef',
+    status: 'placed',
+    paymentStatus: 'unpaid',
+    channel: 'self',
+    tableNumber: '12',
+    customerName: '山田',
+    totalAmount: 560,
+    placedAt: '2026-08-25T01:00:00Z',
+    items: [{ productId: 'pd_latte', name: 'カフェラテ', quantity: 1, amount: 560 }],
+    ...overrides,
+  }
+}
+
+test('shows where each order stands and who placed it', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ orders: [order()] }))
+  render(<OrderQueue />)
+
+  expect(await screen.findByText('ABCDEF')).toBeInTheDocument()
+  expect(screen.getByText('受付済み')).toBeInTheDocument()
+  expect(screen.getByText('モバイルオーダー')).toBeInTheDocument()
+  expect(screen.getByText('テーブル 12')).toBeInTheDocument()
+})
+
+test('offers only the next step of the Field lifecycle', async () => {
+  const fetchMock = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(json({ orders: [order({ status: 'preparing' })] }))
+  render(<OrderQueue />)
+
+  const advance = await screen.findByRole('button', { name: 'できあがり' })
+  expect(screen.queryByRole('button', { name: 'お渡し完了' })).not.toBeInTheDocument()
+
+  fetchMock.mockResolvedValueOnce(json(order({ status: 'ready' })))
+  fireEvent.click(advance)
+
+  expect(await screen.findByRole('button', { name: 'お渡し完了' })).toBeInTheDocument()
+  const [url, request] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
+  expect(String(url)).toContain('/v1/orders/co_01k9zzabcdef/ready')
+  expect(request?.method).toBe('POST')
+})
+
+test('drops a finished order out of the working queue', async () => {
+  const fetchMock = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(json({ orders: [order({ status: 'ready' })] }))
+  render(<OrderQueue />)
+
+  const handOver = await screen.findByRole('button', { name: 'お渡し完了' })
+  fetchMock.mockResolvedValueOnce(json(order({ status: 'picked_up' })))
+  fireEvent.click(handOver)
+
+  await waitFor(() => expect(screen.queryByText('ABCDEF')).not.toBeInTheDocument())
+  expect(screen.getByText('対応中の注文はありません。')).toBeInTheDocument()
+})
+
+test('reports an unreachable API instead of showing an empty queue', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    json({ error: 'field_unavailable', message: 'Field に接続できません' }, 502),
+  )
+  render(<OrderQueue />)
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Field に接続できません')
+})

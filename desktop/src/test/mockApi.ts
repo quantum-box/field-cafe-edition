@@ -46,20 +46,21 @@ export const RECEPTION_FORM: ReceptionForm = {
 
 export const DASHBOARD: DashboardResponse = {
   businessDate: '2026-08-25',
-  today: { receptionCount: 3, dogCount: 4, totalAmount: 6_800 },
-  customerCount: 12,
-  newCustomerCount: 2,
+  today: {
+    receptionCount: 3,
+    dogCount: 4,
+    totalAmount: 6_800,
+    guestCount: 2,
+    firstVisitCount: 1,
+  },
 }
 
 export const CUSTOMER: CustomerRecord = {
-  customerId: 7,
+  customerId: 'cus_7',
   name: '山田 花子',
   nameKana: 'ヤマダ ハナコ',
   phone: '090-1234-5678',
   email: 'hanako@example.com',
-  address: '東京都渋谷区1-2-3',
-  createdAt: '2026-06-01T10:00:00',
-  updatedAt: '2026-08-25T09:30:00',
   visitCount: 3,
   lastVisitedAt: '2026-08-25T09:30:00',
   totalAmount: 6_800,
@@ -77,8 +78,8 @@ export const RECEPTION: ReceptionRecord = {
   customer: {
     customerId: CUSTOMER.customerId,
     name: CUSTOMER.name,
-    nameKana: CUSTOMER.nameKana,
-    phone: CUSTOMER.phone,
+    nameKana: CUSTOMER.nameKana ?? '',
+    phone: CUSTOMER.phone ?? '',
   },
   dogs: CUSTOMER.dogs,
 }
@@ -90,7 +91,11 @@ export const defaultRoutes = (): [RegExp, Handler][] => [
   [/\/healthz$/, () => json(HEALTH)],
   [/\/v1\/reception-form$/, () => json(RECEPTION_FORM)],
   [/\/v1\/dashboard$/, () => json(DASHBOARD)],
-  [/\/v1\/customers\/\d+$/, () => json(CUSTOMER_DETAIL)],
+  [/\/v1\/customers\/[^?]+$/, () => json(CUSTOMER_DETAIL)],
   [/\/v1\/customers(\?|$)/, () => json({ customers: [CUSTOMER] })],
   [/\/v1\/receptions(\?|$)/, () => json({ receptions: [RECEPTION] })],
+  // モバイルオーダー側は空のメニューで足りる。
+  [/\/v1\/menu\/items/, () => json({ items: [] })],
+  [/\/v1\/menu/, () => json({ categories: [], items: [] })],
+  [/\/v1\/orders/, () => json({ orders: [] })],
 ]

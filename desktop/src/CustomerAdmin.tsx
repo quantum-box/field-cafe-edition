@@ -11,7 +11,6 @@ import {
   type ReceptionRecord,
 } from './api'
 import { formatDate, formatDateTime, formatSex, formatYen } from './format'
-import type { ConnectionState } from './connection'
 
 type Tab = 'customers' | 'receptions'
 
@@ -24,15 +23,16 @@ const TABS: { id: Tab; label: string }[] = [
 const LIST_LIMIT = 100
 const SEARCH_DEBOUNCE_MS = 250
 
-interface Props {
-  connection: ConnectionState
-  onRetryConnection: () => void
-}
-
 const describeDogs = (dogs: DogRecord[]) =>
   dogs.length === 0 ? '未登録' : dogs.map((dog) => `${dog.name}（${dog.breed}）`).join('・')
 
-export default function StaffApp({ connection, onRetryConnection }: Props) {
+/**
+ * スタッフ向けの顧客管理。
+ *
+ * お客さま本体は TACHYON Field の顧客台帳にある。この画面はそれを引いてきて、
+ * このアプリだけが持つ愛犬と来場履歴を重ねて見せる。
+ */
+export default function CustomerAdmin() {
   const [refreshToken, setRefreshToken] = useState(0)
   const [tab, setTab] = useState<Tab>('customers')
   const [search, setSearch] = useState('')
@@ -40,7 +40,7 @@ export default function StaffApp({ connection, onRetryConnection }: Props) {
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null)
   const [customers, setCustomers] = useState<CustomerRecord[]>([])
   const [receptions, setReceptions] = useState<ReceptionRecord[]>([])
-  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detail, setDetail] = useState<CustomerDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -55,23 +55,31 @@ export default function StaffApp({ connection, onRetryConnection }: Props) {
     setLoading(true)
     setError(null)
 
-    Promise.all([
+    // 本日の集計はこのアプリのデータベースから、顧客一覧は TACHYON Field から
+    // 来る。片方が落ちてももう片方は出せるよう、まとめて失敗させない。
+    void Promise.allSettled([
       fetchDashboard(controller.signal),
       fetchCustomers({ query: appliedSearch || undefined, limit: LIST_LIMIT }, controller.signal),
       fetchReceptions({ limit: LIST_LIMIT }, controller.signal),
-    ])
-      .then(([dashboardResult, customerResult, receptionResult]) => {
-        setDashboard(dashboardResult)
-        setCustomers(customerResult)
-        setReceptions(receptionResult)
-      })
-      .catch((cause: unknown) => {
-        if (controller.signal.aborted) return
-        setError(cause instanceof Error ? cause.message : '顧客情報を読み込めませんでした')
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false)
-      })
+    ]).then(([dashboardResult, customerResult, receptionResult]) => {
+      if (controller.signal.aborted) return
+
+      if (dashboardResult.status === 'fulfilled') setDashboard(dashboardResult.value)
+      if (customerResult.status === 'fulfilled') setCustomers(customerResult.value)
+      if (receptionResult.status === 'fulfilled') setReceptions(receptionResult.value)
+
+      const failure = [dashboardResult, customerResult, receptionResult].find(
+        (result) => result.status === 'rejected',
+      )
+      setError(
+        failure === undefined
+          ? null
+          : failure.reason instanceof Error
+            ? failure.reason.message
+            : '顧客情報を読み込めませんでした',
+      )
+      setLoading(false)
+    })
 
     return () => controller.abort()
   }, [appliedSearch, refreshToken])
@@ -94,19 +102,18 @@ export default function StaffApp({ connection, onRetryConnection }: Props) {
     return () => controller.abort()
   }, [selectedId, refreshToken])
 
-  const refresh = () => {
-    onRetryConnection()
-    setRefreshToken((token) => token + 1)
-  }
+  const refresh = () => setRefreshToken((token) => token + 1)
 
   return (
-    <div className="staff-app">
+    <div className="customer-admin">
       <section className="page-intro">
         <div>
-          <p className="section-code">Customer records / {dashboard ? formatDate(dashboard.businessDate) : '—'}</p>
+          <p className="section-code">
+            Customer records / {dashboard ? formatDate(dashboard.businessDate) : '—'}
+          </p>
           <h1>顧客管理</h1>
         </div>
-        <p>セルフ受付で登録されたお客さまと愛犬、来場履歴を確認できます。</p>
+        <p>セルフ受付で TACHYON Field に登録されたお客さまと、愛犬・来場履歴を確認できます。</p>
       </section>
 
       <div className="staff-toolbar">
@@ -143,9 +150,9 @@ export default function StaffApp({ connection, onRetryConnection }: Props) {
           <dd>{dashboard ? formatYen(dashboard.today.totalAmount) : '—'}</dd>
         </div>
         <div className="stat-tile">
-          <dt>登録顧客</dt>
-          <dd>{dashboard ? `${dashboard.customerCount}名` : '—'}</dd>
-          <small>{dashboard ? `本日 ${dashboard.newCustomerCount}名が新規` : ''}</small>
+          <dt>本日のお客さま</dt>
+          <dd>{dashboard ? `${dashboard.today.guestCount}名` : '—'}</dd>
+          <small>{dashboard ? `うち ${dashboard.today.firstVisitCount}名がはじめて` : ''}</small>
         </div>
       </dl>
 
@@ -153,13 +160,6 @@ export default function StaffApp({ connection, onRetryConnection }: Props) {
         <p className="staff-error" role="alert">
           {error}
           <button type="button" className="retry-api" onClick={refresh}>再読み込みする</button>
-        </p>
-      )}
-
-      {connection === 'error' && !error && (
-        <p className="staff-error" role="alert">
-          受付サービスへ接続できません。
-          <button type="button" className="retry-api" onClick={refresh}>再接続する</button>
         </p>
       )}
 
@@ -180,7 +180,9 @@ export default function StaffApp({ connection, onRetryConnection }: Props) {
               />
             </label>
             {customers.length === 0 ? (
-              <p className="record-empty">{loading ? '読み込んでいます…' : '該当するお客さまがいません。'}</p>
+              <p className="record-empty">
+                {loading ? '読み込んでいます…' : '該当するお客さまがいません。'}
+              </p>
             ) : (
               <ul className="customer-list">
                 {customers.map((customer) => (
@@ -193,15 +195,17 @@ export default function StaffApp({ connection, onRetryConnection }: Props) {
                     >
                       <span className="customer-name">
                         <strong>{customer.name}</strong>
-                        <small>{customer.nameKana}</small>
+                        <small>{customer.nameKana ?? '—'}</small>
                       </span>
                       <span className="customer-meta">
-                        <em>{customer.phone}</em>
+                        <em>{customer.phone ?? '—'}</em>
                         <small>{describeDogs(customer.dogs)}</small>
                       </span>
                       <span className="customer-visits">
                         <strong>{customer.visitCount}回</strong>
-                        <small>{customer.lastVisitedAt ? formatDateTime(customer.lastVisitedAt) : '未来場'}</small>
+                        <small>
+                          {customer.lastVisitedAt ? formatDateTime(customer.lastVisitedAt) : '未来場'}
+                        </small>
                       </span>
                     </button>
                   </li>
@@ -224,15 +228,17 @@ export default function StaffApp({ connection, onRetryConnection }: Props) {
               <div className="detail-body">
                 <div className="detail-headline">
                   <strong>{detail.name}</strong>
-                  <small>{detail.nameKana}</small>
+                  <small>{detail.nameKana ?? '—'}</small>
                 </div>
                 <dl className="detail-fields">
-                  <div><dt>電話番号</dt><dd>{detail.phone}</dd></div>
+                  <div><dt>電話番号</dt><dd>{detail.phone ?? '—'}</dd></div>
                   <div><dt>メール</dt><dd>{detail.email ?? '—'}</dd></div>
-                  <div><dt>住所</dt><dd>{detail.address ?? '—'}</dd></div>
-                  <div><dt>登録日</dt><dd>{formatDate(detail.createdAt)}</dd></div>
                   <div><dt>来場回数</dt><dd>{detail.visitCount}回</dd></div>
-                  <div><dt>最終来場</dt><dd>{detail.lastVisitedAt ? formatDateTime(detail.lastVisitedAt) : '—'}</dd></div>
+                  <div>
+                    <dt>最終来場</dt>
+                    <dd>{detail.lastVisitedAt ? formatDateTime(detail.lastVisitedAt) : '—'}</dd>
+                  </div>
+                  <div><dt>Field 顧客ID</dt><dd className="field-id">{detail.customerId}</dd></div>
                 </dl>
 
                 <h3 className="detail-section">愛犬</h3>
@@ -244,7 +250,9 @@ export default function StaffApp({ connection, onRetryConnection }: Props) {
                       <em>{dog.ageYears}歳 / {formatSex(dog.sex)}</em>
                     </li>
                   ))}
-                  {detail.dogs.length === 0 && <li className="record-empty">登録された愛犬はありません。</li>}
+                  {detail.dogs.length === 0 && (
+                    <li className="record-empty">登録された愛犬はありません。</li>
+                  )}
                 </ul>
 
                 <h3 className="detail-section">来場履歴</h3>
@@ -256,7 +264,9 @@ export default function StaffApp({ connection, onRetryConnection }: Props) {
                       <em>{reception.dogCount}頭 / {formatYen(reception.totalAmount)}</em>
                     </li>
                   ))}
-                  {detail.receptions.length === 0 && <li className="record-empty">来場履歴はありません。</li>}
+                  {detail.receptions.length === 0 && (
+                    <li className="record-empty">来場履歴はありません。</li>
+                  )}
                 </ul>
               </div>
             )}
@@ -269,7 +279,9 @@ export default function StaffApp({ connection, onRetryConnection }: Props) {
             <span>{receptions.length}件</span>
           </header>
           {receptions.length === 0 ? (
-            <p className="record-empty">{loading ? '読み込んでいます…' : 'まだ受付がありません。'}</p>
+            <p className="record-empty">
+              {loading ? '読み込んでいます…' : 'まだ受付がありません。'}
+            </p>
           ) : (
             <ul className="reception-list">
               {receptions.map((reception) => (
@@ -277,7 +289,13 @@ export default function StaffApp({ connection, onRetryConnection }: Props) {
                   <span className="reception-number">{reception.receptionNumber}</span>
                   <span className="reception-when">{formatDateTime(reception.receivedAt)}</span>
                   <span className="reception-guest">
-                    <button type="button" onClick={() => { setTab('customers'); setSelectedId(reception.customer.customerId) }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('customers')
+                        setSelectedId(reception.customer.customerId)
+                      }}
+                    >
                       {reception.customer.name}
                     </button>
                     <small>{describeDogs(reception.dogs)}</small>

@@ -5,7 +5,8 @@
 # Tasks
 
 - [In Progress]()
-  - [顧客管理とデータ永続化](src/tasks/in-progress/customer-management/task.md)
+  - [モバイルオーダーとメニューシステム](src/tasks/in-progress/mobile-order-menu-system/task.md)
+  - [顧客管理と受付記録の永続化](src/tasks/in-progress/customer-management/task.md)
   - [プロジェクトスキャフォールド](src/tasks/in-progress/project-scaffold/task.md)
 
 # Completed

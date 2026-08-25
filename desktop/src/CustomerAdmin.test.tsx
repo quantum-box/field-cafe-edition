@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import App from './App'
+import CustomerAdmin from './CustomerAdmin'
 import { CUSTOMER, defaultRoutes, json, mockApi } from './test/mockApi'
 
 afterEach(() => {
@@ -9,27 +9,25 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function openStaffView() {
-  render(<App />)
-  await screen.findByText('受付できます')
-  fireEvent.click(screen.getByRole('button', { name: '顧客管理' }))
-  await screen.findByRole('heading', { name: '顧客管理' })
+async function renderAdmin() {
+  render(<CustomerAdmin />)
+  await screen.findByRole('heading', { name: '顧客管理', level: 1 })
 }
 
 test("summarises today's receptions from the API", async () => {
   mockApi(defaultRoutes())
-  await openStaffView()
+  await renderAdmin()
 
   expect(await screen.findByText('3件')).toBeInTheDocument()
   expect(screen.getByText('4頭')).toBeInTheDocument()
   expect(screen.getByText('6,800円')).toBeInTheDocument()
-  expect(screen.getByText('12名')).toBeInTheDocument()
-  expect(screen.getByText('本日 2名が新規')).toBeInTheDocument()
+  expect(screen.getByText('2名')).toBeInTheDocument()
+  expect(screen.getByText('うち 1名がはじめて')).toBeInTheDocument()
 })
 
-test('lists the stored customers with their dogs and visits', async () => {
+test('lists the customers held in the Field ledger with their dogs and visits', async () => {
   mockApi(defaultRoutes())
-  await openStaffView()
+  await renderAdmin()
 
   expect(await screen.findByText('ヤマダ ハナコ')).toBeInTheDocument()
   expect(screen.getByText('モカ（トイプードル）')).toBeInTheDocument()
@@ -38,14 +36,15 @@ test('lists the stored customers with their dogs and visits', async () => {
 
 test('shows the contact details, dogs and visit history of the selected customer', async () => {
   mockApi(defaultRoutes())
-  await openStaffView()
+  await renderAdmin()
 
   fireEvent.click(await screen.findByRole('button', { name: /山田 花子/ }))
 
   expect(await screen.findByText('hanako@example.com')).toBeInTheDocument()
-  expect(screen.getByText('東京都渋谷区1-2-3')).toBeInTheDocument()
   expect(screen.getByText('5歳 / メス')).toBeInTheDocument()
   expect(screen.getByText('RCP-0007')).toBeInTheDocument()
+  // どの Field 顧客を見ているかが分かるようにしておく。
+  expect(screen.getByText('cus_7')).toBeInTheDocument()
 })
 
 test('passes the search term to the API', async () => {
@@ -59,7 +58,7 @@ test('passes the search term to the API', async () => {
     },
   ])
   mockApi(routes)
-  await openStaffView()
+  await renderAdmin()
 
   fireEvent.change(screen.getByPlaceholderText(/お名前・ふりがな・電話番号で検索/), {
     target: { value: 'ヤマダ' },
@@ -71,13 +70,34 @@ test('passes the search term to the API', async () => {
   expect(await screen.findByText('該当するお客さまがいません。')).toBeInTheDocument()
 })
 
-test('reports a failure to load the customer records', async () => {
-  mockApi([
-    [/\/healthz$/, () => json({ status: 'ok', service: 'field-cafe-api', database: 'ok' })],
-    [/\/v1\/reception-form$/, () => json({ message: 'x' }, 500)],
-    [/\/v1\//, () => json({ message: 'サーバ側で問題が発生しました。' }, 500)],
-  ])
-  await openStaffView()
+test('lists the receptions this app recorded', async () => {
+  mockApi(defaultRoutes())
+  await renderAdmin()
 
-  expect(await screen.findByText(/サーバ側で問題が発生しました。/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('tab', { name: '受付履歴' }))
+
+  expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
+  expect(screen.getByText('1,600円')).toBeInTheDocument()
+})
+
+test('reports a failure to reach the customer ledger', async () => {
+  mockApi([[/\/v1\//, () => json({ message: 'TACHYON Field に接続できません' }, 503)]])
+  await renderAdmin()
+
+  expect(await screen.findByText(/TACHYON Field に接続できません/)).toBeInTheDocument()
+})
+
+/** 本日の集計はこのアプリのデータベースから来る。Field が落ちても消えない。 */
+test("still shows today's totals when the customer ledger is unreachable", async () => {
+  const routes = defaultRoutes()
+  routes.unshift([
+    /\/v1\/customers/,
+    () => json({ message: 'TACHYON Field に接続できません' }, 503),
+  ])
+  mockApi(routes)
+  await renderAdmin()
+
+  expect(await screen.findByText(/TACHYON Field に接続できません/)).toBeInTheDocument()
+  expect(screen.getByText('3件')).toBeInTheDocument()
+  expect(screen.getByText('6,800円')).toBeInTheDocument()
 })

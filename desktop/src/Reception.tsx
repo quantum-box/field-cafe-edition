@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   createReception,
+  fetchHealth,
   fetchReceptionForm,
   type CreateReceptionResponse,
   type ReceptionForm,
@@ -17,7 +18,7 @@ import {
   validateOwner,
   type DogForm,
 } from './receptionForm'
-import type { ConnectionState } from './connection'
+import { CONNECTION_LABELS, HEALTH_POLL_INTERVAL_MS, type ConnectionState } from './connection'
 
 const STEPS = [
   { short: 'コース', title: '利用コースを選ぶ', help: '一緒に利用する愛犬の頭数を選んでください。' },
@@ -26,12 +27,15 @@ const STEPS = [
   { short: '確認', title: 'ご利用前の確認', help: '安全にご利用いただくため、確認事項にご同意ください。' },
 ] as const
 
-interface Props {
-  connection: ConnectionState
-  onRetryConnection: () => void
-}
-
-export default function ReceptionApp({ connection, onRetryConnection }: Props) {
+/**
+ * Dog run self check-in: four steps, a receipt that fills in as the guest
+ * types, and no storage until the API answers.
+ *
+ * コースの金額も確認事項の文言も入力の上下限も、この画面は持たない。
+ * `GET /v1/reception-form` が唯一の定義元で、ここはそれを描くだけである。
+ */
+export default function Reception() {
+  const [connection, setConnection] = useState<ConnectionState>('loading')
   const [form, setForm] = useState<ReceptionForm | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [currentStep, setCurrentStep] = useState(0)
@@ -45,6 +49,15 @@ export default function ReceptionApp({ connection, onRetryConnection }: Props) {
   const [receipt, setReceipt] = useState<CreateReceptionResponse | null>(null)
   const stepHeadingRef = useRef<HTMLHeadingElement>(null)
 
+  const checkConnection = useCallback(async (signal?: AbortSignal) => {
+    try {
+      await fetchHealth(signal)
+      setConnection('connected')
+    } catch {
+      if (!signal?.aborted) setConnection('error')
+    }
+  }, [])
+
   const loadForm = useCallback(async (signal?: AbortSignal) => {
     setFormError(null)
     try {
@@ -55,11 +68,27 @@ export default function ReceptionApp({ connection, onRetryConnection }: Props) {
     }
   }, [])
 
+  // 起動時だけでなく一定間隔でも確認する。API やデータベースが途中で落ちたまま
+  // 「受付できます」と表示し続けないため。
   useEffect(() => {
     const controller = new AbortController()
+    void checkConnection(controller.signal)
     void loadForm(controller.signal)
-    return () => controller.abort()
-  }, [loadForm])
+
+    const timer = window.setInterval(() => {
+      void checkConnection(controller.signal)
+    }, HEALTH_POLL_INTERVAL_MS)
+
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [checkConnection, loadForm])
+
+  const retry = () => {
+    void checkConnection()
+    void loadForm()
+  }
 
   const businessDate = useMemo(today, [])
   const limits = form?.limits
@@ -77,9 +106,7 @@ export default function ReceptionApp({ connection, onRetryConnection }: Props) {
 
   const selectCourse = (size: number) => {
     setDogCount(size)
-    setDogs((current) =>
-      Array.from({ length: size }, (_, index) => current[index] ?? emptyDog()),
-    )
+    setDogs((current) => Array.from({ length: size }, (_, index) => current[index] ?? emptyDog()))
     setStepError(null)
   }
 
@@ -87,7 +114,11 @@ export default function ReceptionApp({ connection, onRetryConnection }: Props) {
     setOwner((current) => ({ ...current, [field]: value }))
   }
 
-  const updateDog = <Field extends keyof DogForm>(index: number, field: Field, value: DogForm[Field]) => {
+  const updateDog = <Field extends keyof DogForm>(
+    index: number,
+    field: Field,
+    value: DogForm[Field],
+  ) => {
     setDogs((current) =>
       current.map((dog, dogIndex) => (dogIndex === index ? { ...dog, [field]: value } : dog)),
     )
@@ -219,10 +250,6 @@ export default function ReceptionApp({ connection, onRetryConnection }: Props) {
             <span>メール <em>任意</em></span>
             <input type="email" inputMode="email" autoComplete="email" value={owner.email} onChange={(event) => updateOwner('email', event.target.value)} placeholder="guest@example.com" />
           </label>
-          <label className="field field-wide">
-            <span>住所 <em>任意</em></span>
-            <input autoComplete="street-address" value={owner.address} onChange={(event) => updateOwner('address', event.target.value)} placeholder="市区町村から入力" />
-          </label>
         </div>
       )
     }
@@ -231,7 +258,7 @@ export default function ReceptionApp({ connection, onRetryConnection }: Props) {
       return (
         <div className="dog-cards">
           {dogs.map((dog, index) => (
-            <fieldset className={`dog-card ${validateDog(index, dog, limits) ? '' : 'is-complete'}`} key={index}>
+            <fieldset className="dog-card" key={index}>
               <legend><span>Dog</span>{String(index + 1).padStart(2, '0')}</legend>
               <div className="field-grid dog-grid">
                 <label className="field">
@@ -265,6 +292,9 @@ export default function ReceptionApp({ connection, onRetryConnection }: Props) {
                   </select>
                 </label>
               </div>
+              {validateDog(index, dog, limits) === null && (
+                <p className="dog-card-status" aria-hidden="true">入力できました</p>
+              )}
             </fieldset>
           ))}
         </div>
@@ -286,7 +316,15 @@ export default function ReceptionApp({ connection, onRetryConnection }: Props) {
   }
 
   return (
-    <>
+    <div className="reception-app">
+      <header className="screen-header">
+        <span className="self-service-label">セルフ受付</span>
+        <div className={`api-pill api-${connection}`} aria-live="polite">
+          <span aria-hidden="true" />
+          {CONNECTION_LABELS[connection]}
+        </div>
+      </header>
+
       <nav className="step-navigation" aria-label="受付の進み具合">
         <ol>
           {STEPS.map((step, index) => (
@@ -313,9 +351,7 @@ export default function ReceptionApp({ connection, onRetryConnection }: Props) {
                 {formError ? (
                   <>
                     <p>{formError}</p>
-                    <button type="button" className="retry-api" onClick={() => { void loadForm(); onRetryConnection() }}>
-                      受付サービスへ再接続する
-                    </button>
+                    <button type="button" className="retry-api" onClick={retry}>受付サービスへ再接続する</button>
                   </>
                 ) : (
                   <p>受付フォームを読み込んでいます…</p>
@@ -334,7 +370,7 @@ export default function ReceptionApp({ connection, onRetryConnection }: Props) {
               {stepError && <p className="step-error" role="alert">{stepError}</p>}
               {submitError && <p className="step-error" role="alert">{submitError}</p>}
               {connection === 'error' && currentStep === STEPS.length - 1 && (
-                <button type="button" className="retry-api" onClick={onRetryConnection}>受付サービスへ再接続する</button>
+                <button type="button" className="retry-api" onClick={retry}>受付サービスへ再接続する</button>
               )}
               <footer className="step-actions">
                 {currentStep > 0 ? <button type="button" className="back-button" onClick={() => moveToStep(currentStep - 1)}>戻る</button> : <span />}
@@ -396,6 +432,6 @@ export default function ReceptionApp({ connection, onRetryConnection }: Props) {
           </div>
         </aside>
       </form>
-    </>
+    </div>
   )
 }

@@ -4,14 +4,14 @@
 //! このアプリの中で動かす。開発中などすでに API が起動している場合は、
 //! 二重に起動せずそちらを使う。
 
-use std::{env, io::ErrorKind, net::SocketAddr};
+use std::{io::ErrorKind, net::SocketAddr};
 
-use anyhow::{Context, Result};
-use field_cafe_edition::{app, db, AppState};
+use anyhow::{anyhow, Context, Result};
+use field_cafe_edition::{
+    config::RuntimeConfig, db, field::FieldClient, router_with_origins, AppState,
+};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
-
-const DEFAULT_ADDRESS: &str = "127.0.0.1:8080";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -37,10 +37,9 @@ pub fn run() {
 }
 
 async fn serve_api() -> Result<()> {
-    let address = env::var("FIELD_CAFE_API_ADDR").unwrap_or_else(|_| DEFAULT_ADDRESS.to_owned());
-    let address: SocketAddr = address
-        .parse()
-        .with_context(|| format!("FIELD_CAFE_API_ADDR の書式が正しくありません: {address}"))?;
+    let config = RuntimeConfig::from_env().map_err(|error| anyhow!(error))?;
+    let allowed_origins = config.allowed_origins().map_err(|error| anyhow!(error))?;
+    let address: SocketAddr = config.bind_addr;
 
     let listener = match TcpListener::bind(address).await {
         Ok(listener) => listener,
@@ -53,18 +52,19 @@ async fn serve_api() -> Result<()> {
         }
     };
 
-    let pool = db::connect(&database_url()?).await?;
+    let field = FieldClient::new(config.field_api_base_url.clone())
+        .context("failed to build the TACHYON Field HTTP client")?;
+    let pool = db::connect(config.database_url.as_deref().context(
+        "FIELD_CAFE_DATABASE_URL（または DATABASE_URL）を設定してください",
+    )?)
+    .await?;
     db::migrate(&pool).await?;
 
     tracing::info!(%address, "bundled Field Cafe API listening");
-    axum::serve(listener, app(AppState::new(pool)))
-        .await
-        .context("同梱 API が停止しました")
-}
-
-/// Tachyon が払い出す TiDB の接続情報は `DATABASE_URL` で渡されることがある。
-fn database_url() -> Result<String> {
-    env::var("FIELD_CAFE_DATABASE_URL")
-        .or_else(|_| env::var("DATABASE_URL"))
-        .context("FIELD_CAFE_DATABASE_URL（または DATABASE_URL）を設定してください")
+    axum::serve(
+        listener,
+        router_with_origins(AppState::new(config, field, pool), allowed_origins),
+    )
+    .await
+    .context("同梱 API が停止しました")
 }
