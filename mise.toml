@@ -11,6 +11,7 @@ FIELD_CAFE_TEST_DATABASE_URL = "mysql://root:fieldcafe@127.0.0.1:13306/field_caf
 description = "Install frontend dependencies and fetch Rust dependencies"
 run = """
 npm --prefix desktop ci
+npm --prefix web ci
 cargo fetch
 cargo fetch --manifest-path desktop/src-tauri/Cargo.toml
 """
@@ -21,10 +22,15 @@ run = """
 docker start field-cafe-mysql 2>/dev/null || docker run -d --name field-cafe-mysql \
   -e MYSQL_ROOT_PASSWORD=fieldcafe -e MYSQL_DATABASE=field_cafe -p 13306:3306 \
   mysql:8.4 --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
-until docker exec field-cafe-mysql mysqladmin ping -uroot -pfieldcafe --silent >/dev/null 2>&1; do
+for attempt in $(seq 1 60); do
+  if docker exec field-cafe-mysql mysqladmin ping -uroot -pfieldcafe --silent >/dev/null 2>&1; then
+    echo "MySQL is ready on 127.0.0.1:13306"
+    exit 0
+  fi
   sleep 1
 done
-echo "MySQL is ready on 127.0.0.1:13306"
+echo "MySQL did not become ready within 60 seconds" >&2
+exit 1
 """
 
 [tasks."db:down"]
@@ -63,6 +69,25 @@ description = "Build the React UI"
 dir = "desktop"
 run = "npm run build"
 
+[tasks."public-order:dev"]
+description = "Start the TanStack Start public-order Worker locally"
+dir = "web"
+run = "npm run dev"
+
+[tasks."public-order:test"]
+description = "Generate Cloudflare types, test, and type-check the public-order Worker"
+dir = "web"
+run = """
+npm run cf-typegen
+npm run test
+npm run typecheck
+"""
+
+[tasks."public-order:build"]
+description = "Build the TanStack Start public-order Worker"
+dir = "web"
+run = "npm run build"
+
 [tasks."tauri:dev"]
 description = "Start the Tauri desktop application (the API runs inside it)"
 depends = ["db:up"]
@@ -75,4 +100,4 @@ run = "cargo check --manifest-path desktop/src-tauri/Cargo.toml"
 
 [tasks.check]
 description = "Run the lightweight project quality checks"
-depends = ["api:test", "desktop:test", "desktop:build", "tauri:check"]
+depends = ["api:test", "desktop:test", "desktop:build", "public-order:test", "public-order:build", "tauri:check"]

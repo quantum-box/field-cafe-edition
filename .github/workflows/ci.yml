@@ -73,3 +73,39 @@ jobs:
 
       - name: Build web assets
         run: npm run build
+
+  public-order:
+    name: Public order / Cloudflare Worker
+    runs-on: tachyoncloud
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Cloudflare binding types
+        run: npm run cf-typegen
+
+      - name: Verify generated files are current
+        run: git diff --exit-code -- apps/public-order/worker-configuration.d.ts apps/public-order/src/routeTree.gen.ts
+
+      - name: Run tests
+        run: npm run test
+
+      - name: Typecheck and build Worker
+        run: npm run typecheck
+
+      - name: Verify Worker deployment bundle
+        working-directory: web/apps/public-order
+        run: npm exec wrangler deploy -- --dry-run

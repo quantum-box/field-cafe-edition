@@ -1,0 +1,3 @@
+apps/public-order/dist/
+apps/public-order/.tanstack/
+apps/public-order/.wrangler/

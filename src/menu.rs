@@ -70,6 +70,16 @@ pub async fn get_menu(
     headers: HeaderMap,
 ) -> Result<Json<MenuResponse>, ApiError> {
     let credentials = resolve_credentials(&state, &headers)?;
+    get_menu_with_credentials(&state, credentials).await
+}
+
+/// Shared menu conversion for both the authenticated staff/legacy surface and
+/// the isolated public-order surface.  Keeping the Field mapping here avoids
+/// a second storefront implementation in the public handler.
+pub async fn get_menu_with_credentials(
+    state: &AppState,
+    credentials: crate::gateway::CallerCredentials,
+) -> Result<Json<MenuResponse>, ApiError> {
     let (products, categories) = futures_join(
         state.field.list_storefront_products(credentials.as_field()),
         state.field.list_categories(credentials.as_field()),
