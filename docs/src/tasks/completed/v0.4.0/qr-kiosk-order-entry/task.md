@@ -89,6 +89,7 @@
 - 既存面: desktopのtype-check、Vitest 41件、Vite build、Tauri `cargo check`成功。
 - ブラウザ: iPhone 14相当でQR注文・注文状況、iPad 1024x1366でkiosk開始・注文・終了・cookie消去をローカルAPI stubで確認した。
 - MySQLを使う公開注文の同一冪等キーcheckout replayテストをCIへ追加した。ローカルDocker daemonが応答しなかったため、実DB実行結果はPR CIを正とする。
+- self-hosted runnerの同時実行枠を超えないよう、desktopと公開Workerの検証は同じfrontend job内で境界を分けて直列実行する。
 
 Cloudflare本番deploy、custom domain、WAF/rate-limit、実Field商品での注文、iPad MDM/Web Clipは
 アプリ実装とは別の運用gateであり、このPRでは実施しない。
