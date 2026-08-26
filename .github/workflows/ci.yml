@@ -46,7 +46,7 @@ jobs:
         run: cargo test
 
   frontend:
-    name: React / Vite
+    name: Frontends / Cloudflare Worker
     runs-on: tachyoncloud
     defaults:
       run:
@@ -60,7 +60,9 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
+          cache-dependency-path: |
+            desktop/package-lock.json
+            web/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -74,36 +76,24 @@ jobs:
       - name: Build web assets
         run: npm run build
 
-  public-order:
-    name: Public order / Cloudflare Worker
-    runs-on: tachyoncloud
-    defaults:
-      run:
+      - name: Install public-order dependencies
         working-directory: web
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Install dependencies
         run: npm ci
 
       - name: Generate Cloudflare binding types
+        working-directory: web
         run: npm run cf-typegen
 
       - name: Verify generated files are current
+        working-directory: web
         run: git diff --exit-code -- apps/public-order/worker-configuration.d.ts apps/public-order/src/routeTree.gen.ts
 
-      - name: Run tests
+      - name: Run public-order tests
+        working-directory: web
         run: npm run test
 
       - name: Typecheck and build Worker
+        working-directory: web
         run: npm run typecheck
 
       - name: Verify Worker deployment bundle
