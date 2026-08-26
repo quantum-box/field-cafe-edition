@@ -1,0 +1,9 @@
+{
+  "name": "Field Cafe 公開注文",
+  "short_name": "Field Cafe",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f0e8",
+  "theme_color": "#164e63",
+  "icons": []
+}

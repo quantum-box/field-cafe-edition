@@ -97,6 +97,34 @@ pub fn resolve_credentials(
     })
 }
 
+/// Credentials for a public order are resolved from server configuration and
+/// the already validated entry point.  In particular, this function never
+/// reads `Authorization` from the request, so a browser cannot switch public
+/// traffic onto a staff bearer or make a staff bearer appear to be a guest.
+pub fn resolve_public_credentials(
+    state: &AppState,
+    tenant_id: &str,
+) -> Result<CallerCredentials, ApiError> {
+    let token = state.config.store_token.clone().ok_or_else(|| {
+        ApiError::not_configured(
+            "FIELD_CAFE_STORE_TOKEN が未設定のため、お客さまからの注文を受け付けられません",
+        )
+    })?;
+    let operator_id = if tenant_id.trim().is_empty() {
+        return Err(ApiError::not_configured(
+            "公開注文エントリーポイントのテナントが未設定です",
+        ));
+    } else {
+        tenant_id.to_owned()
+    };
+
+    Ok(CallerCredentials {
+        authorization: format!("Bearer {token}"),
+        operator_id,
+        platform_id: state.config.platform_id.clone(),
+    })
+}
+
 #[derive(Debug, Serialize)]
 struct ErrorBody {
     error: &'static str,
@@ -137,6 +165,51 @@ impl ApiError {
         Self {
             status: StatusCode::NOT_FOUND,
             code: "not_found",
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "unauthorized",
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "forbidden",
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    pub fn gone(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::GONE,
+            code: "expired",
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "conflict",
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    pub fn too_many_requests(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "rate_limited",
             message: message.into(),
             source: None,
         }

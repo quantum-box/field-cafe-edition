@@ -33,6 +33,9 @@ pub enum OrderChannel {
     SelfOrder,
     /// A staff member keyed the order in.
     Staff,
+    /// A shared public kiosk.  This is server-selected for public orders and
+    /// is not a substitute for staff authentication.
+    Kiosk,
 }
 
 impl OrderChannel {
@@ -40,6 +43,7 @@ impl OrderChannel {
         match self {
             Self::SelfOrder => "self",
             Self::Staff => "staff",
+            Self::Kiosk => "kiosk",
         }
     }
 
@@ -47,6 +51,7 @@ impl OrderChannel {
         match value {
             "self" => Some(Self::SelfOrder),
             "staff" => Some(Self::Staff),
+            "kiosk" => Some(Self::Kiosk),
             _ => None,
         }
     }
@@ -71,7 +76,7 @@ pub struct PlaceOrderItem {
     pub quantity: u32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrderResponse {
     pub order_id: String,
@@ -86,7 +91,7 @@ pub struct OrderResponse {
     pub items: Vec<OrderItemResponse>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrderItemResponse {
     pub product_id: String,
@@ -219,7 +224,7 @@ fn is_closed(status: &str) -> bool {
 /// both facts ride in `sales_channel_detail` as `staff/table:12`. Keeping the
 /// encoding in one pair of functions is what makes it removable once Field
 /// carries the table itself.
-fn encode_channel_detail(channel: OrderChannel, table_number: Option<&str>) -> String {
+pub(crate) fn encode_channel_detail(channel: OrderChannel, table_number: Option<&str>) -> String {
     match table_number
         .map(str::trim)
         .filter(|table| !table.is_empty())
@@ -245,7 +250,7 @@ fn decode_channel_detail(detail: Option<&str>) -> (Option<String>, Option<String
     )
 }
 
-fn into_order_response(order: Order) -> OrderResponse {
+pub(crate) fn into_order_response(order: Order) -> OrderResponse {
     let (channel, table_number) = decode_channel_detail(order.sales_channel_detail.as_deref());
 
     OrderResponse {

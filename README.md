@@ -9,6 +9,7 @@ CourseBoard と同じく、Rust API と React/Vite UI を分離し、UI を Taur
 - `src/`: Axum ベースの Rust API
 - `desktop/src/`: React + TypeScript UI
 - `desktop/src-tauri/`: Tauri v2 のネイティブシェル（API を同梱して起動します）
+- `web/apps/public-order/`: QR・iPadキオスク共通のTanStack Start / Cloudflare Worker
 - `tests/`: API の統合テスト
 - `docs/src/tasks/`: 実装タスクと設計メモ
 
@@ -24,7 +25,9 @@ Field に対応する概念がないものだけを、このアプリが持ち�
 ドッグランの**愛犬と来場受付**がそれにあたり、MySQL（Tachyon が払い出す TiDB）へ
 保存します。受付したお客さま本体は保存せず、Field の顧客台帳を参照します。
 
-認証と配布設定は今後追加します。
+公開注文Workerは同一originのBFFとして動き、Fieldの資格情報をブラウザへ渡しません。
+CloudflareのWorker、domain、WAF/rate-limit、bindingは、このリポジトリから手作業で作成せず、
+`quantum-box/governance` のTerraformで管理します。
 
 ## 必要なツール
 
@@ -62,6 +65,7 @@ API と Vite をそれぞれ別ターミナルで起動します。
 ```bash
 mise run api:dev
 mise run desktop:dev
+mise run public-order:dev
 ```
 
 ブラウザで `http://127.0.0.1:5173` を開くと、Vite のプロキシを通して API へ接続します。
@@ -80,7 +84,12 @@ mise run tauri:dev
 mise run check
 ```
 
-個別には `api:test`、`desktop:test`、`desktop:build`、`tauri:check` を利用できます。
+個別には `api:test`、`desktop:test`、`desktop:build`、`public-order:test`、
+`public-order:build`、`tauri:check` を利用できます。
+
+公開注文のローカルURLは `http://127.0.0.1:5174/o/<publicToken>` です。API側の
+`FIELD_CAFE_ORDER_ENTRY_POINTS` と、Worker側の
+`web/apps/public-order/.dev.vars`（`FIELD_CAFE_API_BASE_URL`）を設定してください。
 
 API の統合テストは実際の MySQL を使います。`FIELD_CAFE_TEST_DATABASE_URL` が
 未設定のときはスキップするため、`mise run api:test` から実行するか、

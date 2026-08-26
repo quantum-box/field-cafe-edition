@@ -13,7 +13,13 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use field_cafe_edition::{app, config::RuntimeConfig, db, field::FieldClient, AppState};
+use field_cafe_edition::{
+    app,
+    config::{PublicOrderEntryMode, PublicOrderEntryPointConfig, RuntimeConfig},
+    db,
+    field::FieldClient,
+    AppState,
+};
 use serde_json::{json, Value};
 use tokio::{net::TcpListener, sync::mpsc};
 
@@ -447,4 +453,119 @@ async fn adding_a_menu_item_sends_fields_two_storefront_switches() {
     assert_eq!(call.body["publicationStatus"], "PUBLIC");
     assert_eq!(call.body["listPrice"], 480);
     assert_eq!(call.body["billingCycle"], "ONE_TIME");
+}
+
+#[tokio::test]
+async fn a_public_order_replays_the_first_checkout_for_the_same_idempotency_key() {
+    let Ok(base_url) = std::env::var("FIELD_CAFE_TEST_DATABASE_URL") else {
+        eprintln!("skipping public idempotency integration: FIELD_CAFE_TEST_DATABASE_URL is unset");
+        return;
+    };
+    let server_url = base_url
+        .rsplit_once('/')
+        .map(|(server, _)| server.to_owned())
+        .unwrap_or(base_url);
+    let database = "field_cafe_test_public_order_idempotency";
+    let admin = db::connect(&format!("{server_url}/"))
+        .await
+        .expect("database admin connection");
+    sqlx::query(&format!("DROP DATABASE IF EXISTS `{database}`"))
+        .execute(&admin)
+        .await
+        .expect("old public-order test database removed");
+    sqlx::query(&format!(
+        "CREATE DATABASE `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+    ))
+    .execute(&admin)
+    .await
+    .expect("public-order test database created");
+    admin.close().await;
+
+    let pool = db::connect(&format!("{server_url}/{database}"))
+        .await
+        .expect("public-order test database connection");
+    db::migrate(&pool).await.expect("public-order schema");
+    let (field, mut seen) = start_field_stub().await;
+    let public_token = "public-order-idempotency-token-1234";
+    let mut config = RuntimeConfig::for_store(
+        format!("http://{field}"),
+        OPERATOR_ID.to_owned(),
+        STORE_TOKEN.to_owned(),
+    );
+    config.public_order_entry_points = vec![PublicOrderEntryPointConfig {
+        id: "entry-table-12".to_owned(),
+        public_token: public_token.to_owned(),
+        tenant_id: OPERATOR_ID.to_owned(),
+        store_id: "store-main".to_owned(),
+        table_id: Some("12".to_owned()),
+        store_name: Some("Field Cafe".to_owned()),
+        table_name: Some("12番テーブル".to_owned()),
+        mode: PublicOrderEntryMode::Qr,
+        enabled: true,
+        idle_timeout_secs: 90,
+        idle_warning_secs: 30,
+        session_ttl_secs: 3600,
+    }];
+    let state = AppState::new(
+        config,
+        FieldClient::new(format!("http://{field}")).expect("client should build"),
+        pool.clone(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("app bind");
+    let app_address = listener.local_addr().expect("app address");
+    tokio::spawn(async move {
+        axum::serve(listener, app(state)).await.expect("app served");
+    });
+
+    let client = reqwest::Client::new();
+    let origin = format!("http://{app_address}");
+    let session = client
+        .post(format!("{origin}/v1/public/order-sessions"))
+        .header("origin", &origin)
+        .json(&json!({ "publicToken": public_token }))
+        .send()
+        .await
+        .expect("session response");
+    assert_eq!(session.status(), StatusCode::CREATED);
+    let cookie = session
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .expect("session cookie")
+        .to_owned();
+
+    let order_body = json!({
+        "customerName": "山田",
+        "items": [{ "productId": "pd_latte", "quantity": 1 }]
+    });
+    for _ in 0..2 {
+        let response = client
+            .post(format!("{origin}/v1/public/order-sessions/current/orders"))
+            .header("origin", &origin)
+            .header("cookie", &cookie)
+            .header("idempotency-key", "same-public-order-key")
+            .json(&order_body)
+            .send()
+            .await
+            .expect("order response");
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.json::<Value>().await.expect("order JSON");
+        assert_eq!(body["orderId"], "co_placed");
+    }
+
+    assert_eq!(
+        seen.recv().await.expect("cart request").path,
+        "/v1/storekit/carts"
+    );
+    assert_eq!(
+        seen.recv().await.expect("item request").path,
+        "/v1/storekit/carts/cart_1/items"
+    );
+    assert_eq!(
+        seen.recv().await.expect("checkout request").path,
+        "/v1/storekit/checkout_sessions"
+    );
+    assert!(seen.try_recv().is_err(), "replay must not call Field again");
+    pool.close().await;
 }

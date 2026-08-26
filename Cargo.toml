@@ -1,6 +1,6 @@
 [package]
 name = "field-cafe-edition"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 default-run = "field-cafe-api"
 
@@ -11,6 +11,7 @@ chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = [
     "chrono",
     "macros",
@@ -23,6 +24,7 @@ tokio = { version = "1.48", features = ["macros", "net", "rt-multi-thread", "sig
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.18", features = ["v4"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

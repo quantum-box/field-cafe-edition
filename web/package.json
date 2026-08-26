@@ -1,0 +1,14 @@
+{
+  "name": "field-cafe-edition-web",
+  "private": true,
+  "version": "0.4.0",
+  "workspaces": ["apps/public-order", "packages/ordering"],
+  "scripts": {
+    "dev": "npm --workspace apps/public-order run dev",
+    "build": "npm --workspace apps/public-order run build",
+    "preview": "npm --workspace apps/public-order run preview",
+    "test": "npm --workspace apps/public-order run test",
+    "typecheck": "npm --workspace apps/public-order run typecheck",
+    "cf-typegen": "npm --workspace apps/public-order run cf-typegen"
+  }
+}

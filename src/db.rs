@@ -21,7 +21,7 @@ use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
 
 pub type Db = sqlx::MySqlPool;
 
-const SCHEMA_STATEMENTS: [&str; 3] = [
+const SCHEMA_STATEMENTS: [&str; 5] = [
     r"CREATE TABLE IF NOT EXISTS dogs (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
         field_customer_id VARCHAR(64) NOT NULL,
@@ -58,6 +58,33 @@ const SCHEMA_STATEMENTS: [&str; 3] = [
         position TINYINT UNSIGNED NOT NULL,
         PRIMARY KEY (reception_id, position),
         KEY idx_reception_dogs_dog (dog_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+    r"CREATE TABLE IF NOT EXISTS public_order_sessions (
+        id VARCHAR(64) NOT NULL,
+        entry_point_id VARCHAR(128) NOT NULL,
+        field_cart_id VARCHAR(128) NULL,
+        state VARCHAR(16) NOT NULL,
+        order_id VARCHAR(128) NULL,
+        expires_at DATETIME(3) NOT NULL,
+        last_seen_at DATETIME(3) NOT NULL,
+        created_at DATETIME(3) NOT NULL,
+        PRIMARY KEY (id),
+        KEY idx_public_order_sessions_entry (entry_point_id),
+        KEY idx_public_order_sessions_expiry (expires_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+    r"CREATE TABLE IF NOT EXISTS public_order_idempotency (
+        session_id VARCHAR(64) NOT NULL,
+        idempotency_key VARCHAR(128) NOT NULL,
+        request_hash CHAR(64) NOT NULL,
+        state VARCHAR(16) NOT NULL,
+        status_code SMALLINT UNSIGNED NULL,
+        response_json LONGTEXT NULL,
+        order_id VARCHAR(128) NULL,
+        expires_at DATETIME(3) NOT NULL,
+        created_at DATETIME(3) NOT NULL,
+        updated_at DATETIME(3) NOT NULL,
+        PRIMARY KEY (session_id, idempotency_key),
+        KEY idx_public_order_idempotency_expiry (expires_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 ];
 

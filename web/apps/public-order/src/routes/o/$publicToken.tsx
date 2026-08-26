@@ -1,0 +1,25 @@
+import { Outlet, createFileRoute, useRouterState } from '@tanstack/react-router'
+
+import { OrderFlow } from '../order-flow'
+import { bootstrapPublicOrder } from '../../server/public-order.functions'
+
+export const Route = createFileRoute('/o/$publicToken')({
+  loader: ({ params, location }) =>
+    bootstrapPublicOrder({
+      data: {
+        publicToken: params.publicToken,
+        // A direct status request must inspect the existing session instead
+        // of replacing it with a new empty session in the parent loader.
+        preserveSession: location.pathname.endsWith('/status'),
+      },
+    }),
+  component: PublicOrderPage,
+})
+
+function PublicOrderPage() {
+  const { publicToken } = Route.useParams()
+  const { entry } = Route.useLoaderData()
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  if (pathname.endsWith('/status')) return <Outlet />
+  return <OrderFlow publicToken={publicToken} entry={entry} />
+}

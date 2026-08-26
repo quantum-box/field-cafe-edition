@@ -1,0 +1,3 @@
+# Public, non-secret upstream origin. Set the deployment value through the
+# environment-specific Worker/Terraform configuration.
+FIELD_CAFE_API_BASE_URL=http://127.0.0.1:8080
