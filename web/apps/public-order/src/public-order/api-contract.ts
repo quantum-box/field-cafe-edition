@@ -141,6 +141,32 @@ export function formatYen(value: number): string {
 
 export const SESSION_COOKIE_NAME = '__Host-field_order_session'
 
+/** Read the public ordering session cookie out of a raw `Cookie` header. */
+export function readSessionCookie(raw: string | undefined | null): string | null {
+  if (!raw) return null
+  for (const part of raw.split(';')) {
+    const [name, ...valueParts] = part.trim().split('=')
+    if (name !== SESSION_COOKIE_NAME) continue
+    const value = valueParts.join('=').trim()
+    if (!value || /[;,\s\u0000-\u001f\u007f]/u.test(value)) return null
+    return value
+  }
+  return null
+}
+
+/**
+ * Build the browser-facing session cookie.  This is used when the BFF mints
+ * the session itself rather than forwarding one an upstream set.  The
+ * `__Host-` prefix requires `Secure` and `Path=/` and forbids `Domain`.
+ */
+export function buildSessionCookie(value: string, maxAgeSecs: number): string {
+  const maxAge = Math.max(0, Math.trunc(maxAgeSecs))
+  return `${SESSION_COOKIE_NAME}=${value}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Lax`
+}
+
+/** Sent when a session ends, so the next customer starts from nothing. */
+export const CLEARED_SESSION_COOKIE = buildSessionCookie('', 0)
+
 /**
  * Forward only the public ordering session cookie.  Upstream is allowed to
  * return other cookies, but the public Worker must never reflect those into a

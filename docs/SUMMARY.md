@@ -9,6 +9,7 @@
 # Tasks
 
 - [In Progress]()
+  - [公開注文の TACHYON Field API 移行](src/tasks/in-progress/public-order-field-migration/task.md)
   - [モバイルオーダーとメニューシステム](src/tasks/in-progress/mobile-order-menu-system/task.md)
   - [顧客管理と受付記録の永続化](src/tasks/in-progress/customer-management/task.md)
   - [プロジェクトスキャフォールド](src/tasks/in-progress/project-scaffold/task.md)

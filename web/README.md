@@ -24,6 +24,23 @@ Copy `apps/public-order/.dev.vars.example` to `.dev.vars` for the local
 environment must receive its real non-secret `FIELD_CAFE_API_BASE_URL` through
 the governance-managed Cloudflare configuration; no credential is committed here.
 
+## Ordering backend
+
+`FIELD_CAFE_ORDER_BACKEND` selects which upstream owns the public order:
+
+- `cafe` (default) — the Field Cafe Axum API, which holds the entry points, the
+  guest session and the idempotency record, and reaches Field with the store's
+  own bearer.
+- `field` — the Field API's `/v1/public/order-*` routes, which hold all three.
+  This Worker terminates the browser's `__Host-` cookie and keeps the Field
+  session token in the `PUBLIC_ORDER_SESSIONS` KV namespace, so the token never
+  reaches the browser. That namespace and
+  `TACHYON_FIELD_API_BASE_URL` must be configured before selecting it.
+
+Anything other than `field` reads as `cafe`, so a typo cannot move live orders
+onto the new path. The migration this switch exists for is
+`docs/src/tasks/in-progress/public-order-field-migration`.
+
 ## Checks
 
 ```sh

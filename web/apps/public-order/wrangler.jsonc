@@ -9,6 +9,23 @@
     "head_sampling_rate": 1
   },
   "vars": {
-    "FIELD_CAFE_API_BASE_URL": "https://field-cafe-api.invalid"
-  }
+    // Which ordering backend this deployment talks to: "cafe" (the Field Cafe
+    // Axum API, the default) or "field" (the Field public ordering API).
+    // Anything else reads as "cafe", so a typo cannot move live orders onto
+    // the new path. See docs/src/tasks/in-progress/public-order-field-migration.
+    "FIELD_CAFE_ORDER_BACKEND": "cafe",
+    "FIELD_CAFE_API_BASE_URL": "https://field-cafe-api.invalid",
+    // Only read when FIELD_CAFE_ORDER_BACKEND is "field".
+    "TACHYON_FIELD_API_BASE_URL": "https://tachyon-field-api.txcloud.app"
+  },
+  // Holds the Field session token behind the browser's __Host- cookie, so the
+  // token itself never reaches the browser. Only read by the "field" backend;
+  // replace the placeholder id with the namespace for this environment before
+  // deploying with that backend selected.
+  "kv_namespaces": [
+    {
+      "binding": "PUBLIC_ORDER_SESSIONS",
+      "id": "replace-with-the-public-order-sessions-namespace-id"
+    }
+  ]
 }
