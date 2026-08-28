@@ -1,3 +1,9 @@
 apps/public-order/dist/
 apps/public-order/.tanstack/
 apps/public-order/.wrangler/
+
+# Wrangler local variable overrides. `.dev.vars.example` is the committed
+# template; the real file holds per-developer upstream origins and must not be.
+apps/public-order/.dev.vars
+apps/public-order/.dev.vars.*
+!apps/public-order/.dev.vars.example
