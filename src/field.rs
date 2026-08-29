@@ -523,6 +523,18 @@ pub struct Order {
     pub status: String,
     pub payment_status: String,
     pub customer_name: Option<String>,
+    /// How the order was entered: `qr`, `kiosk`, or `staff`. Field derives it
+    /// from the entry point behind the QR and a caller cannot state it.
+    ///
+    /// Absent on orders placed before Field carried the column, and on a Field
+    /// deployment that predates it — hence `default` rather than a hard
+    /// requirement. `sales_channel_detail` is the fallback for those.
+    #[serde(default)]
+    pub order_entry_mode: Option<String>,
+    /// Seat a dine-in order is served to (#1138). A column of its own now;
+    /// this app used to read it back out of `sales_channel_detail`.
+    #[serde(default)]
+    pub table_number: Option<String>,
     pub sales_channel_detail: Option<String>,
     pub total_nanodollar: i64,
     pub created_at: String,
