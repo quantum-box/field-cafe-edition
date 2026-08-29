@@ -55,8 +55,9 @@ QR 画像・掲示物の生成、オンライン決済、KDS・プリンター�
 ## 実装フェーズ
 
 1. **（この PR）** `OrderingBackend` port と Field 実装、flag、契約テスト
-2. ERP から QR エントリーポイントを払い出し、テスト店舗で QR・キオスク双方を確認
-3. flag 反転と観測。旧実装へ戻せる状態の維持
+2. **（この PR で実施）** ERP から QR エントリーポイントを払い出し、テスト店舗で
+   QR・キオスク双方を確認
+3. flag 反転と観測。旧実装へ戻せる状態の維持。本番 Field API へのデプロイが前提
 4. 店舗トークン代理呼び出しの削除
 5. Cafe 側の暫定テーブルと起動時設定の削除
 6. `sales_channel_detail` 書き込み停止と `order_entry_mode` 読み取りへの切替
@@ -101,14 +102,48 @@ QR 画像・掲示物の生成、オンライン決済、KDS・プリンター�
 
 - Web: TypeScript、Vitest 21件、TanStack Start production build 成功。
 - Rust: 未変更のため差分なし。
-- 実 Field API での注文確認（フェーズ2）は未実施。テスト店舗のエントリーポイント払い出しが
-  必要で、このリポジトリの変更だけでは行えない。
+
+### 実 Field API での確認（フェーズ2、2026-08-29）
+
+本番 `tachyon-field-api.txcloud.app` は 2026-08-25 のビルド（`5a42e70`）のままで
+公開注文ルートを持たないため、PLT-3972 を含む preview
+`pr1193--tachyon-field-api.txcloud.app`（build `0a569160`）に対して行った。
+ローカルの公開注文 Worker を `FIELD_CAFE_ORDER_BACKEND=field` で起動して接続した。
+
+ERP `/v1/field/order-entry-points` でテスト商品・在庫・QR とキオスクの
+エントリーポイント（`table_number: "12"`）を払い出し、ブラウザで両導線を通した。
+
+- **QR**: ページを開くとセッションが張られ、メニューが Field から出て、
+  2点1,200円を「やまだ」名義で確定。注文番号 `N48BMCDV`。注文状況ページも復元できた
+  ——cookie → KV → Field token の往復がリクエストを跨いで成立している。
+- **キオスク**: 「店頭端末」表示で、開始操作までセッションを張らない。1点600円を確定し
+  （`TCXC9SMA`）、「終了する」で初期画面へ戻り前の客の情報が消えた。
+
+Field 側 `/v1/storekit/orders` での確認:
+
+| 注文 | fulfillment_method | table_number | sales_channel_detail | customer_name |
+| --- | --- | --- | --- | --- |
+| `N48BMCDV` (QR) | `dine_in` | `12` | `null` | やまだ |
+| `TCXC9SMA` (kiosk) | `dine_in` | `12` | `null` | （応答に無い） |
+
+- `table_number` はエントリーポイントから入っており、ブラウザは送っていない。
+- `fulfillment_method` は席があるので `dine_in` になった（Field 側 DD 第4節どおり）。
+- `sales_channel_detail` は `null`。符号化は Field 側では既に無い。
+- `customer_name` は Field には入っている。`PublicOrderResponse` が返さないだけである。
+
+**`order_entry_mode` は確認できなかった。** 2件とも `/v1/storekit/orders` の応答に
+この列が無い。これが [PLT-4000](https://linear.app/issue/PLT-4000) で、手順6の前提である。
+永続化そのものは Field 側の DB-backed test が固定している。
+
+検証後、払い出したエントリーポイントは2件とも停止し、公開トークンが 404 になることを
+確認した。
 
 ## リスクと後続作業
 
 - `order_entry_mode` は Field の `consumer_orders` に入るが、`/v1/storekit/orders` の
   応答にも `PublicOrderResponse` にも出ていない。手順6の「読み取りを `order_entry_mode` へ
-  切り替える」は、Field 側が応答に載せるまで実施できない。Field 側 Issue が要る。
+  切り替える」は、Field 側が応答に載せるまで実施できない。
+  [PLT-4000](https://linear.app/issue/PLT-4000) で起票済み。
 - Field の `PublicOrderResponse` には `customer_name` がない。注文直後は BFF が入力値を
   そのまま返せるが、注文状況の再表示では呼出名が引けない。現在の画面は呼出名を表示しないため
   影響はないが、表示したくなった時点で Field 側の追加が要る。
@@ -116,3 +151,6 @@ QR 画像・掲示物の生成、オンライン決済、KDS・プリンター�
   placeholder である。flag を `field` にする前に governance 側の Terraform で用意する。
 - ADR-0001 決定5 は「KV を session・注文状態・冪等性の正本に使わない」としている。この
   実装の KV は正本ではなく BFF ローカルの対応表だが、判断の根拠は設計文書に記録した。
+- 本番 `tachyon-field-api.txcloud.app` は 2026-08-25 のビルドで止まっており、公開注文
+  ルートを持たない。main のビルドは成功しているが本番への昇格記録が 2026-08-25 以降無い。
+  手順3の flag 反転は、本番に PLT-3972 が載ってからでないと行えない。
