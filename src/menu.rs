@@ -69,7 +69,7 @@ pub async fn get_menu(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<MenuResponse>, ApiError> {
-    let credentials = resolve_credentials(&state, &headers)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
     get_menu_with_credentials(&state, credentials).await
 }
 
@@ -114,7 +114,7 @@ pub async fn list_menu_items(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<MenuItemListResponse>, ApiError> {
-    let credentials = resolve_credentials(&state, &headers)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
     let (items, storefront) = futures_join(
         state.field.list_menu_items(credentials.as_field()),
         state.field.list_storefront_products(credentials.as_field()),
@@ -139,7 +139,7 @@ pub async fn create_menu_item(
     headers: HeaderMap,
     Json(input): Json<MenuItemInput>,
 ) -> Result<(StatusCode, Json<MenuItemResponse>), ApiError> {
-    let credentials = resolve_credentials(&state, &headers)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
     validate(&input)?;
     let item = state
         .field
@@ -158,7 +158,7 @@ pub async fn update_menu_item(
     Path(item_id): Path<String>,
     Json(input): Json<MenuItemInput>,
 ) -> Result<Json<MenuItemResponse>, ApiError> {
-    let credentials = resolve_credentials(&state, &headers)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
     validate(&input)?;
     let item = state
         .field
@@ -173,7 +173,7 @@ pub async fn delete_menu_item(
     headers: HeaderMap,
     Path(item_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let credentials = resolve_credentials(&state, &headers)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
     state
         .field
         .delete_menu_item(credentials.as_field(), &item_id)

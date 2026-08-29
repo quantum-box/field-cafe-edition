@@ -143,6 +143,7 @@ pub async fn attach_dogs(
 /// 顧客ごとの愛犬を1回のクエリで解決する。
 pub async fn dogs_for_customers(
     pool: &Db,
+    tenant_id: &str,
     customer_ids: &[String],
 ) -> Result<Vec<(String, DogRecord)>, sqlx::Error> {
     if customer_ids.is_empty() {
@@ -151,8 +152,10 @@ pub async fn dogs_for_customers(
 
     let mut builder = sqlx::QueryBuilder::new(
         r"SELECT field_customer_id, id AS dog_id, name, breed, age_years, sex
-          FROM dogs WHERE field_customer_id IN (",
+          FROM dogs WHERE tenant_id = ",
     );
+    builder.push_bind(tenant_id);
+    builder.push(" AND field_customer_id IN (");
     let mut separated = builder.separated(", ");
     for id in customer_ids {
         separated.push_bind(id);
@@ -189,6 +192,7 @@ pub struct VisitStats {
 
 pub async fn visits_for_customers(
     pool: &Db,
+    tenant_id: &str,
     customer_ids: &[String],
 ) -> Result<Vec<(String, VisitStats)>, sqlx::Error> {
     if customer_ids.is_empty() {
@@ -200,8 +204,10 @@ pub async fn visits_for_customers(
                  CAST(COUNT(*) AS UNSIGNED) AS visit_count,
                  MAX(received_at) AS last_visited_at,
                  CAST(COALESCE(SUM(total_amount), 0) AS UNSIGNED) AS total_amount
-          FROM receptions WHERE field_customer_id IN (",
+          FROM receptions WHERE tenant_id = ",
     );
+    builder.push_bind(tenant_id);
+    builder.push(" AND field_customer_id IN (");
     let mut separated = builder.separated(", ");
     for id in customer_ids {
         separated.push_bind(id);

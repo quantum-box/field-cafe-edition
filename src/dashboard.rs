@@ -4,11 +4,15 @@
 //! TACHYON Field の台帳の話であり、こちらから数えに行くと台帳の全件取得に
 //! なってしまうため扱わない。
 
-use axum::{extract::State, Json};
+use axum::{extract::State, http::HeaderMap, Json};
 use chrono::NaiveDate;
 use serde::Serialize;
 
-use crate::{clock, gateway::ApiError, AppState};
+use crate::{
+    clock,
+    gateway::{resolve_credentials, ApiError},
+    AppState,
+};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,7 +33,13 @@ pub struct TodaySummary {
     pub first_visit_count: u64,
 }
 
-pub async fn dashboard(State(state): State<AppState>) -> Result<Json<DashboardResponse>, ApiError> {
+pub async fn dashboard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<DashboardResponse>, ApiError> {
+    // 今日の集計もこの店舗のものだけを数える。
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let tenant_id = credentials.tenant_id();
     let business_date = clock::business_date();
 
     let (reception_count, dog_count, total_amount, guest_count): (u64, u64, u64, u64) =
@@ -38,8 +48,9 @@ pub async fn dashboard(State(state): State<AppState>) -> Result<Json<DashboardRe
                      CAST(COALESCE(SUM(dog_count), 0) AS UNSIGNED),
                      CAST(COALESCE(SUM(total_amount), 0) AS UNSIGNED),
                      CAST(COUNT(DISTINCT field_customer_id) AS UNSIGNED)
-              FROM receptions WHERE business_date = ?",
+              FROM receptions WHERE tenant_id = ? AND business_date = ?",
         )
+        .bind(tenant_id)
         .bind(business_date)
         .fetch_one(&state.pool)
         .await?;
@@ -47,10 +58,12 @@ pub async fn dashboard(State(state): State<AppState>) -> Result<Json<DashboardRe
     let (first_visit_count,): (u64,) = sqlx::query_as(
         r"SELECT CAST(COUNT(*) AS UNSIGNED) FROM (
               SELECT field_customer_id FROM receptions
+              WHERE tenant_id = ?
               GROUP BY field_customer_id
               HAVING MIN(business_date) = ?
           ) AS first_visits",
     )
+    .bind(tenant_id)
     .bind(business_date)
     .fetch_one(&state.pool)
     .await?;

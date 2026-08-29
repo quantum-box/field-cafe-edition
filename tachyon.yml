@@ -43,12 +43,10 @@ spec:
           value: 0.0.0.0:8080
         - name: TACHYON_FIELD_API_URL
           value: https://tachyon-field-api.txcloud.app
-        # TODO(PLT-3994): この店舗が Field 上でどのテナントとして振る舞うか。
-        # Field は x-operator-id で acting tenant を決めるので必須。
-        - name: FIELD_CAFE_OPERATOR_ID
-          type: credential
-          valueFrom:
-            secret: field-cafe-api/FIELD_CAFE_OPERATOR_ID
+        # 店舗（テナント）は設定しない。1つの配備が複数の店舗を持ち、どの店舗として
+        # 振る舞うかは要求ごとに決まる（ADR-0003）。
+        - name: TACHYON_AUTH_API_URL
+          value: https://api.n1.tachy.one
         - name: FIELD_CAFE_PLATFORM_ID
           value: tn_01hjjn348rn3t49zz6hvmfq67p
         # 公開注文アプリのオリジン。desktop は Tauri の2スキームで来る。

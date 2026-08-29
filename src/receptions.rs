@@ -122,9 +122,10 @@ pub async fn create_reception(
     })?;
 
     let reception = validate(request).map_err(ApiError::invalid_reception)?;
-    let credentials = resolve_credentials(&state, &headers)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
     let customer = resolve_customer(&state, credentials.as_field(), &reception.owner).await?;
-    let record = persist_with_retry(&state.pool, &customer, &reception).await?;
+    let record =
+        persist_with_retry(&state.pool, credentials.tenant_id(), &customer, &reception).await?;
 
     Ok((
         StatusCode::CREATED,
@@ -137,12 +138,17 @@ pub async fn create_reception(
 
 pub async fn list_receptions(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<ReceptionListResponse>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
     let limit = list_limit(query.limit)?;
 
     let mut builder = sqlx::QueryBuilder::new(RECEPTION_SELECT);
-    builder.push(" WHERE 1 = 1");
+    // 店舗の外は見えない。以降の条件はこの中の絞り込みでしかない。
+    builder
+        .push(" WHERE r.tenant_id = ")
+        .push_bind(credentials.tenant_id().to_owned());
     if let Some(customer_id) = &query.customer_id {
         builder
             .push(" AND r.field_customer_id = ")
@@ -359,13 +365,14 @@ async fn resolve_customer(
 /// 受付番号は営業日ごとの連番で採番する。他端末と競合したら採番からやり直す。
 async fn persist_with_retry(
     pool: &Db,
+    tenant_id: &str,
     customer: &Customer,
     reception: &ValidReception,
 ) -> Result<ReceptionRecord, ApiError> {
     let mut last_error = None;
 
     for attempt in 1..=MAX_PERSIST_ATTEMPTS {
-        match persist(pool, customer, reception).await {
+        match persist(pool, tenant_id, customer, reception).await {
             Ok(record) => return Ok(record),
             Err(error) if db::is_duplicate_entry(&error) && attempt < MAX_PERSIST_ATTEMPTS => {
                 tracing::warn!(attempt, "reception numbering collided, retrying");
@@ -382,6 +389,7 @@ async fn persist_with_retry(
 
 async fn persist(
     pool: &Db,
+    tenant_id: &str,
     customer: &Customer,
     reception: &ValidReception,
 ) -> Result<ReceptionRecord, sqlx::Error> {
@@ -392,12 +400,14 @@ async fn persist(
 
     let mut dogs = Vec::with_capacity(reception.dogs.len());
     for dog in &reception.dogs {
-        let existing: Option<(u64,)> =
-            sqlx::query_as("SELECT id FROM dogs WHERE field_customer_id = ? AND name = ?")
-                .bind(&customer.id)
-                .bind(&dog.name)
-                .fetch_optional(&mut *tx)
-                .await?;
+        let existing: Option<(u64,)> = sqlx::query_as(
+            "SELECT id FROM dogs WHERE tenant_id = ? AND field_customer_id = ? AND name = ?",
+        )
+        .bind(tenant_id)
+        .bind(&customer.id)
+        .bind(&dog.name)
+        .fetch_optional(&mut *tx)
+        .await?;
 
         let dog_id = match existing {
             Some((id,)) => {
@@ -416,9 +426,11 @@ async fn persist(
             }
             None => sqlx::query(
                 r"INSERT INTO dogs
-                        (field_customer_id, name, breed, age_years, sex, created_at, updated_at)
-                      VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (tenant_id, field_customer_id, name, breed, age_years, sex,
+                         created_at, updated_at)
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             )
+            .bind(tenant_id)
             .bind(&customer.id)
             .bind(&dog.name)
             .bind(&dog.breed)
@@ -441,8 +453,10 @@ async fn persist(
     }
 
     let (highest,): (u64,) = sqlx::query_as(
-        "SELECT CAST(COALESCE(MAX(daily_number), 0) AS UNSIGNED) FROM receptions WHERE business_date = ?",
+        "SELECT CAST(COALESCE(MAX(daily_number), 0) AS UNSIGNED) FROM receptions
+         WHERE tenant_id = ? AND business_date = ?",
     )
+    .bind(tenant_id)
     .bind(business_date)
     .fetch_one(&mut *tx)
     .await?;
@@ -454,11 +468,12 @@ async fn persist(
 
     let reception_id = sqlx::query(
         r"INSERT INTO receptions
-            (field_customer_id, business_date, daily_number, reception_number,
+            (tenant_id, field_customer_id, business_date, daily_number, reception_number,
              dog_count, total_amount, confirmed_rules, received_at,
              customer_name, customer_name_kana, customer_phone)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
+    .bind(tenant_id)
     .bind(&customer.id)
     .bind(business_date)
     .bind(daily_number)
