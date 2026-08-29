@@ -5,6 +5,7 @@
 # Architecture
 
 - [ADR-0001: 公開注文アプリを Cloudflare Workers 上の TanStack Start で構築する](src/architecture/decisions/ADR-0001-public-order-cloudflare-tanstack-start.md)
+- [ADR-0002: Field Cafe Edition を Tachyon Cloud Apps に載せる](src/architecture/decisions/ADR-0002-field-cafe-edition-deployment.md)
 
 # Tasks
 
