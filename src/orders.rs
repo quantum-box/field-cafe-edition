@@ -55,6 +55,22 @@ impl OrderChannel {
             _ => None,
         }
     }
+
+    /// Reads Field's `order_entry_mode`.
+    ///
+    /// Field calls the guest's own phone `qr`; this app has always called the
+    /// same path `self`, and the order queue reads that value. The two names
+    /// describe one thing, so this maps rather than widening the value set —
+    /// the point of the switch is where the fact comes from, not what the
+    /// screens are told.
+    fn from_entry_mode(value: &str) -> Option<Self> {
+        match value {
+            "qr" => Some(Self::SelfOrder),
+            "kiosk" => Some(Self::Kiosk),
+            "staff" => Some(Self::Staff),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -251,7 +267,26 @@ fn decode_channel_detail(detail: Option<&str>) -> (Option<String>, Option<String
 }
 
 pub(crate) fn into_order_response(order: Order) -> OrderResponse {
-    let (channel, table_number) = decode_channel_detail(order.sales_channel_detail.as_deref());
+    // Field carries the route and the seat as columns of their own now
+    // (PLT-3972). Prefer them; fall back to the encoding for rows written
+    // before that, and for a Field deployment that predates it. The write side
+    // is untouched here — old rows still need the encoding to be readable, so
+    // it stops being written only after this read has been live for a while.
+    let (legacy_channel, legacy_table) =
+        decode_channel_detail(order.sales_channel_detail.as_deref());
+    let channel = order
+        .order_entry_mode
+        .as_deref()
+        .and_then(OrderChannel::from_entry_mode)
+        .map(|channel| channel.as_str().to_owned())
+        .or(legacy_channel);
+    let table_number = order
+        .table_number
+        .as_deref()
+        .map(str::trim)
+        .filter(|table| !table.is_empty())
+        .map(str::to_owned)
+        .or(legacy_table);
 
     OrderResponse {
         order_id: order.id,
@@ -332,6 +367,80 @@ mod tests {
 
         assert_eq!(channel, None);
         assert_eq!(table, None);
+    }
+
+    fn field_order(
+        order_entry_mode: Option<&str>,
+        table_number: Option<&str>,
+        sales_channel_detail: Option<&str>,
+    ) -> Order {
+        Order {
+            id: "co_1".to_owned(),
+            status: "placed".to_owned(),
+            payment_status: "unpaid".to_owned(),
+            customer_name: None,
+            order_entry_mode: order_entry_mode.map(str::to_owned),
+            table_number: table_number.map(str::to_owned),
+            sales_channel_detail: sales_channel_detail.map(str::to_owned),
+            total_nanodollar: 600_000_000,
+            created_at: "2026-08-29T00:00:00+00:00".to_owned(),
+            items: Vec::new(),
+        }
+    }
+
+    /// The route and the seat come from their own columns once Field carries
+    /// them, and the encoding beside them is ignored rather than merged.
+    #[test]
+    fn the_route_is_read_from_the_column_field_now_keeps() {
+        let response = into_order_response(field_order(
+            Some("qr"),
+            Some("7"),
+            // A stale encoding must not win over the column.
+            Some("staff/table:99"),
+        ));
+
+        assert_eq!(response.channel.as_deref(), Some("self"));
+        assert_eq!(response.table_number.as_deref(), Some("7"));
+
+        let kiosk = into_order_response(field_order(Some("kiosk"), Some("7"), None));
+        assert_eq!(kiosk.channel.as_deref(), Some("kiosk"));
+
+        let staff = into_order_response(field_order(Some("staff"), None, None));
+        assert_eq!(staff.channel.as_deref(), Some("staff"));
+        assert_eq!(staff.table_number, None);
+    }
+
+    /// Orders placed before Field carried the columns still have to read back,
+    /// which is why the write side cannot stop yet.
+    #[test]
+    fn an_older_order_still_reads_out_of_the_encoding() {
+        let response = into_order_response(field_order(None, None, Some("staff/table:12")));
+
+        assert_eq!(response.channel.as_deref(), Some("staff"));
+        assert_eq!(response.table_number.as_deref(), Some("12"));
+    }
+
+    /// A Field that answers with the column but leaves the seat empty must not
+    /// resurrect a seat from the encoding beside it — the column is the answer.
+    #[test]
+    fn an_empty_seat_column_falls_back_rather_than_inventing_one() {
+        let blank = into_order_response(field_order(Some("qr"), Some("   "), None));
+        assert_eq!(blank.table_number, None);
+
+        // Only a wholly absent column defers to the older encoding.
+        let absent = into_order_response(field_order(Some("qr"), None, Some("self/table:3")));
+        assert_eq!(absent.table_number.as_deref(), Some("3"));
+    }
+
+    /// Field names the guest's own phone `qr`. The order queue has always been
+    /// told `self`, and this switch does not change what it reads.
+    #[test]
+    fn field_entry_modes_map_onto_the_channels_this_app_publishes() {
+        assert_eq!(
+            OrderChannel::from_entry_mode("qr"),
+            Some(OrderChannel::SelfOrder)
+        );
+        assert_eq!(OrderChannel::from_entry_mode("online"), None);
     }
 
     #[test]

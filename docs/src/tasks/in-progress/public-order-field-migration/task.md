@@ -60,7 +60,8 @@ QR 画像・掲示物の生成、オンライン決済、KDS・プリンター�
 3. flag 反転と観測。旧実装へ戻せる状態の維持。本番 Field API へのデプロイが前提
 4. 店舗トークン代理呼び出しの削除
 5. Cafe 側の暫定テーブルと起動時設定の削除
-6. `sales_channel_detail` 書き込み停止と `order_entry_mode` 読み取りへの切替
+6. **（この PR で読み取りを切替）** `order_entry_mode` 読み取りへの切替。
+   `sales_channel_detail` の書き込み停止は、古い行が読めなくなるので後続
 
 ## 検証計画
 
@@ -140,10 +141,11 @@ Field 側 `/v1/storekit/orders` での確認:
 
 ## リスクと後続作業
 
-- `order_entry_mode` は Field の `consumer_orders` に入るが、`/v1/storekit/orders` の
-  応答にも `PublicOrderResponse` にも出ていない。手順6の「読み取りを `order_entry_mode` へ
-  切り替える」は、Field 側が応答に載せるまで実施できない。
-  [PLT-4000](https://linear.app/issue/PLT-4000) で起票済み。
+- ~~`order_entry_mode` が応答に出ない~~ → 解消。Field 側 #1198「注文応答に注文経路を載せる」
+  (`38bb25f6`) が `storekit.rs` の `OrderResponse` に `order_entry_mode` を足し、
+  2026-08-29 の本番デプロイで載った。[PLT-4000](https://linear.app/issue/PLT-4000) は Done。
+- `order_entry_point_id` は応答で `null` のままだった。手順6には不要だが、経路を辿りたく
+  なった時点で Field 側の確認が要る。
 - Field の `PublicOrderResponse` には `customer_name` がない。注文直後は BFF が入力値を
   そのまま返せるが、注文状況の再表示では呼出名が引けない。現在の画面は呼出名を表示しないため
   影響はないが、表示したくなった時点で Field 側の追加が要る。
@@ -154,3 +156,26 @@ Field 側 `/v1/storekit/orders` での確認:
 - 本番 `tachyon-field-api.txcloud.app` は 2026-08-25 のビルドで止まっており、公開注文
   ルートを持たない。main のビルドは成功しているが本番への昇格記録が 2026-08-25 以降無い。
   手順3の flag 反転は、本番に PLT-3972 が載ってからでないと行えない。
+
+### 手順6（読み取り切替、2026-08-29）
+
+本番のテストテナント `tn_01m167tsq19ahrck76410d213n`（alias `field-cafe-test`）で QR と
+キオスクの実注文を通し、`GET /v1/storekit/orders` の応答を確認した。
+
+| 注文 | 経路 | `order_entry_mode` | `table_number` | `sales_channel_detail` |
+| --- | --- | --- | --- | --- |
+| `SCEEDW0M` | QR | `qr` | `7` | `null` |
+| `EK6ZPQ7W` | キオスク | `kiosk` | `7` | `null` |
+
+これを受けて `into_order_response` の読み取りを切り替えた。
+
+- `order_entry_mode` と `table_number` の列を優先し、無ければ `sales_channel_detail` の
+  符号化へ落ちる。古い行はまだ符号化でしか読めないので、**書き込みの停止は後続**にする。
+- Field は来店客の自分の端末を `qr` と呼び、このアプリは同じ経路を `self` と呼んできた。
+  注文キューが読んでいる値を変えないため、`from_entry_mode` で写像する。値集合は
+  `self` / `staff` / `kiosk` のまま変わらない。
+- desktop の注文キューは `channel === 'staff'` かどうかしか見ていないため、切替の前後で
+  表示は変わらない。
+
+検証: `cargo fmt --check`、`cargo clippy --all-targets -D warnings`、`orders::` のユニット
+テスト9件、`tests/api.rs` 23件がいずれも成功。
