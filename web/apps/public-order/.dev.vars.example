@@ -1,3 +1,17 @@
+# Which ordering backend this Worker talks to.
+#   cafe  … the Field Cafe Axum API (default; the original path)
+#   field … the Field public ordering API (PLT-3972)
+# Anything else reads as "cafe", so a typo cannot move live orders onto the
+# new path. See docs/src/tasks/in-progress/public-order-field-migration.
+FIELD_CAFE_ORDER_BACKEND=cafe
+
 # Public, non-secret upstream origin. Set the deployment value through the
 # environment-specific Worker/Terraform configuration.
+# Only read when FIELD_CAFE_ORDER_BACKEND=cafe.
 FIELD_CAFE_API_BASE_URL=http://127.0.0.1:8080
+
+# The Field API this Worker calls directly. Only read when
+# FIELD_CAFE_ORDER_BACKEND=field. No credential belongs here: the public
+# ordering routes are reached with the session token Field itself issues, which
+# this Worker keeps in the PUBLIC_ORDER_SESSIONS KV namespace.
+TACHYON_FIELD_API_BASE_URL=https://tachyon-field-api.txcloud.app
