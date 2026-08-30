@@ -2,8 +2,8 @@ apiVersion: apps.tachy.one/v1alpha
 kind: CloudApps
 metadata:
   name: field-cafe-edition
-  # TODO(PLT-3994): 決定待ち。どのテナントがこの2つの Cloud App を持つか。
-  # tachyonfield 系は tn_01ks18jhh1xvggktfzjx5jqsen 配下にある。
+  # tachyonfield 系と同じテナントに相乗りする。別テナントを立てると、同じ人が
+  # 両方を見るのに2つの所属が要る。
   tenantId: tn_01ks18jhh1xvggktfzjx5jqsen
 spec:
   apps:
@@ -50,9 +50,8 @@ spec:
         - name: FIELD_CAFE_PLATFORM_ID
           value: tn_01hjjn348rn3t49zz6hvmfq67p
         # 公開注文アプリのオリジン。desktop は Tauri の2スキームで来る。
-        # TODO(PLT-3994): 実ドメインが決まったら差し替える。
         - name: FIELD_CAFE_ALLOWED_ORIGINS
-          value: https://field-cafe-order.txcloud.app,tauri://localhost,http://tauri.localhost
+          value: https://fieldcafe.txcloud.app,tauri://localhost,http://tauri.localhost
         # FIELD_CAFE_STORE_TOKEN と FIELD_CAFE_ORDER_ENTRY_POINTS は**置かない**。
         # 公開注文は Field API 側に移っており、この配備が初回なので、代理
         # 呼び出しの資格情報も暫定エントリーポイント設定も本番に持ち込まない。
@@ -91,6 +90,8 @@ spec:
         - name: FIELD_CAFE_API_BASE_URL
           value: https://field-cafe-api.invalid
       # NOTE: PUBLIC_ORDER_SESSIONS の KV namespace はこのマニフェストでは
-      # 宣言できない。CloudApps schema が持つのは d1Databases と r2Buckets
-      # だけで、KV の binding は無い。namespace は別途払い出し、その id を
-      # web/apps/public-order/wrangler.jsonc に入れる。ADR-0002 を参照。
+      # 宣言できない。CloudApps schema が持つ binding は d1Databases と
+      # r2Buckets だけである。ただしプラットフォーム自体は KV に対応しており、
+      # `POST /v1/apps/{app_id}/kv` に {name, binding_name} を渡して払い出す。
+      # 配備後にこれを実行し、binding 名は PUBLIC_ORDER_SESSIONS にする。
+      # ADR-0002 を参照。

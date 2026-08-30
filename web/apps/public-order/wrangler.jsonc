@@ -19,9 +19,12 @@
     "TACHYON_FIELD_API_BASE_URL": "https://tachyon-field-api.txcloud.app"
   },
   // Holds the Field session token behind the browser's __Host- cookie, so the
-  // token itself never reaches the browser. Only read by the "field" backend;
-  // replace the placeholder id with the namespace for this environment before
-  // deploying with that backend selected.
+  // token itself never reaches the browser. Only read by the "field" backend.
+  //
+  // 払い出しは Tachyon 側で行う。Cloud App を作ったあとに
+  //   POST /v1/apps/{app_id}/kv  {"name": "...", "binding_name": "PUBLIC_ORDER_SESSIONS"}
+  // を叩き、返る id で下の placeholder を置き換える。CloudApps manifest では
+  // 宣言できない（binding は d1Databases と r2Buckets のみ）。ADR-0002 を参照。
   "kv_namespaces": [
     {
       "binding": "PUBLIC_ORDER_SESSIONS",
