@@ -2,11 +2,13 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import Reception from './Reception'
+import { selectStore } from './auth/session'
 import { RECEPTION, defaultRoutes, json, mockApi } from './test/mockApi'
 
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  selectStore(null)
 })
 
 async function renderConnected() {
@@ -196,4 +198,15 @@ test('does not report that the service is available when the database is unreach
   render(<Reception />)
 
   expect(await screen.findByText('ただいま受付できません')).toBeInTheDocument()
+})
+
+/// 受付票はお客さまの手元に残る紙なので、他店舗の屋号が載ってはいけない。
+test('prints the store the terminal is signed in as on the receipt', async () => {
+  mockApi(defaultRoutes())
+  selectStore({ id: 'tn_01store', name: 'Smoke Test 0822' })
+  await renderConnected()
+
+  expect(
+    screen.getByText('Smoke Test 0822', { selector: '.receipt-footer span' }),
+  ).toBeInTheDocument()
 })

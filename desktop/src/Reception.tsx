@@ -19,6 +19,7 @@ import {
   type DogForm,
 } from './receptionForm'
 import { CONNECTION_LABELS, HEALTH_POLL_INTERVAL_MS, type ConnectionState } from './connection'
+import { useCurrentStore } from './auth/useCurrentStore'
 
 const STEPS = [
   { short: 'コース', title: '利用コースを選ぶ', help: '一緒に利用する愛犬の頭数を選んでください。' },
@@ -48,6 +49,9 @@ export default function Reception() {
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [receipt, setReceipt] = useState<CreateReceptionResponse | null>(null)
   const stepHeadingRef = useRef<HTMLHeadingElement>(null)
+  // 受付票はお客さまの手元に残る。1つの配備が複数の店舗を捌く以上、屋号は
+  // いま名乗っている店舗から取る（ADR-0003）。
+  const store = useCurrentStore()
 
   const checkConnection = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -428,7 +432,7 @@ export default function Reception() {
               </div>
             )}
 
-            <footer className="receipt-footer"><span>Bernard Square</span><span>Field Cafe / Self check-in</span></footer>
+            <footer className="receipt-footer"><span>{store?.name}</span><span>Field Cafe / Self check-in</span></footer>
           </div>
         </aside>
       </form>
