@@ -222,6 +222,19 @@ impl TestApp {
             .await
     }
 
+    /// 認証ヘッダを補わずに送る。匿名で通ってしまう経路が無いことを確かめる。
+    async fn get_anonymous(&self, uri: &str) -> (StatusCode, Value) {
+        let response = self
+            .router
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
     /// 別の店舗として送る。認証は同じ人のまま、名乗る店舗だけを変える。
     async fn get_as(&self, tenant_id: &'static str, uri: &str) -> (StatusCode, Value) {
         self.request(
@@ -378,6 +391,16 @@ async fn reception_form_publishes_the_courses_and_rules_the_ui_renders() {
         body["limits"]["phoneDigits"],
         json!({ "min": 10, "max": 11 })
     );
+}
+
+/// 静的な定義しか返さない経路でも、匿名では読めない（ADR-0003）。
+#[tokio::test]
+async fn reception_form_is_not_readable_without_signing_in() {
+    let app = test_app!("reception_form_anonymous");
+
+    let (status, _) = app.get_anonymous("/v1/reception-form").await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
