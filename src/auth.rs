@@ -25,7 +25,7 @@ use std::{
 };
 
 use axum::http::{header, HeaderMap};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::gateway::ApiError;
@@ -46,6 +46,23 @@ const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone, Deserialize)]
 struct Operator {
     id: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// A店舗 the signed-in person may act as, as the desktop shows it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreChoice {
+    pub id: String,
+    pub name: String,
+}
+
+/// `GET /v1/session`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionResponse {
+    pub stores: Vec<StoreChoice>,
 }
 
 /// A tenant this module has confirmed the caller may act as.
@@ -140,6 +157,46 @@ impl TachyonAuth {
         Ok(operators.iter().any(|operator| operator.id == operator_id))
     }
 
+    /// Every店舗 the caller may act as.
+    ///
+    /// This is the one staff route that does not need a店舗 already chosen: it
+    /// is what the desktop asks before the person has picked one. The bearer
+    /// still has to be real — the platform is what answers.
+    pub async fn stores(&self, authorization: &str) -> Result<Vec<StoreChoice>, ApiError> {
+        let response = self
+            .http
+            .get(format!("{}{OPERATORS_BY_USER_PATH}", self.base_url))
+            .timeout(UPSTREAM_TIMEOUT)
+            .header(header::AUTHORIZATION, authorization)
+            .send()
+            .await
+            .map_err(|error| {
+                ApiError::bad_gateway("サインイン状態を確認できませんでした").with_source(error)
+            })?;
+
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(ApiError::unauthorized(
+                "サインインの有効期限が切れています。もう一度サインインしてください",
+            ));
+        }
+        if !response.status().is_success() {
+            return Err(ApiError::bad_gateway(
+                "サインイン状態を確認できませんでした",
+            ));
+        }
+
+        let operators: Vec<Operator> = response.json().await.map_err(|error| {
+            ApiError::bad_gateway("サインイン状態を確認できませんでした").with_source(error)
+        })?;
+        Ok(operators
+            .into_iter()
+            .map(|operator| StoreChoice {
+                name: operator.name.unwrap_or_else(|| operator.id.clone()),
+                id: operator.id,
+            })
+            .collect())
+    }
+
     fn cached(&self, key: &str) -> Option<bool> {
         let cache = self.cache.lock().ok()?;
         let (recorded_at, allowed) = cache.get(key)?;
@@ -158,6 +215,25 @@ impl TachyonAuth {
         }
         cache.insert(key, (Instant::now(), allowed));
     }
+}
+
+/// `GET /v1/session` — 誰としてサインインしていて、どの店舗を扱えるか。
+///
+/// 店舗を選ぶ前に呼ぶ経路なので、`x-operator-id` は要らない。bearer だけで
+/// プラットフォームに問い合わせる。
+pub async fn session(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    headers: HeaderMap,
+) -> Result<axum::Json<SessionResponse>, ApiError> {
+    let authorization = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| value.starts_with("Bearer ") && value.len() > "Bearer ".len())
+        .ok_or_else(|| ApiError::unauthorized("サインインしてください"))?;
+
+    let stores = state.auth.stores(authorization).await?;
+    Ok(axum::Json(SessionResponse { stores }))
 }
 
 /// The two facts a staff request has to carry, before they are checked.

@@ -1,3 +1,5 @@
+import { accessToken, currentStore, signOut, type Store } from './auth/session'
+
 export interface HealthResponse {
   status: string
   service: string
@@ -139,19 +141,39 @@ async function apiError(response: Response): Promise<Error> {
 
 // Every call below is served by the Rust API, which forwards it to TACHYON
 // Field. The browser never holds a Field token itself.
+//
+// スタッフ経路は匿名では通らない（ADR-0003）。誰として、どの店舗として送るかを
+// ここで1か所だけ付ける。店舗を名乗る資格があるかは API が毎回確かめる。
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${apiBaseUrl}${path}`, {
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-  })
+  const headers = new Headers({ Accept: 'application/json' })
+  if (init?.body) headers.set('Content-Type', 'application/json')
+  for (const [name, value] of new Headers(init?.headers)) headers.set(name, value)
 
+  const token = await accessToken()
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`)
+  }
+  const store = currentStore()
+  if (store && !headers.has('x-operator-id')) {
+    headers.set('x-operator-id', store.id)
+  }
+
+  const response = await fetch(`${apiBaseUrl}${path}`, { ...init, headers })
+
+  // 期限切れは画面全体の問題なので、個々の呼び出し元に判断させない。
+  if (response.status === 401) {
+    signOut()
+    throw await apiError(response)
+  }
   if (!response.ok) throw await apiError(response)
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
+}
+
+/** 誰としてサインインしていて、どの店舗を扱えるか。店舗を選ぶ前に呼ぶ。 */
+export async function fetchStores(): Promise<Store[]> {
+  const { stores } = await request<{ stores: Store[] }>('/v1/session')
+  return stores
 }
 
 function withQuery(path: string, params: Record<string, string | number | undefined>): string {
