@@ -82,3 +82,18 @@ kioskの入口としてSSRを利用する。
 - [TanStack Start: Overview](https://tanstack.com/start/latest/docs/framework/react/overview)
 - [Cloudflare Workers: TanStack Start](https://developers.cloudflare.com/workers/framework-guides/web-apps/tanstack-start/)
 - [Cloudflare Workers: Framework guides](https://developers.cloudflare.com/workers/framework-guides/)
+
+## 追記（2026-08-30）
+
+決定4 の「custom domain、binding、WAF などのインフラは `quantum-box/governance` の
+Terraform で管理する」は、現状と一致していない。governance が持つのは
+`terraform/github` だけで、Cloudflare のリソースは1つも無い。
+
+実際にはこれらは Tachyon 側にある。custom domain は `tachyon compute domains`、
+KV namespace は `POST /v1/apps/{app_id}/kv` である。配備の設計は
+[ADR-0002](ADR-0002-field-cafe-edition-deployment.md) がその現実に合わせて決め直した。
+
+決定5「KV を session、注文状態、冪等性の**正本**に使わない」は有効なままである。
+PLT-3994 で入れた `PUBLIC_ORDER_SESSIONS` は正本ではなく、BFF が持つ
+「cookie のID → Field の session token」の対応表にすぎない。正本は Field 側の
+`public_order_sessions` と `public_order_idempotency` である。

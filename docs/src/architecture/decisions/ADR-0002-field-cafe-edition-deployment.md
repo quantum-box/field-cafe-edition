@@ -25,10 +25,14 @@ Cloud App も存在せず、CI (`ci.yml`) が回すのは build / test / `wrangl
 
 ## Decision
 
-1. 両方を **Tachyon Cloud Apps** として `tachyon.yml` で宣言する。ADR-0001 決定4 は
-   custom domain・binding・WAF を governance の Terraform で管理するとしているが、
-   アプリ本体・ビルド・環境変数・DB はこのマニフェストが持つ。境界は「アプリが自分で
-   決められるものはここ、ネットワークと権限は Terraform」とする。
+1. 両方を **Tachyon Cloud Apps** として `tachyon.yml` で宣言する。
+
+   ADR-0001 決定4 は custom domain・binding・WAF を governance の Terraform で管理する
+   としているが、**これは現状と一致しない**。`quantum-box/governance` が持つのは
+   `terraform/github` だけで、Cloudflare のリソースは1つも無い。実際には Tachyon が
+   持っている——custom domain は `tachyon compute domains`、KV は
+   `POST /v1/apps/{app_id}/kv` である。この ADR はその現実に合わせ、アプリも
+   ネットワークも Tachyon 側で完結させる。
 
 2. スタッフ API は **`framework: rust_server` / `deploymentTarget: lambda`**。
    `rust_server` は `cargo build --release` した素の HTTP サーバを Lambda Web Adapter の
@@ -51,7 +55,19 @@ Cloud App も存在せず、CI (`ci.yml`) が回すのは build / test / `wrangl
 
 6. `PUBLIC_ORDER_SESSIONS` の KV namespace は**このマニフェストの外**で払い出す。
    CloudApps schema が持つ binding は `d1Databases` と `r2Buckets` だけで、KV は無い。
-   namespace を作り、その id を `web/apps/public-order/wrangler.jsonc` に入れる。
+
+   ただし**プラットフォーム自体は KV に対応している**
+   （`packages/compute/domain/src/kv_namespace.rs`、`kv_handler.rs`）。
+   `POST /v1/apps/{app_id}/kv` に `{name, binding_name}` を渡すと払い出され、
+   `GET` で一覧、`DELETE /v1/apps/{app_id}/kv/{kv_id}` で削除できる。配備後に
+   binding 名 `PUBLIC_ORDER_SESSIONS` で作る。
+
+7. テナントは **`tn_01ks18jhh1xvggktfzjx5jqsen`（tachyonfield 系と同じ）に相乗りする。**
+   別テナントを立てると、同じ人が Field と Cafe の両方を見るのに2つの所属が要る。
+
+8. ドメインは **`fieldcafe.txcloud.app`（公開注文）** と
+   **`fieldcafe-api.txcloud.app`（スタッフ API）**。tachyonfield が
+   `tachyonfield.txcloud.app` / `tachyon-field-api.txcloud.app` を使っているのと同じ形。
 
 ## Consequences
 
@@ -91,11 +107,12 @@ KV namespace の払い出しが要らなくなる。ブラウザは暗号文し�
 
 ## 未決事項
 
-このマニフェストは次を `TODO(PLT-3994)` として残しており、決まるまで配備できない。
-
-| 項目 | 内容 |
+| 項目 | 状態 |
 | --- | --- |
-| `metadata.tenantId` | どのテナントがこの2つの Cloud App を持つか。暫定で tachyonfield と同じ `tn_01ks18jhh1xvggktfzjx5jqsen` を置いている |
-| `FIELD_CAFE_OPERATOR_ID` | この店舗が Field 上でどのテナントとして振る舞うか。secret 参照として宣言済みだが、値の払い出しが要る |
-| ドメイン | `field-cafe-order.txcloud.app` / `field-cafe-api.txcloud.app` を仮置きしている。custom domain は Terraform 側 |
-| KV namespace | 払い出しと `wrangler.jsonc` への id 反映 |
+| ~~`metadata.tenantId`~~ | 決定。`tn_01ks18jhh1xvggktfzjx5jqsen` に相乗り |
+| ~~ドメイン~~ | 決定。`fieldcafe.txcloud.app` / `fieldcafe-api.txcloud.app` |
+| ~~KV namespace~~ | 手段が判明。`POST /v1/apps/{app_id}/kv`。実行は配備後 |
+| `FIELD_CAFE_COGNITO_*` | desktop のサインインに要る。別タスクで進行中 |
+
+配備の順序は「Cloud App を作る → KV を払い出す → `wrangler.jsonc` に id を入れる →
+custom domain を付ける」になる。Cloud App が存在しないと後ろの3つはどれも実行できない。
