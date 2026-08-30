@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use axum::{
     extract::{DefaultBodyLimit, State},
-    http::{header, HeaderName, HeaderValue, Method, Request, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
     Json, Router,
@@ -45,6 +45,7 @@ use tracing::Level;
 pub use gateway::AppState;
 
 use crate::{
+    gateway::{resolve_credentials, ApiError},
     limits::{Limits, LIMITS},
     pricing::Course,
     rules::Rule,
@@ -80,6 +81,7 @@ pub fn app(state: AppState) -> Router {
 pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -> Router {
     Router::new()
         .route("/healthz", get(health))
+        // 中身は静的だが、他のスタッフ経路と同じ検証を通す（ADR-0003）。
         .route("/v1/reception-form", get(reception_form))
         .route(
             "/v1/receptions",
@@ -183,10 +185,21 @@ async fn health(State(state): State<AppState>) -> Response {
     }
 }
 
-async fn reception_form() -> Json<ReceptionFormResponse> {
-    Json(ReceptionFormResponse {
+/// 受付画面が描くコースと確認事項。
+///
+/// 返すのは静的な定義で、いまはどの店舗でも同じ中身になる。それでも他のスタッフ
+/// 経路と同じ検証を通す。desktop は `AuthGate` の内側からしか呼ばないので要求側の
+/// 都合は無く、匿名で読める経路を1つ残しておくほうが高い——料金や確認事項が店舗
+/// ごとに変わった日に、ここだけ素通しだったことに気づくのが遅れる（ADR-0003）。
+async fn reception_form(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<ReceptionFormResponse>, ApiError> {
+    resolve_credentials(&state, &headers).await?;
+
+    Ok(Json(ReceptionFormResponse {
         courses: &pricing::COURSES,
         rules: &rules::RULES,
         limits: LIMITS,
-    })
+    }))
 }
