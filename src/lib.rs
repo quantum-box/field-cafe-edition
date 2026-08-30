@@ -88,6 +88,8 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         // Field の顧客台帳に、このアプリが持つ愛犬と来場履歴を重ねて返す。
         .route("/v1/customers", get(customers::list_customers))
         .route("/v1/customers/{customer_id}", get(customers::get_customer))
+        // 店舗を選ぶ前に呼ぶ唯一のスタッフ経路。bearer だけで足りる。
+        .route("/v1/session", get(auth::session))
         .route("/v1/dashboard", get(dashboard::dashboard))
         // What a guest sees on their phone, and what a staff member taps.
         .route("/v1/menu", get(menu::get_menu))
