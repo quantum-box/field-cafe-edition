@@ -133,7 +133,7 @@ pub async fn place_order(
     headers: HeaderMap,
     Json(request): Json<PlaceOrderRequest>,
 ) -> Result<(StatusCode, Json<OrderResponse>), ApiError> {
-    let credentials = resolve_credentials(&state, &headers)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
     validate_order(&request)?;
 
     let field = credentials.as_field();
@@ -166,7 +166,7 @@ pub async fn list_orders(
     headers: HeaderMap,
     Query(query): Query<OrderListQuery>,
 ) -> Result<Json<OrderListResponse>, ApiError> {
-    let credentials = resolve_credentials(&state, &headers)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
     let orders = state
         .field
         .list_orders(credentials.as_field(), ORDER_QUEUE_LIMIT)
@@ -187,7 +187,7 @@ pub async fn get_order(
     headers: HeaderMap,
     Path(order_id): Path<String>,
 ) -> Result<Json<OrderResponse>, ApiError> {
-    let credentials = resolve_credentials(&state, &headers)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
     let order = state
         .field
         .get_order(credentials.as_field(), &order_id)
@@ -201,7 +201,7 @@ pub async fn advance_order(
     headers: HeaderMap,
     Path((order_id, transition)): Path<(String, String)>,
 ) -> Result<Json<OrderResponse>, ApiError> {
-    let credentials = resolve_credentials(&state, &headers)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
     let transition = OrderTransition::parse(&transition)
         .ok_or_else(|| ApiError::bad_request(format!("扱えない注文操作です: {transition}")))?;
     let order = state

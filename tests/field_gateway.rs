@@ -14,17 +14,12 @@ use axum::{
     Json, Router,
 };
 use field_cafe_edition::{
-    app,
-    config::{PublicOrderEntryMode, PublicOrderEntryPointConfig, RuntimeConfig},
-    db,
-    field::FieldClient,
-    AppState,
+    app, auth::TachyonAuth, config::RuntimeConfig, db, field::FieldClient, AppState,
 };
 use serde_json::{json, Value};
 use tokio::{net::TcpListener, sync::mpsc};
 
 const OPERATOR_ID: &str = "tn_01hjjn348rn3t49zz6hvmfq67p";
-const STORE_TOKEN: &str = "store-token";
 
 /// One upstream call as the stub saw it.
 #[derive(Debug, Clone)]
@@ -252,14 +247,38 @@ fn menu_item_json(id: &str, name: &str, publication_status: &str) -> Value {
     })
 }
 
+/// TACHYON プラットフォームの代役。`OPERATOR_ID` を名乗ることだけを許す。
+async fn start_auth_stub() -> SocketAddr {
+    let router = Router::new().route(
+        "/v1/auth/operators/by-user",
+        get(|| async { Json(json!([{ "id": OPERATOR_ID }])) }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("port");
+    tokio::spawn(async move {
+        axum::serve(listener, router)
+            .await
+            .expect("auth stub served");
+    });
+    address
+}
+
+/// スタッフとして送るための、検証を通るヘッダ。
+fn staff_headers(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    request
+        .header("authorization", "Bearer staff-token")
+        .header("x-operator-id", OPERATOR_ID)
+}
+
 async fn call(address: SocketAddr, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let auth_address = start_auth_stub().await;
     let state = AppState::new(
-        RuntimeConfig::for_store(
+        RuntimeConfig::for_upstreams(
             format!("http://{address}"),
-            OPERATOR_ID.to_owned(),
-            STORE_TOKEN.to_owned(),
+            format!("http://{auth_address}"),
         ),
         FieldClient::new(format!("http://{address}")).expect("client should build"),
+        TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
         // メニューと注文は Field だけを使うので、データベースへは接続しない。
         db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
     );
@@ -275,10 +294,10 @@ async fn call(address: SocketAddr, method: &str, path: &str, body: Option<Value>
     });
 
     let client = reqwest::Client::new();
-    let mut request = client.request(
+    let mut request = staff_headers(client.request(
         method.parse().expect("a valid method"),
         format!("http://{app_address}{path}"),
-    );
+    ));
     if let Some(body) = body {
         request = request.json(&body);
     }
@@ -331,9 +350,10 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
 
     let cart = seen.recv().await.expect("the cart call");
     assert_eq!(cart.path, "/v1/storekit/carts");
-    // A guest has no Field identity, so the store's own token stands in, and
-    // the tenant always travels in x-operator-id.
-    assert_eq!(cart.authorization.as_deref(), Some("Bearer store-token"));
+    // Staff order entry travels as the person who keyed it in. There is no
+    // store token behind this app any more, and the店舗 is the one the caller
+    // was confirmed to belong to, not one they merely named.
+    assert_eq!(cart.authorization.as_deref(), Some("Bearer staff-token"));
     assert_eq!(cart.operator_id.as_deref(), Some(OPERATOR_ID));
     assert_eq!(cart.body["session_id"], "session-1");
 
@@ -352,16 +372,74 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
     assert_eq!(checkout.body["sales_channel_detail"], "self/table:12");
 }
 
+/// The caller's own bearer is what Field sees. There is no store token behind
+/// this app any more, so an order is always attributable to the person who
+/// keyed it in.
 #[tokio::test]
-async fn a_staff_bearer_is_forwarded_instead_of_the_store_token() {
+async fn the_caller_bearer_is_what_field_sees() {
     let (field, mut seen) = start_field_stub().await;
+    let auth_address = start_auth_stub().await;
     let state = AppState::new(
-        RuntimeConfig::for_store(
-            format!("http://{field}"),
-            OPERATOR_ID.to_owned(),
-            STORE_TOKEN.to_owned(),
-        ),
+        RuntimeConfig::for_upstreams(format!("http://{field}"), format!("http://{auth_address}")),
         FieldClient::new(format!("http://{field}")).expect("client should build"),
+        TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
+        db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let app_address = listener.local_addr().expect("port");
+    tokio::spawn(async move {
+        axum::serve(listener, app(state)).await.expect("app served");
+    });
+
+    let response =
+        staff_headers(reqwest::Client::new().get(format!("http://{app_address}/v1/menu")))
+            .send()
+            .await
+            .expect("the app should answer");
+
+    assert_eq!(response.status(), 200);
+    let call = seen.recv().await.expect("an upstream call");
+    assert_eq!(call.authorization.as_deref(), Some("Bearer staff-token"));
+    assert_eq!(call.operator_id.as_deref(), Some(OPERATOR_ID));
+}
+
+/// A staff route without a caller does not reach Field at all.
+#[tokio::test]
+async fn an_anonymous_request_is_refused_before_field_is_asked() {
+    let (field, mut seen) = start_field_stub().await;
+    let auth_address = start_auth_stub().await;
+    let state = AppState::new(
+        RuntimeConfig::for_upstreams(format!("http://{field}"), format!("http://{auth_address}")),
+        FieldClient::new(format!("http://{field}")).expect("client should build"),
+        TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
+        db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let app_address = listener.local_addr().expect("port");
+    tokio::spawn(async move {
+        axum::serve(listener, app(state)).await.expect("app served");
+    });
+
+    let response = reqwest::Client::new()
+        .get(format!("http://{app_address}/v1/menu"))
+        .send()
+        .await
+        .expect("the app should answer");
+
+    assert_eq!(response.status(), 401);
+    assert!(seen.try_recv().is_err(), "Field must not have been called");
+}
+
+/// Naming a店舗 the caller does not belong to is refused, and again Field is
+/// never asked. The stub only vouches for `OPERATOR_ID`.
+#[tokio::test]
+async fn acting_as_someone_elses_store_is_refused() {
+    let (field, mut seen) = start_field_stub().await;
+    let auth_address = start_auth_stub().await;
+    let state = AppState::new(
+        RuntimeConfig::for_upstreams(format!("http://{field}"), format!("http://{auth_address}")),
+        FieldClient::new(format!("http://{field}")).expect("client should build"),
+        TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
         db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -373,13 +451,13 @@ async fn a_staff_bearer_is_forwarded_instead_of_the_store_token() {
     let response = reqwest::Client::new()
         .get(format!("http://{app_address}/v1/menu"))
         .header("authorization", "Bearer staff-token")
+        .header("x-operator-id", "tn_01someoneelsesstore00000000")
         .send()
         .await
         .expect("the app should answer");
 
-    assert_eq!(response.status(), 200);
-    let call = seen.recv().await.expect("an upstream call");
-    assert_eq!(call.authorization.as_deref(), Some("Bearer staff-token"));
+    assert_eq!(response.status(), 403);
+    assert!(seen.try_recv().is_err(), "Field must not have been called");
 }
 
 #[tokio::test]
@@ -453,119 +531,4 @@ async fn adding_a_menu_item_sends_fields_two_storefront_switches() {
     assert_eq!(call.body["publicationStatus"], "PUBLIC");
     assert_eq!(call.body["listPrice"], 480);
     assert_eq!(call.body["billingCycle"], "ONE_TIME");
-}
-
-#[tokio::test]
-async fn a_public_order_replays_the_first_checkout_for_the_same_idempotency_key() {
-    let Ok(base_url) = std::env::var("FIELD_CAFE_TEST_DATABASE_URL") else {
-        eprintln!("skipping public idempotency integration: FIELD_CAFE_TEST_DATABASE_URL is unset");
-        return;
-    };
-    let server_url = base_url
-        .rsplit_once('/')
-        .map(|(server, _)| server.to_owned())
-        .unwrap_or(base_url);
-    let database = "field_cafe_test_public_order_idempotency";
-    let admin = db::connect(&format!("{server_url}/"))
-        .await
-        .expect("database admin connection");
-    sqlx::query(&format!("DROP DATABASE IF EXISTS `{database}`"))
-        .execute(&admin)
-        .await
-        .expect("old public-order test database removed");
-    sqlx::query(&format!(
-        "CREATE DATABASE `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-    ))
-    .execute(&admin)
-    .await
-    .expect("public-order test database created");
-    admin.close().await;
-
-    let pool = db::connect(&format!("{server_url}/{database}"))
-        .await
-        .expect("public-order test database connection");
-    db::migrate(&pool).await.expect("public-order schema");
-    let (field, mut seen) = start_field_stub().await;
-    let public_token = "public-order-idempotency-token-1234";
-    let mut config = RuntimeConfig::for_store(
-        format!("http://{field}"),
-        OPERATOR_ID.to_owned(),
-        STORE_TOKEN.to_owned(),
-    );
-    config.public_order_entry_points = vec![PublicOrderEntryPointConfig {
-        id: "entry-table-12".to_owned(),
-        public_token: public_token.to_owned(),
-        tenant_id: OPERATOR_ID.to_owned(),
-        store_id: "store-main".to_owned(),
-        table_id: Some("12".to_owned()),
-        store_name: Some("Field Cafe".to_owned()),
-        table_name: Some("12番テーブル".to_owned()),
-        mode: PublicOrderEntryMode::Qr,
-        enabled: true,
-        idle_timeout_secs: 90,
-        idle_warning_secs: 30,
-        session_ttl_secs: 3600,
-    }];
-    let state = AppState::new(
-        config,
-        FieldClient::new(format!("http://{field}")).expect("client should build"),
-        pool.clone(),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("app bind");
-    let app_address = listener.local_addr().expect("app address");
-    tokio::spawn(async move {
-        axum::serve(listener, app(state)).await.expect("app served");
-    });
-
-    let client = reqwest::Client::new();
-    let origin = format!("http://{app_address}");
-    let session = client
-        .post(format!("{origin}/v1/public/order-sessions"))
-        .header("origin", &origin)
-        .json(&json!({ "publicToken": public_token }))
-        .send()
-        .await
-        .expect("session response");
-    assert_eq!(session.status(), StatusCode::CREATED);
-    let cookie = session
-        .headers()
-        .get("set-cookie")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .expect("session cookie")
-        .to_owned();
-
-    let order_body = json!({
-        "customerName": "山田",
-        "items": [{ "productId": "pd_latte", "quantity": 1 }]
-    });
-    for _ in 0..2 {
-        let response = client
-            .post(format!("{origin}/v1/public/order-sessions/current/orders"))
-            .header("origin", &origin)
-            .header("cookie", &cookie)
-            .header("idempotency-key", "same-public-order-key")
-            .json(&order_body)
-            .send()
-            .await
-            .expect("order response");
-        assert_eq!(response.status(), StatusCode::CREATED);
-        let body = response.json::<Value>().await.expect("order JSON");
-        assert_eq!(body["orderId"], "co_placed");
-    }
-
-    assert_eq!(
-        seen.recv().await.expect("cart request").path,
-        "/v1/storekit/carts"
-    );
-    assert_eq!(
-        seen.recv().await.expect("item request").path,
-        "/v1/storekit/carts/cart_1/items"
-    );
-    assert_eq!(
-        seen.recv().await.expect("checkout request").path,
-        "/v1/storekit/checkout_sessions"
-    );
-    assert!(seen.try_recv().is_err(), "replay must not call Field again");
-    pool.close().await;
 }

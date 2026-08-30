@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use field_cafe_edition::{
-    config::RuntimeConfig, db, field::FieldClient, router_with_origins, AppState,
+    auth, config::RuntimeConfig, db, field::FieldClient, router_with_origins, AppState,
 };
 use tokio::net::TcpListener;
 use tracing::info;
@@ -35,7 +35,9 @@ async fn main() -> Result<()> {
 
     let address = config.bind_addr;
     let field_api_base_url = config.field_api_base_url.clone();
-    let state = AppState::new(config, field, pool);
+    let auth = auth::TachyonAuth::new(config.auth_api_base_url.clone())
+        .context("認証クライアントを初期化できませんでした")?;
+    let state = AppState::new(config, field, auth, pool);
 
     let listener = TcpListener::bind(address)
         .await

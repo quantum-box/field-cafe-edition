@@ -1,0 +1,96 @@
+apiVersion: apps.tachy.one/v1alpha
+kind: CloudApps
+metadata:
+  name: field-cafe-edition
+  # TODO(PLT-3994): 決定待ち。どのテナントがこの2つの Cloud App を持つか。
+  # tachyonfield 系は tn_01ks18jhh1xvggktfzjx5jqsen 配下にある。
+  tenantId: tn_01ks18jhh1xvggktfzjx5jqsen
+spec:
+  apps:
+    # ── スタッフ向け API ────────────────────────────────────────────────
+    # 受付・顧客・ダッシュボード・メニュー管理・注文キューを出す。desktop
+    # (Tauri) の接続先。`framework: rust_server` は Lambda Web Adapter の
+    # 後ろで素の axum をそのまま動かすので、Lambda 用のコードは要らない。
+    - name: field-cafe-api
+      repository:
+        url: https://github.com/quantum-box/field-cafe-edition
+        owner: quantum-box
+        name: field-cafe-edition
+        defaultBranch: main
+      rootDirectory: .
+      framework: rust_server
+      deploymentTarget: lambda
+      tier: standard
+      watchPaths:
+        - src/**
+        - Cargo.toml
+        - Cargo.lock
+        - tachyon.yml
+      build:
+        runnerBackend: kubernetes_kata
+        command: cargo build --release
+        package: field-cafe-edition
+        binary: field-cafe-edition
+      # 愛犬と来場受付だけを持つ。お客さま本体は Field の顧客台帳にある。
+      provisionedDatabase:
+        provider: tidb
+        engine: mysql
+        envVar: FIELD_CAFE_DATABASE_URL
+      envVars:
+        # Lambda Web Adapter は同一コンテナの 8080 を見る。既定の
+        # 127.0.0.1 でも届くが、どこを listen しているかは明示しておく。
+        - name: FIELD_CAFE_API_ADDR
+          value: 0.0.0.0:8080
+        - name: TACHYON_FIELD_API_URL
+          value: https://tachyon-field-api.txcloud.app
+        # 店舗（テナント）は設定しない。1つの配備が複数の店舗を持ち、どの店舗として
+        # 振る舞うかは要求ごとに決まる（ADR-0003）。
+        - name: TACHYON_AUTH_API_URL
+          value: https://api.n1.tachy.one
+        - name: FIELD_CAFE_PLATFORM_ID
+          value: tn_01hjjn348rn3t49zz6hvmfq67p
+        # 公開注文アプリのオリジン。desktop は Tauri の2スキームで来る。
+        # TODO(PLT-3994): 実ドメインが決まったら差し替える。
+        - name: FIELD_CAFE_ALLOWED_ORIGINS
+          value: https://field-cafe-order.txcloud.app,tauri://localhost,http://tauri.localhost
+        # FIELD_CAFE_STORE_TOKEN と FIELD_CAFE_ORDER_ENTRY_POINTS は**置かない**。
+        # 公開注文は Field API 側に移っており、この配備が初回なので、代理
+        # 呼び出しの資格情報も暫定エントリーポイント設定も本番に持ち込まない。
+
+    # ── 公開注文アプリ（QR・キオスク）───────────────────────────────────
+    # TanStack Start の SSR Worker。ブラウザの __Host- cookie を終端し、
+    # Field の session token をサーバ側に持つ BFF（ADR-0001）。
+    - name: field-cafe-public-order
+      repository:
+        url: https://github.com/quantum-box/field-cafe-edition
+        owner: quantum-box
+        name: field-cafe-edition
+        defaultBranch: main
+      rootDirectory: web/apps/public-order
+      framework: worker
+      deploymentTarget: cloudflare_workers
+      tier: standard
+      watchPaths:
+        - web/**
+        - tachyon.yml
+      build:
+        runnerBackend: kubernetes_kata
+        installCommand: npm --prefix web ci
+        command: npm --prefix web run build
+        outputDirectory: web/apps/public-order/dist/server/wrangler.json
+        nodeVersion: "24"
+      envVars:
+        # 初回の配備からこちらを使う。旧実装へ戻すための店舗トークンは
+        # そもそも本番に存在しないので、既定の cafe は選べない。
+        - name: FIELD_CAFE_ORDER_BACKEND
+          value: field
+        - name: TACHYON_FIELD_API_BASE_URL
+          value: https://tachyon-field-api.txcloud.app
+        # cafe backend 用。この配備では使わないが、未設定だと 503 を返す
+        # 経路が残るため、到達しない先を明示しておく。
+        - name: FIELD_CAFE_API_BASE_URL
+          value: https://field-cafe-api.invalid
+      # NOTE: PUBLIC_ORDER_SESSIONS の KV namespace はこのマニフェストでは
+      # 宣言できない。CloudApps schema が持つのは d1Databases と r2Buckets
+      # だけで、KV の binding は無い。namespace は別途払い出し、その id を
+      # web/apps/public-order/wrangler.jsonc に入れる。ADR-0002 を参照。

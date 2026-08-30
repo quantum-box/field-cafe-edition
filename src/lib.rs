@@ -10,6 +10,7 @@
 //! このアプリが MySQL へ保存する。ただし来場したお客さま本体は保存せず、
 //! Field の顧客台帳を参照する。
 
+pub mod auth;
 pub mod clock;
 pub mod config;
 pub mod customers;
@@ -21,7 +22,6 @@ pub mod limits;
 pub mod menu;
 pub mod orders;
 pub mod pricing;
-pub mod public_order;
 pub mod receptions;
 pub mod records;
 pub mod rules;
@@ -82,30 +82,6 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route("/healthz", get(health))
         .route("/v1/reception-form", get(reception_form))
         .route(
-            "/v1/public/order-entry-points/{public_token}",
-            get(public_order::get_entry_point),
-        )
-        .route(
-            "/v1/public/order-sessions",
-            post(public_order::start_session),
-        )
-        .route(
-            "/v1/public/order-sessions/current/menu",
-            get(public_order::current_menu),
-        )
-        .route(
-            "/v1/public/order-sessions/current/orders",
-            post(public_order::place_order),
-        )
-        .route(
-            "/v1/public/order-sessions/current/order",
-            get(public_order::current_order),
-        )
-        .route(
-            "/v1/public/order-sessions/current/reset",
-            post(public_order::reset_session),
-        )
-        .route(
             "/v1/receptions",
             post(receptions::create_reception).get(receptions::list_receptions),
         )
@@ -146,22 +122,16 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
                     HeaderName::from_static("idempotency-key"),
                 ]),
         )
-        // Public order bodies are deliberately small.  This also keeps a
-        // malformed guest request from consuming an unbounded Worker/API body.
+        // A reception carries a handful of dogs and a name. Nothing this API
+        // accepts is large, and a malformed body should not be read to the end.
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(|request: &Request<_>| {
-                    let path = request.uri().path();
-                    let safe_path = if path.starts_with("/v1/public/order-entry-points/") {
-                        "/v1/public/order-entry-points/:token"
-                    } else {
-                        path
-                    };
                     tracing::info_span!(
                         "http_request",
                         method = %request.method(),
-                        path = safe_path,
+                        path = request.uri().path(),
                     )
                 })
                 .on_response(DefaultOnResponse::new().level(Level::INFO)),

@@ -22,18 +22,22 @@ use std::{
 use axum::{
     body::Body,
     extract::{Path, Query, State},
-    http::{header, Request, StatusCode},
+    http::{header, HeaderValue, Request, StatusCode},
     routing::get,
     Json, Router,
 };
-use field_cafe_edition::{app, config::RuntimeConfig, db, field::FieldClient, AppState};
+use field_cafe_edition::{
+    app, auth::TachyonAuth, config::RuntimeConfig, db, field::FieldClient, AppState,
+};
 use http_body_util::BodyExt;
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 const OPERATOR_ID: &str = "tn_01hjjn348rn3t49zz6hvmfq67p";
-const STORE_TOKEN: &str = "store-token";
+/// A second店舗 the same signed-in person also belongs to. One deployment
+/// serves both, and neither may see the other's dogs or receptions.
+const OTHER_OPERATOR_ID: &str = "tn_01other0store000000000000";
 
 // ── TACHYON Field の代役 ────────────────────────────────────────────────
 
@@ -159,6 +163,28 @@ async fn start_field_stub() -> (SocketAddr, FieldStub) {
     (address, stub)
 }
 
+/// TACHYON プラットフォームの代役。
+///
+/// スタッフ経路は「この bearer はこの店舗を名乗ってよいか」を毎回問い合わせる
+/// （ADR-0003）。ここでは `OPERATOR_ID` だけを許す一覧を返し、それ以外の店舗を
+/// 名乗った要求が 403 になることを本物と同じ経路で確かめられるようにする。
+async fn start_auth_stub() -> SocketAddr {
+    let router = Router::new().route(
+        "/v1/auth/operators/by-user",
+        get(|| async { Json(json!([{ "id": OPERATOR_ID }, { "id": OTHER_OPERATOR_ID }])) }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the stub should bind an ephemeral port");
+    let address = listener.local_addr().expect("the port should be readable");
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.expect("stub served");
+    });
+
+    address
+}
+
 // ── テスト用のアプリ ────────────────────────────────────────────────────
 
 struct TestApp {
@@ -167,7 +193,19 @@ struct TestApp {
 }
 
 impl TestApp {
-    async fn request(&self, request: Request<Body>) -> (StatusCode, Value) {
+    /// 署名済みのスタッフとして送る。個々のテストが認証の有無を意識せずに
+    /// 済むよう、明示的に上書きしていなければここで補う。
+    async fn request(&self, mut request: Request<Body>) -> (StatusCode, Value) {
+        let headers = request.headers_mut();
+        if !headers.contains_key(header::AUTHORIZATION) {
+            headers.insert(
+                header::AUTHORIZATION,
+                HeaderValue::from_static("Bearer test-staff-token"),
+            );
+        }
+        if !headers.contains_key("x-operator-id") {
+            headers.insert("x-operator-id", HeaderValue::from_static(OPERATOR_ID));
+        }
         let response = self.router.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let body = response.into_body().collect().await.unwrap().to_bytes();
@@ -182,6 +220,32 @@ impl TestApp {
     async fn get(&self, uri: &str) -> (StatusCode, Value) {
         self.request(Request::get(uri).body(Body::empty()).unwrap())
             .await
+    }
+
+    /// 別の店舗として送る。認証は同じ人のまま、名乗る店舗だけを変える。
+    async fn get_as(&self, tenant_id: &'static str, uri: &str) -> (StatusCode, Value) {
+        self.request(
+            Request::get(uri)
+                .header("x-operator-id", tenant_id)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    }
+
+    async fn post_reception_as(
+        &self,
+        tenant_id: &'static str,
+        payload: &Value,
+    ) -> (StatusCode, Value) {
+        self.request(
+            Request::post("/v1/receptions")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-operator-id", tenant_id)
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
     }
 
     async fn post_reception(&self, payload: &Value) -> (StatusCode, Value) {
@@ -229,13 +293,14 @@ async fn setup(name: &str) -> Option<TestApp> {
     db::migrate(&pool).await.unwrap();
 
     let (field_address, field) = start_field_stub().await;
+    let auth_address = start_auth_stub().await;
     let state = AppState::new(
-        RuntimeConfig::for_store(
+        RuntimeConfig::for_upstreams(
             format!("http://{field_address}"),
-            OPERATOR_ID.to_owned(),
-            STORE_TOKEN.to_owned(),
+            format!("http://{auth_address}"),
         ),
         FieldClient::new(format!("http://{field_address}")).expect("client should build"),
+        TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
         pool,
     );
 
@@ -718,4 +783,54 @@ async fn cors_allows_the_desktop_and_browser_origins() {
         .await;
 
     assert_eq!(status, StatusCode::OK);
+}
+
+/// One deployment, two店舗. What each sees is its own.
+///
+/// This is the property the tenant columns exist for: a reception written by
+/// one store must not appear in the other's list, its dashboard, or its
+/// numbering. Before ADR-0003 the tables had no tenant at all, so the second
+/// store would have read the first one's day.
+#[tokio::test]
+async fn one_store_never_sees_another_stores_day() {
+    let app = test_app!("tenant_isolation");
+
+    let (status, _) = app
+        .post_reception_as(OPERATOR_ID, &reception("090-8888-0001", 2))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // The other store's day is empty, even though the same person is signed in.
+    let (status, body) = app.get_as(OTHER_OPERATOR_ID, "/v1/dashboard").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["today"]["receptionCount"], 0);
+    assert_eq!(body["today"]["dogCount"], 0);
+
+    let (status, body) = app.get_as(OTHER_OPERATOR_ID, "/v1/receptions").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["receptions"].as_array().map(Vec::len), Some(0));
+
+    // And the first store still has its own.
+    let (_, body) = app.get_as(OPERATOR_ID, "/v1/dashboard").await;
+    assert_eq!(body["today"]["receptionCount"], 1);
+}
+
+/// Reception numbers are called out to guests, so they restart at 1 per店舗
+/// rather than sharing one sequence across the deployment.
+#[tokio::test]
+async fn each_store_numbers_its_own_receptions_from_one() {
+    let app = test_app!("tenant_numbering");
+
+    let (first_status, first) = app
+        .post_reception_as(OPERATOR_ID, &reception("090-9999-0001", 1))
+        .await;
+    let (second_status, second) = app
+        .post_reception_as(OTHER_OPERATOR_ID, &reception("090-9999-0002", 1))
+        .await;
+    assert_eq!(first_status, StatusCode::CREATED, "{first}");
+    assert_eq!(second_status, StatusCode::CREATED, "{second}");
+
+    // 受付番号は営業日ごとの連番を表示用に整えたもの。どちらの店舗も 1 番から。
+    assert_eq!(first["receptionNumber"], "RCP-0001");
+    assert_eq!(second["receptionNumber"], "RCP-0001");
 }

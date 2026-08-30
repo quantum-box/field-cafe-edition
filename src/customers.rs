@@ -70,7 +70,7 @@ pub async fn list_customers(
     Query(query): Query<SearchQuery>,
 ) -> Result<Json<CustomerListResponse>, ApiError> {
     let limit = receptions::list_limit(query.limit)?;
-    let credentials = resolve_credentials(&state, &headers)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
 
     let search = query
         .query
@@ -98,7 +98,7 @@ pub async fn list_customers(
         .field
         .list_customers(credentials.as_field(), field_query)
         .await?;
-    let mut records = enrich(&state, customers).await?;
+    let mut records = enrich(&state, credentials.tenant_id(), customers).await?;
 
     // Field は来場を知らないので、並び順はこちらで決める。
     records.sort_by(|left, right| {
@@ -116,7 +116,7 @@ pub async fn get_customer(
     headers: HeaderMap,
     Path(customer_id): Path<String>,
 ) -> Result<Json<CustomerDetailResponse>, ApiError> {
-    let credentials = resolve_credentials(&state, &headers)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
 
     let customer = state
         .field
@@ -129,14 +129,16 @@ pub async fn get_customer(
             other => other.into(),
         })?;
 
-    let customer = enrich(&state, vec![customer])
+    let customer = enrich(&state, credentials.tenant_id(), vec![customer])
         .await?
         .pop()
         .expect("enrich preserves the single customer it was given");
 
     let mut builder = sqlx::QueryBuilder::new(RECEPTION_SELECT);
     builder
-        .push(" WHERE r.field_customer_id = ")
+        .push(" WHERE r.tenant_id = ")
+        .push_bind(credentials.tenant_id().to_owned())
+        .push(" AND r.field_customer_id = ")
         .push_bind(&customer_id);
     builder.push(" ORDER BY r.received_at DESC, r.id DESC LIMIT ");
     builder.push_bind(HISTORY_LIMIT);
@@ -153,18 +155,20 @@ pub async fn get_customer(
 /// 顧客ごとに問い合わせず、それぞれ1回のクエリでまとめて解決する。
 async fn enrich(
     state: &AppState,
+    tenant_id: &str,
     customers: Vec<Customer>,
 ) -> Result<Vec<CustomerRecord>, ApiError> {
     let ids: Vec<String> = customers.iter().map(|entry| entry.id.clone()).collect();
 
     let mut dogs: HashMap<String, Vec<DogRecord>> = HashMap::new();
-    for (customer_id, dog) in records::dogs_for_customers(&state.pool, &ids).await? {
+    for (customer_id, dog) in records::dogs_for_customers(&state.pool, tenant_id, &ids).await? {
         dogs.entry(customer_id).or_default().push(dog);
     }
-    let visits: HashMap<String, VisitStats> = records::visits_for_customers(&state.pool, &ids)
-        .await?
-        .into_iter()
-        .collect();
+    let visits: HashMap<String, VisitStats> =
+        records::visits_for_customers(&state.pool, tenant_id, &ids)
+            .await?
+            .into_iter()
+            .collect();
 
     Ok(customers
         .into_iter()

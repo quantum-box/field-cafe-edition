@@ -179,3 +179,23 @@ Field 側 `/v1/storekit/orders` での確認:
 
 検証: `cargo fmt --check`、`cargo clippy --all-targets -D warnings`、`orders::` のユニット
 テスト9件、`tests/api.rs` 23件がいずれも成功。
+
+## 配備の前提が変わった（2026-08-29）
+
+このリポジトリはどこにもホスティングされていないことが分かった（`tachyon.yml` が無く、
+Cloud App も無く、CI は `wrangler deploy --dry-run` までしかしない）。
+
+そのため手順3〜5「flag 反転 → 戻せる状態の維持 → 店舗トークン削除 → 暫定テーブル削除」は
+前提を失っている。畳むべき稼働中の旧実装が無いためで、初回の配備をそのまま目的の状態
+（`FIELD_CAFE_ORDER_BACKEND=field`、店舗トークンなし）にできる。
+
+配備の設計は
+[ADR-0002](../../../architecture/decisions/ADR-0002-field-cafe-edition-deployment.md)
+と リポジトリ直下の `tachyon.yml` に置いた。残る作業は次のとおり。
+
+1. ADR-0002 の未決事項（テナント、`FIELD_CAFE_OPERATOR_ID`、ドメイン、KV namespace）を決める
+2. 配備する
+3. `src/gateway.rs` の `resolve_credentials` / `resolve_public_credentials`、
+   `src/public_order.rs`、`src/db.rs` の暫定テーブルから**未使用コードを削除**する。
+   移行ではなく整理になる
+4. `sales_channel_detail` の書き込み停止（読み取りは #9 で切替済み）

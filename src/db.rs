@@ -13,6 +13,10 @@
 //! 来場者へ見せる受付番号には主キーを使わず、営業日ごとの連番を別に採番する
 //! （`receptions.business_date` + `receptions.daily_number`）。
 //! 外部キー制約も TiDB では前提にしないため、参照整合性はアプリ側で担保する。
+//!
+//! 1つの配備が複数の店舗を持つ（ADR-0003）。`dogs` と `receptions` は
+//! `tenant_id` で分かれ、受付番号の採番も店舗ごとに閉じる。`reception_dogs` は
+//! 親の `receptions` を経由してしか辿れないので、列を持たない。
 
 use std::time::Duration;
 
@@ -21,9 +25,10 @@ use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
 
 pub type Db = sqlx::MySqlPool;
 
-const SCHEMA_STATEMENTS: [&str; 5] = [
+const SCHEMA_STATEMENTS: [&str; 3] = [
     r"CREATE TABLE IF NOT EXISTS dogs (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        tenant_id VARCHAR(64) NOT NULL,
         field_customer_id VARCHAR(64) NOT NULL,
         name VARCHAR(60) NOT NULL,
         breed VARCHAR(60) NOT NULL,
@@ -32,10 +37,11 @@ const SCHEMA_STATEMENTS: [&str; 5] = [
         created_at DATETIME(3) NOT NULL,
         updated_at DATETIME(3) NOT NULL,
         PRIMARY KEY (id),
-        UNIQUE KEY uk_dogs_customer_name (field_customer_id, name)
+        UNIQUE KEY uk_dogs_customer_name (tenant_id, field_customer_id, name)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     r"CREATE TABLE IF NOT EXISTS receptions (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        tenant_id VARCHAR(64) NOT NULL,
         field_customer_id VARCHAR(64) NOT NULL,
         business_date DATE NOT NULL,
         daily_number INT UNSIGNED NOT NULL,
@@ -48,9 +54,9 @@ const SCHEMA_STATEMENTS: [&str; 5] = [
         customer_name_kana VARCHAR(100) NOT NULL,
         customer_phone VARCHAR(20) NOT NULL,
         PRIMARY KEY (id),
-        UNIQUE KEY uk_receptions_daily_number (business_date, daily_number),
-        KEY idx_receptions_customer (field_customer_id, received_at),
-        KEY idx_receptions_received_at (received_at)
+        UNIQUE KEY uk_receptions_daily_number (tenant_id, business_date, daily_number),
+        KEY idx_receptions_customer (tenant_id, field_customer_id, received_at),
+        KEY idx_receptions_received_at (tenant_id, received_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     r"CREATE TABLE IF NOT EXISTS reception_dogs (
         reception_id BIGINT UNSIGNED NOT NULL,
@@ -58,33 +64,6 @@ const SCHEMA_STATEMENTS: [&str; 5] = [
         position TINYINT UNSIGNED NOT NULL,
         PRIMARY KEY (reception_id, position),
         KEY idx_reception_dogs_dog (dog_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
-    r"CREATE TABLE IF NOT EXISTS public_order_sessions (
-        id VARCHAR(64) NOT NULL,
-        entry_point_id VARCHAR(128) NOT NULL,
-        field_cart_id VARCHAR(128) NULL,
-        state VARCHAR(16) NOT NULL,
-        order_id VARCHAR(128) NULL,
-        expires_at DATETIME(3) NOT NULL,
-        last_seen_at DATETIME(3) NOT NULL,
-        created_at DATETIME(3) NOT NULL,
-        PRIMARY KEY (id),
-        KEY idx_public_order_sessions_entry (entry_point_id),
-        KEY idx_public_order_sessions_expiry (expires_at)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
-    r"CREATE TABLE IF NOT EXISTS public_order_idempotency (
-        session_id VARCHAR(64) NOT NULL,
-        idempotency_key VARCHAR(128) NOT NULL,
-        request_hash CHAR(64) NOT NULL,
-        state VARCHAR(16) NOT NULL,
-        status_code SMALLINT UNSIGNED NULL,
-        response_json LONGTEXT NULL,
-        order_id VARCHAR(128) NULL,
-        expires_at DATETIME(3) NOT NULL,
-        created_at DATETIME(3) NOT NULL,
-        updated_at DATETIME(3) NOT NULL,
-        PRIMARY KEY (session_id, idempotency_key),
-        KEY idx_public_order_idempotency_expiry (expires_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 ];
 
