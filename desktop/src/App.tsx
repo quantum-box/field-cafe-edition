@@ -4,15 +4,16 @@ import MenuAdmin from './MenuAdmin'
 import OrderPad from './OrderPad'
 import OrderQueue from './OrderQueue'
 import Reception from './Reception'
+import { useCurrentStore } from './auth/useCurrentStore'
 
 /**
  * One terminal, several jobs.
  *
  * The guest-facing views come first because the tablet spends most of its day
- * facing the room; the staff views sit behind their own tab. Sign-in is not
- * part of this slice — the API forwards whatever bearer it is given and falls
- * back to the store's own token — so the tabs are a way of switching screens,
- * not a permission boundary.
+ * facing the room; the staff views sit behind their own tab. The tabs are a way
+ * of switching screens, not a permission boundary: `AuthGate` has already
+ * settled who is signed in and which store they act as before any of this
+ * renders, and the API checks that claim on every request (ADR-0003).
  */
 type View = 'order' | 'reception' | 'staff-order' | 'queue' | 'menu' | 'customers'
 
@@ -30,6 +31,8 @@ const STAFF_VIEWS: { id: View; label: string }[] = [
 
 export default function App() {
   const [view, setView] = useState<View>('order')
+  // 1つの配備が複数の店舗を捌くので、屋号は固定できない（ADR-0003）。
+  const store = useCurrentStore()
 
   return (
     <div className="app-shell">
@@ -40,7 +43,7 @@ export default function App() {
           </span>
           <div>
             <strong>Field Cafe Edition</strong>
-            <span>Bernard Square</span>
+            <span>{store?.name}</span>
           </div>
         </div>
         <nav className="view-switch" aria-label="画面の切り替え">
