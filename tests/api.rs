@@ -454,6 +454,11 @@ async fn health_reports_that_the_database_is_reachable() {
     assert_eq!(body["status"], "ok");
     assert_eq!(body["service"], "field-cafe-api");
     assert_eq!(body["database"], "ok");
+
+    // 配備先の疎通確認は `/health` を叩く。同じ答えを返す。
+    let (status, body) = app.get_anonymous("/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["database"], "ok");
 }
 
 #[tokio::test]
