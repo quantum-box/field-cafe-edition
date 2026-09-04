@@ -69,6 +69,10 @@
 ## Field 側の不足機能
 
 本タスクで Field に足りないと判明した点。アプリ側で代替せず Issue とする。
+5 件とも 2026-08-25〜26 に Field 側で完了した。Cafe 側の追随は
+[公開注文を TACHYON Field API へ移す](../public-order-field-migration/task.md) の
+「残っていた穴を塞ぐ」に記録した。追随の過程で見つかった読み戻しの不足は
+[tachyonfield#1305](https://github.com/quantum-box/tachyonfield/issues/1305) に起票した。
 
 1. 未認証のお客さまが直接呼べる storefront 注文 API が無い
    — [quantum-box/tachyonfield#1135](https://github.com/quantum-box/tachyonfield/issues/1135)

@@ -123,11 +123,20 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         )
         // What a guest sees on their phone, and what a staff member taps.
         .route("/v1/menu", get(menu::get_menu))
+        // Sizes and toppings behind one item, read when it is tapped.
+        .route(
+            "/v1/menu/selections/{product_id}",
+            get(menu::get_product_selections),
+        )
         // The manager's view of the same menu, plus its ERP master edits.
         .route("/v1/menu/items", get(menu::list_menu_items))
         .route("/v1/menu/items", post(menu::create_menu_item))
         .route("/v1/menu/items/{item_id}", patch(menu::update_menu_item))
         .route("/v1/menu/items/{item_id}", delete(menu::delete_menu_item))
+        .route(
+            "/v1/menu/items/{item_id}/selections",
+            get(menu::get_menu_item_selections),
+        )
         .route("/v1/orders", get(orders::list_orders))
         .route("/v1/orders", post(orders::place_order))
         .route("/v1/orders/{order_id}", get(orders::get_order))

@@ -2,18 +2,12 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import MenuAdmin from './MenuAdmin'
+import { json, mockApi } from './test/mockApi'
 
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
 })
-
-function json(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  })
-}
 
 function item(overrides: Record<string, unknown> = {}) {
   return {
@@ -24,18 +18,28 @@ function item(overrides: Record<string, unknown> = {}) {
     category: 'ドリンク',
     published: true,
     orderable: true,
+    storefrontProductId: 'pd_latte',
     ...overrides,
   }
 }
 
-test('marks an item the storefront does not carry as not yet orderable', async () => {
+test('flags a published item Field has not projected yet, and only that', async () => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-    json({ items: [item(), item({ id: 'prod_tart', name: '季節のタルト', orderable: false })] }),
+    json({
+      items: [
+        item(),
+        // Saved before the projection existed: published, but no storefront twin.
+        item({ id: 'prod_soup', name: '本日のスープ', orderable: false, storefrontProductId: null }),
+        // Unpublished is just unpublished, not a warning.
+        item({ id: 'prod_tart', name: '季節のタルト', published: false, orderable: false }),
+      ],
+    }),
   )
   render(<MenuAdmin />)
 
   expect(await screen.findByText('カフェラテ')).toBeInTheDocument()
   expect(screen.getAllByText('注文導線に未反映')).toHaveLength(1)
+  expect(screen.getByText('非公開')).toBeInTheDocument()
 })
 
 test('adds a menu item through the API and lists it', async () => {
@@ -54,12 +58,79 @@ test('adds a menu item through the API and lists it', async () => {
 
   expect(await screen.findByText('本日のコーヒー')).toBeInTheDocument()
   const [, request] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
-  expect(JSON.parse(String(request?.body))).toMatchObject({
+  const body = JSON.parse(String(request?.body))
+  expect(body).toMatchObject({
     name: '本日のコーヒー',
     price: 480,
     category: 'ドリンク',
     published: true,
   })
+  // The editor was never opened, so the save says nothing about choices.
+  expect(body.optionGroups).toBeUndefined()
+})
+
+test('registers sizes and toppings with the item', async () => {
+  const fetchMock = mockApi([
+    [/\/v1\/menu\/items$/, (_url, init) =>
+      init?.method === 'POST' ? json(item({ id: 'prod_new', name: 'カフェラテ' }), 201) : json({ items: [] })],
+  ])
+  render(<MenuAdmin />)
+  await screen.findByText('登録されたメニューがありません。')
+
+  fireEvent.change(screen.getByLabelText(/メニュー名/), { target: { value: 'カフェラテ' } })
+  fireEvent.click(screen.getByRole('button', { name: '選択肢のグループを追加' }))
+  fireEvent.change(screen.getByLabelText('グループ名'), { target: { value: 'ミルク' } })
+  fireEvent.click(screen.getByLabelText('必須'))
+  fireEvent.change(screen.getByLabelText('ミルクの選択肢1の名前'), { target: { value: '牛乳' } })
+  fireEvent.click(screen.getByRole('button', { name: '選択肢を追加' }))
+  fireEvent.change(screen.getByLabelText('ミルクの選択肢2の名前'), { target: { value: 'オーツミルク' } })
+  fireEvent.change(screen.getByLabelText('ミルクの選択肢2の差額'), { target: { value: '80' } })
+
+  fireEvent.click(screen.getByRole('button', { name: 'メニューに追加する' }))
+  await waitFor(() =>
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true),
+  )
+  const [, request] = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST') ?? []
+  expect(JSON.parse(String(request?.body)).optionGroups).toEqual([
+    {
+      name: 'ミルク',
+      selectionType: 'single',
+      required: true,
+      options: [
+        { name: '牛乳', priceDelta: 0 },
+        { name: 'オーツミルク', priceDelta: 80 },
+      ],
+    },
+  ])
+})
+
+test('shows the choices an item already has when editing it', async () => {
+  mockApi([
+    [/\/v1\/menu\/items\/prod_latte\/selections$/, () =>
+      json({
+        variants: [],
+        optionGroups: [
+          {
+            id: 'grp_milk',
+            name: 'ミルク',
+            selectionType: 'single',
+            required: true,
+            minSelect: 1,
+            maxSelect: 1,
+            options: [{ id: 'opt_oat', name: 'オーツミルク', priceDelta: 80 }],
+          },
+        ],
+      })],
+    [/\/v1\/menu\/items$/, () => json({ items: [item()] })],
+  ])
+  render(<MenuAdmin />)
+  await screen.findByText('カフェラテ')
+
+  fireEvent.click(screen.getByRole('button', { name: '編集' }))
+
+  expect(await screen.findByDisplayValue('ミルク')).toBeInTheDocument()
+  expect(screen.getByDisplayValue('オーツミルク')).toBeInTheDocument()
+  expect(screen.getByLabelText('ミルクの選択肢1の差額')).toHaveValue(80)
 })
 
 test('takes an item off the menu without deleting it', async () => {
@@ -67,14 +138,17 @@ test('takes an item off the menu without deleting it', async () => {
   render(<MenuAdmin />)
   await screen.findByText('カフェラテ')
 
-  fetchMock.mockResolvedValueOnce(json(item({ published: false })))
+  fetchMock.mockResolvedValueOnce(json(item({ published: false, orderable: false })))
   fireEvent.click(screen.getByRole('button', { name: '非公開にする' }))
 
   expect(await screen.findByText('非公開')).toBeInTheDocument()
   const [url, request] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
   expect(String(url)).toContain('/v1/menu/items/prod_latte')
   expect(request?.method).toBe('PATCH')
-  expect(JSON.parse(String(request?.body)).published).toBe(false)
+  const body = JSON.parse(String(request?.body))
+  expect(body.published).toBe(false)
+  // Toggling publication must leave the toppings exactly as they are.
+  expect(body.optionGroups).toBeUndefined()
 })
 
 test('refuses to save a nameless item before calling the API', async () => {

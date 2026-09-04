@@ -16,7 +16,13 @@
  */
 import { env } from 'cloudflare:workers'
 
-import type { Menu, Order, OrderEntryPoint, PlaceOrderInput } from '../public-order/api-contract'
+import type {
+  Menu,
+  Order,
+  OrderEntryPoint,
+  PlaceOrderInput,
+  ProductSelections,
+} from '../public-order/api-contract'
 import { parseOrderBackend, type OrderBackendName } from '../public-order/field-contract'
 import { cafeOrderingBackend } from './cafe-backend'
 import { fieldOrderingBackend } from './field-backend'
@@ -34,6 +40,8 @@ export interface OrderingBackend {
   /** Starts a guest session and puts the browser cookie on the response. */
   startSession(publicToken: string): Promise<StartedSession>
   menu(): Promise<Menu>
+  /** Sizes and toppings behind one menu item; empty when it has none. */
+  productSelections(productId: string): Promise<ProductSelections>
   placeOrder(input: PlaceOrderInput): Promise<Order>
   /** Throws 401/404/410 when this session has no order to show. */
   currentOrder(): Promise<Order>

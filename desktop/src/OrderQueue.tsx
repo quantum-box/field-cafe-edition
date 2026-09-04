@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
-import { advanceOrder, fetchOrders, type Order, type OrderTransition } from './api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { advanceOrder, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
+import { isClosed, mergeOrderChanges, nextCursor, type QueueScope } from './queuePolling'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
@@ -28,23 +29,28 @@ const NEXT_STEP: Record<string, { transition: OrderTransition; label: string }> 
 /**
  * The counter's view of what is still owed.
  *
- * Field has no push channel for consumer orders, so this polls. The interval is
- * long enough not to hammer the API and short enough that a phone order shows
- * up before the guest reaches the counter.
+ * Field has no push channel for consumer orders, so this polls — but for
+ * changes only, after the first full read. A delta is a handful of rows at
+ * most, which is what makes a short interval affordable: a phone order shows
+ * up before the guest has put their phone down.
  */
-const POLL_INTERVAL_MS = 15_000
+const POLL_INTERVAL_MS = 5_000
 
 export default function OrderQueue() {
   const [orders, setOrders] = useState<Order[]>([])
-  const [scope, setScope] = useState<'open' | 'all'>('open')
+  const [scope, setScope] = useState<QueueScope>('open')
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
+  // The latest change seen, as Field stamped it. Null until the full read.
+  const cursor = useRef<string | null>(null)
 
-  const load = useCallback(
+  const loadAll = useCallback(
     async (signal?: AbortSignal) => {
       try {
-        setOrders(await fetchOrders(scope, signal))
+        const next = await fetchOrders(scope, signal)
+        cursor.current = nextCursor(next)
+        setOrders(next)
         setError(null)
       } catch (caught) {
         if (signal?.aborted) return
@@ -56,26 +62,41 @@ export default function OrderQueue() {
     [scope],
   )
 
+  const loadChanges = useCallback(
+    async (signal?: AbortSignal) => {
+      const since = cursor.current
+      if (!since) return loadAll(signal)
+      try {
+        const changes = await fetchOrderChanges(since, signal)
+        cursor.current = nextCursor(changes, since)
+        setOrders((current) => mergeOrderChanges(current, changes, scope))
+        setError(null)
+      } catch (caught) {
+        if (signal?.aborted) return
+        setError(caught instanceof Error ? caught.message : '注文を取得できませんでした')
+      }
+    },
+    [loadAll, scope],
+  )
+
   useEffect(() => {
     const controller = new AbortController()
-    void load(controller.signal)
-    const timer = setInterval(() => void load(controller.signal), POLL_INTERVAL_MS)
+    cursor.current = null
+    void loadAll(controller.signal)
+    const timer = setInterval(() => void loadChanges(controller.signal), POLL_INTERVAL_MS)
     return () => {
       controller.abort()
       clearInterval(timer)
     }
-  }, [load])
+  }, [loadAll, loadChanges])
 
   const advance = async (order: Order, transition: OrderTransition) => {
     setBusyId(order.orderId)
     setError(null)
     try {
       const updated = await advanceOrder(order.orderId, transition)
-      setOrders((current) =>
-        current
-          .map((entry) => (entry.orderId === updated.orderId ? updated : entry))
-          .filter((entry) => scope === 'all' || !isClosed(entry.status)),
-      )
+      cursor.current = nextCursor([updated], cursor.current)
+      setOrders((current) => mergeOrderChanges(current, [updated], scope))
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : '注文を更新できませんでした')
     } finally {
@@ -110,7 +131,7 @@ export default function OrderQueue() {
             すべて
           </button>
         </div>
-        <button type="button" className="retry-api" onClick={() => void load()}>
+        <button type="button" className="retry-api" onClick={() => void loadAll()}>
           最新にする
         </button>
       </div>
@@ -135,18 +156,25 @@ export default function OrderQueue() {
                 </span>
               </header>
               <p className="queue-meta">
-                <span>{order.channel === 'staff' ? 'スタッフ入力' : 'モバイルオーダー'}</span>
+                <span>{channelLabel(order.channel)}</span>
                 {order.tableNumber && <span>テーブル {order.tableNumber}</span>}
                 {order.customerName && <span>{order.customerName} 様</span>}
                 <span>{formatYen(order.totalAmount)}</span>
               </p>
               <ul className="queue-items">
-                {order.items.map((item) => (
-                  <li key={item.productId}>
-                    <span>{item.name}</span>
-                    <span>× {item.quantity}</span>
-                  </li>
-                ))}
+                {order.items.map((item, index) => {
+                  const choices = [item.variantName, ...(item.options ?? [])].filter(Boolean).join(' / ')
+                  return (
+                    <li key={`${item.productId}-${index}`}>
+                      <span>
+                        {item.name}
+                        {choices && <small className="queue-line-choices">{choices}</small>}
+                        {item.note && <small className="queue-line-note">備考: {item.note}</small>}
+                      </span>
+                      <span>× {item.quantity}</span>
+                    </li>
+                  )
+                })}
               </ul>
               <footer>
                 {next ? (
@@ -180,8 +208,16 @@ export default function OrderQueue() {
   )
 }
 
-function isClosed(status: string): boolean {
-  return status === 'picked_up' || status === 'delivered' || status === 'cancelled'
+/** Where the order came in, as Field recorded it (`order_entry_mode`). */
+function channelLabel(channel: Order['channel']): string {
+  switch (channel) {
+    case 'staff':
+      return 'スタッフ入力'
+    case 'kiosk':
+      return '店頭端末'
+    default:
+      return 'モバイルオーダー'
+  }
 }
 
 function orderNumber(orderId: string): string {

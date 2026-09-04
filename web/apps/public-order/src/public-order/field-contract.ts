@@ -16,7 +16,7 @@
  * - Field prices the menu in whole yen (`list_price`) but the order in
  *   nanodollars. Only the second needs converting.
  */
-import type { Menu, Order } from '@field-cafe/ordering'
+import type { Menu, Order, ProductSelections, SelectionGroup } from '@field-cafe/ordering'
 
 /** `packages/value_object/src/nano_dollar.rs`: 1 JPY = 1,000,000 nanodollars. */
 const NANODOLLARS_PER_JPY = 1_000_000
@@ -108,6 +108,69 @@ export function normalizeFieldMenu(value: unknown): Menu {
 }
 
 /**
+ * `GET …/current/menu/products/{id}/selections`.
+ *
+ * Field prices choices in nanodollars (`price_delta_nanodollar`) and lists
+ * them in storage order; the sheet gets whole yen in display order. Negative
+ * deltas are allowed — a smaller size can cost less — so only the sign of
+ * the final unit price is clamped, in `cartLines`.
+ */
+export function normalizeFieldSelections(value: unknown): ProductSelections {
+  const object = objectValue(value)
+
+  const variants = arrayValue(object.variants)
+    .map((entry) => {
+      const variant = objectValue(entry)
+      return {
+        id: stringValue(variant.id),
+        name: stringValue(variant.name),
+        priceDelta: signedYenFromNanodollar(variant.price_delta_nanodollar),
+      }
+    })
+    .filter((variant) => variant.id !== '' && variant.name !== '')
+
+  const optionGroups: SelectionGroup[] = arrayValue(object.option_groups)
+    .map((entry) => {
+      const group = objectValue(entry)
+      const options = arrayValue(group.options)
+        .map((optionEntry) => {
+          const option = objectValue(optionEntry)
+          return {
+            id: stringValue(option.id),
+            name: stringValue(option.name),
+            priceDelta: signedYenFromNanodollar(option.price_delta_nanodollar),
+            sortOrder: integerValue(option.sort_order, 0),
+          }
+        })
+        .filter((option) => option.id !== '' && option.name !== '')
+        .sort((left, right) => left.sortOrder - right.sortOrder)
+        .map(({ id, name, priceDelta }) => ({ id, name, priceDelta }))
+      const selectionType: SelectionGroup['selectionType'] =
+        stringValue(group.selection_type) === 'multiple' ? 'multiple' : 'single'
+      return {
+        id: stringValue(group.id),
+        name: stringValue(group.name),
+        selectionType,
+        required: group.required === true,
+        minSelect: Math.max(0, integerValue(group.min_select, 0)),
+        maxSelect: Math.max(0, integerValue(group.max_select, 0)),
+        sortOrder: integerValue(group.sort_order, 0),
+        options,
+      }
+    })
+    .filter((group) => group.id !== '' && group.name !== '' && group.options.length > 0)
+    .sort((left, right) => left.sortOrder - right.sortOrder)
+    .map(({ sortOrder: _sortOrder, ...group }) => group)
+
+  return { variants, optionGroups }
+}
+
+/** A price delta keeps its sign; only totals are clamped at zero. */
+function signedYenFromNanodollar(value: unknown): number {
+  return Math.trunc(integerValue(value, 0) / NANODOLLARS_PER_JPY)
+}
+
+/**
  * `POST …/current/orders` and `GET …/current/order`.
  *
  * `customerName` is only known on the way in; see the note at the top of this
@@ -124,6 +187,12 @@ export function normalizeFieldOrder(value: unknown, customerName?: string | null
         name: stringValue(line.product_name, '商品'),
         quantity: Math.max(1, integerValue(line.quantity, 1)),
         amount: yenFromNanodollar(line.subtotal_nanodollar),
+        variantName: nullableString(line.variant_name),
+        // `PublicSelectedOptionResponse`: the kitchen reads names.
+        options: arrayValue(line.options)
+          .map((option) => stringValue(objectValue(option).name))
+          .filter((name) => name !== ''),
+        note: nullableString(line.note),
       }
     })
     .filter((item) => item.productId !== '')

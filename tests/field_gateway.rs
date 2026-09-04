@@ -5,10 +5,10 @@
 //! so these cases pin the two things this app can get wrong on its own: the
 //! request it sends upstream, and what it makes of the answer.
 
-use std::net::SocketAddr;
+use std::{collections::HashMap, net::SocketAddr};
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -39,6 +39,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
     let (seen, received) = mpsc::unbounded_channel();
     let router = Router::new()
         .route("/v1/storekit/products", get(stub_products))
+        .route(
+            "/v1/storekit/products/{product_id}/selections",
+            get(stub_selections),
+        )
         .route("/v1/storekit/categories", get(stub_categories))
         .route("/v1/storekit/carts", post(stub_create_cart))
         .route("/v1/storekit/carts/{cart_id}/items", post(stub_add_item))
@@ -52,6 +56,7 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             "/v1/order/products",
             get(stub_menu_items).post(stub_create_menu_item),
         )
+        .route("/v1/order/products/{product_id}", get(stub_menu_item))
         .with_state(StubState { seen });
 
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -141,14 +146,83 @@ async fn stub_checkout(
     Json(order_json("placed"))
 }
 
-async fn stub_orders(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
-    record(&state, &headers, "/v1/storekit/orders", Value::Null);
+async fn stub_orders(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    // The query string is what a delta poll is made of, so keep it.
+    record(&state, &headers, "/v1/storekit/orders", json!(query));
     Json(json!({
         "items": [order_json("placed"), order_json("picked_up")],
         "limit": 50,
         "offset": 0,
         "has_more": false
     }))
+}
+
+async fn stub_selections(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(product_id): Path<String>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/storekit/products/{product_id}/selections"),
+        Value::Null,
+    );
+    Json(json!({
+        "product_id": product_id,
+        "variants": [
+            { "id": "var_l", "code": "L", "name": "Lサイズ", "price_delta_nanodollar": 80_000_000i64 }
+        ],
+        "option_groups": [{
+            "id": "grp_milk",
+            "name": "ミルク",
+            "selection_type": "single",
+            "required": true,
+            "min_select": 1,
+            "max_select": 1,
+            "sort_order": 0,
+            "options": [
+                { "id": "opt_cow", "name": "牛乳", "price_delta_nanodollar": 0, "sort_order": 0 },
+                { "id": "opt_oat", "name": "オーツミルク", "price_delta_nanodollar": 80_000_000i64, "sort_order": 1 }
+            ]
+        }]
+    }))
+}
+
+async fn stub_menu_item(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(product_id): Path<String>,
+) -> (StatusCode, Json<Value>) {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/order/products/{product_id}"),
+        Value::Null,
+    );
+    match product_id.as_str() {
+        "prod_latte" => (
+            StatusCode::OK,
+            Json(menu_item_json(
+                "prod_latte",
+                "カフェラテ",
+                "PUBLIC",
+                Some("pd_latte"),
+            )),
+        ),
+        "prod_tart" => (
+            StatusCode::OK,
+            Json(menu_item_json("prod_tart", "季節のタルト", "PRIVATE", None)),
+        ),
+        _ => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "message": "Product not found" })),
+        ),
+    }
 }
 
 async fn stub_advance(
@@ -169,8 +243,10 @@ async fn stub_menu_items(State(state): State<StubState>, headers: HeaderMap) -> 
     record(&state, &headers, "/v1/order/products", Value::Null);
     Json(json!({
         "items": [
-            menu_item_json("prod_latte", "カフェラテ", "PUBLIC"),
-            menu_item_json("prod_tart", "季節のタルト", "PRIVATE")
+            menu_item_json("prod_latte", "カフェラテ", "PUBLIC", Some("pd_latte")),
+            menu_item_json("prod_tart", "季節のタルト", "PRIVATE", None),
+            // Published before Field projected the master: no link yet.
+            menu_item_json("prod_soup", "本日のスープ", "PUBLIC", None)
         ],
         "totalCount": 2,
         "limit": 100,
@@ -187,7 +263,12 @@ async fn stub_create_menu_item(
     record(&state, &headers, "/v1/order/products", body);
     (
         StatusCode::CREATED,
-        Json(menu_item_json("prod_new", "本日のコーヒー", "PUBLIC")),
+        Json(menu_item_json(
+            "prod_new",
+            "本日のコーヒー",
+            "PUBLIC",
+            Some("pd_new"),
+        )),
     )
 }
 
@@ -228,7 +309,12 @@ fn order_json(status: &str) -> Value {
     })
 }
 
-fn menu_item_json(id: &str, name: &str, publication_status: &str) -> Value {
+fn menu_item_json(
+    id: &str,
+    name: &str,
+    publication_status: &str,
+    storefront_product_id: Option<&str>,
+) -> Value {
     json!({
         "id": id,
         "tenantId": OPERATOR_ID,
@@ -240,6 +326,8 @@ fn menu_item_json(id: &str, name: &str, publication_status: &str) -> Value {
         "category": "ドリンク",
         "tags": [],
         "publicationStatus": publication_status,
+        // Written back by Field once the row is projected (tachyonfield#1143).
+        "storefrontProductId": storefront_product_id,
         "imageFileIds": [],
         "imageStorageKeys": [],
         "createdAt": "2026-08-01T00:00:00Z",
@@ -336,7 +424,13 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
             "channel": "self",
             "tableNumber": "12",
             "customerName": "山田",
-            "items": [{ "productId": "pd_latte", "quantity": 1 }]
+            "items": [{
+                "productId": "pd_latte",
+                "quantity": 1,
+                "variantId": "var_l",
+                "optionIds": ["opt_oat"],
+                "note": "氷少なめ"
+            }]
         })),
     )
     .await;
@@ -347,6 +441,7 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
     assert_eq!(body["tableNumber"], "12");
     assert_eq!(body["channel"], "self");
     assert_eq!(body["items"][0]["name"], "カフェラテ");
+    assert_eq!(body["updatedAt"], "2026-08-25T01:00:00Z");
 
     let cart = seen.recv().await.expect("the cart call");
     assert_eq!(cart.path, "/v1/storekit/carts");
@@ -361,6 +456,10 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
     assert_eq!(item.path, "/v1/storekit/carts/cart_1/items");
     assert_eq!(item.body["product_id"], "pd_latte");
     assert_eq!(item.body["quantity"], 1);
+    // Choices travel as ids and a note; Field prices them (tachyonfield#1137).
+    assert_eq!(item.body["variant_id"], "var_l");
+    assert_eq!(item.body["option_ids"], json!(["opt_oat"]));
+    assert_eq!(item.body["note"], "氷少なめ");
 
     let checkout = seen.recv().await.expect("the checkout call");
     assert_eq!(checkout.path, "/v1/storekit/checkout_sessions");
@@ -495,14 +594,129 @@ async fn the_menu_screen_says_which_items_a_guest_can_actually_order() {
     let latte = &body["items"][0];
     assert_eq!(latte["name"], "カフェラテ");
     assert_eq!(latte["published"], true);
-    // The storefront publishes a product under this name, so it is orderable.
+    // Field projected this row into the storefront and wrote the id back, so
+    // it is orderable — by id, never by name.
     assert_eq!(latte["orderable"], true);
+    assert_eq!(latte["storefrontProductId"], "pd_latte");
 
     let tart = &body["items"][1];
     assert_eq!(tart["published"], false);
-    // Registered in the ERP master only: Field's storefront catalogue is a
-    // separate store with its own ids, so nothing links the two yet.
     assert_eq!(tart["orderable"], false);
+
+    // Published, but saved before Field projected the master: one more save
+    // links it. Until then the screen must not pretend it is on the menu.
+    let soup = &body["items"][2];
+    assert_eq!(soup["published"], true);
+    assert_eq!(soup["orderable"], false);
+    assert_eq!(soup["storefrontProductId"], Value::Null);
+}
+
+/// The choices behind a menu item are read through its storefront twin,
+/// and come back in yen for the screen to add up.
+#[tokio::test]
+async fn the_menu_screen_reads_an_items_choices_through_its_storefront_twin() {
+    let (field, mut seen) = start_field_stub().await;
+
+    let (status, body) = call(field, "GET", "/v1/menu/items/prod_latte/selections", None).await;
+
+    assert_eq!(status, 200);
+    assert_eq!(body["variants"][0]["name"], "Lサイズ");
+    assert_eq!(body["variants"][0]["priceDelta"], 80);
+    let milk = &body["optionGroups"][0];
+    assert_eq!(milk["name"], "ミルク");
+    assert_eq!(milk["required"], true);
+    assert_eq!(milk["options"][1]["name"], "オーツミルク");
+    assert_eq!(milk["options"][1]["priceDelta"], 80);
+
+    let master = seen.recv().await.expect("the master read");
+    assert_eq!(master.path, "/v1/order/products/prod_latte");
+    let selections = seen.recv().await.expect("the selections read");
+    assert_eq!(selections.path, "/v1/storekit/products/pd_latte/selections");
+
+    // A row Field has not projected has no twin to ask, and no choices.
+    let (status, body) = call(field, "GET", "/v1/menu/items/prod_tart/selections", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["variants"], json!([]));
+    assert_eq!(body["optionGroups"], json!([]));
+}
+
+/// The order screens ask by storefront id, the one the cart will send back.
+#[tokio::test]
+async fn an_order_screen_reads_choices_by_storefront_id() {
+    let (field, mut seen) = start_field_stub().await;
+
+    let (status, body) = call(field, "GET", "/v1/menu/selections/pd_latte", None).await;
+
+    assert_eq!(status, 200);
+    assert_eq!(body["optionGroups"][0]["selectionType"], "single");
+    assert_eq!(body["optionGroups"][0]["options"][0]["id"], "opt_cow");
+    let call = seen.recv().await.expect("the selections read");
+    assert_eq!(call.path, "/v1/storekit/products/pd_latte/selections");
+}
+
+/// Toppings are registered through the same master write as the item, in
+/// Field's `optionGroups` shape.
+#[tokio::test]
+async fn saving_choices_sends_them_with_the_master_row() {
+    let (field, mut seen) = start_field_stub().await;
+
+    let (status, _) = call(
+        field,
+        "POST",
+        "/v1/menu/items",
+        Some(json!({
+            "name": "カフェラテ",
+            "price": 560,
+            "published": true,
+            "optionGroups": [{
+                "name": "ミルク",
+                "selectionType": "single",
+                "required": true,
+                "options": [
+                    { "name": "牛乳", "priceDelta": 0 },
+                    { "name": "オーツミルク", "priceDelta": 80 }
+                ]
+            }]
+        })),
+    )
+    .await;
+
+    assert_eq!(status, 201);
+    let call = seen.recv().await.expect("the create call");
+    let group = &call.body["optionGroups"][0];
+    assert_eq!(group["name"], "ミルク");
+    assert_eq!(group["minSelect"], 1);
+    assert_eq!(group["maxSelect"], 1);
+    assert_eq!(group["options"][1]["priceDelta"], 80);
+}
+
+/// A delta poll hands Field the cursor and keeps closed orders in the answer,
+/// because a poll that dropped them could never tell the counter to.
+#[tokio::test]
+async fn the_counter_polls_for_changes_since_its_cursor() {
+    let (field, mut seen) = start_field_stub().await;
+
+    let (status, body) = call(
+        field,
+        "GET",
+        "/v1/orders?updatedAfter=2026-08-25T01%3A00%3A00Z",
+        None,
+    )
+    .await;
+
+    assert_eq!(status, 200);
+    let orders = body["orders"].as_array().expect("orders");
+    assert_eq!(orders.len(), 2);
+    assert_eq!(orders[1]["status"], "picked_up");
+    assert_eq!(orders[0]["updatedAt"], "2026-08-25T01:00:00Z");
+
+    let list = seen.recv().await.expect("the list call");
+    assert_eq!(list.path, "/v1/storekit/orders");
+    assert_eq!(list.body["updated_after"], "2026-08-25T01:00:00Z");
+    assert_eq!(list.body["limit"], "50");
+
+    let (status, _) = call(field, "GET", "/v1/orders?updatedAfter=yesterday", None).await;
+    assert_eq!(status, 400);
 }
 
 #[tokio::test]

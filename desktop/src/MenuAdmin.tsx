@@ -2,37 +2,76 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
   createMenuItem,
   deleteMenuItem,
+  fetchMenuItemSelections,
   fetchMenuItems,
   updateMenuItem,
   type MenuItem,
   type MenuItemInput,
+  type OptionGroupInput,
+  type ProductSelections,
 } from './api'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
-const EMPTY_DRAFT: MenuItemInput = {
+interface Draft {
+  name: string
+  description: string
+  price: number
+  category: string
+  published: boolean
+  optionGroups: OptionGroupInput[]
+  /**
+   * Whether the choices were edited. Field replaces the whole set on every
+   * save that mentions them, so a save that never opened the editor must not
+   * mention them — that is how a price change leaves the toppings alone.
+   */
+  optionGroupsTouched: boolean
+}
+
+const EMPTY_DRAFT: Draft = {
   name: '',
   description: '',
   price: 0,
   category: '',
   published: true,
+  optionGroups: [],
+  optionGroupsTouched: false,
+}
+
+const NEW_GROUP: OptionGroupInput = {
+  name: '',
+  selectionType: 'single',
+  required: false,
+  options: [{ name: '', priceDelta: 0 }],
+}
+
+/** What the storefront offers, as something the editor can change. */
+function draftGroups(selections: ProductSelections): OptionGroupInput[] {
+  return selections.optionGroups.map((group) => ({
+    name: group.name,
+    selectionType: group.selectionType,
+    required: group.required,
+    options: group.options.map((option) => ({ name: option.name, priceDelta: option.priceDelta })),
+  }))
 }
 
 /**
  * Menu maintenance, against the TACHYON Field product master.
  *
  * Field keeps two product stores: the ERP master this screen writes, and the
- * storefront catalogue a guest orders from. They have separate id spaces, so an
- * item saved here does not automatically become orderable — the API says so per
- * row and the list shows it as 「注文導線に未反映」 rather than pretending.
+ * storefront catalogue a guest orders from. Saving a row as published makes
+ * Field project it into the storefront and hand back the storefront id; a row
+ * saved before that projection existed shows as 「注文導線に未反映」 until it
+ * is saved once more.
  */
 export default function MenuAdmin() {
   const [items, setItems] = useState<MenuItem[]>([])
   const [error, setError] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
-  const [draft, setDraft] = useState<MenuItemInput>(EMPTY_DRAFT)
+  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [loadingChoices, setLoadingChoices] = useState(false)
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -58,13 +97,32 @@ export default function MenuAdmin() {
       setError('メニュー名を入力してください。')
       return
     }
+    const groups = draft.optionGroups.map((group) => ({
+      ...group,
+      name: group.name.trim(),
+      options: group.options
+        .map((option) => ({ name: option.name.trim(), priceDelta: Math.trunc(option.priceDelta) || 0 }))
+        .filter((option) => option.name !== ''),
+    }))
+    const nameless = groups.find((group) => group.name === '')
+    if (nameless) {
+      setError('選択肢のグループ名を入力してください。')
+      return
+    }
+    const empty = groups.find((group) => group.options.length === 0)
+    if (empty) {
+      setError(`「${empty.name}」に選択肢を1つ以上入力してください。`)
+      return
+    }
     setSaving(true)
     setError(null)
     const input: MenuItemInput = {
-      ...draft,
       name: draft.name.trim(),
-      description: draft.description?.trim() || null,
-      category: draft.category?.trim() || null,
+      description: draft.description.trim() || null,
+      price: draft.price,
+      category: draft.category.trim() || null,
+      published: draft.published,
+      ...(draft.optionGroupsTouched ? { optionGroups: groups } : {}),
     }
     try {
       const saved = editingId
@@ -84,7 +142,7 @@ export default function MenuAdmin() {
     }
   }
 
-  const edit = (item: MenuItem) => {
+  const edit = async (item: MenuItem) => {
     setEditingId(item.id)
     setDraft({
       name: item.name,
@@ -92,8 +150,24 @@ export default function MenuAdmin() {
       price: item.price,
       category: item.category ?? '',
       published: item.published,
+      optionGroups: [],
+      optionGroupsTouched: false,
     })
     setError(null)
+    // The choices come from the storefront twin; a row Field has not
+    // projected has none, and the editor starts empty either way.
+    if (!item.storefrontProductId) return
+    setLoadingChoices(true)
+    try {
+      const selections = await fetchMenuItemSelections(item.id)
+      setDraft((current) =>
+        current.optionGroupsTouched ? current : { ...current, optionGroups: draftGroups(selections) },
+      )
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '選択肢を取得できませんでした')
+    } finally {
+      setLoadingChoices(false)
+    }
   }
 
   const togglePublished = async (item: MenuItem) => {
@@ -125,6 +199,32 @@ export default function MenuAdmin() {
       setError(caught instanceof Error ? caught.message : 'メニューを削除できませんでした')
     }
   }
+
+  const updateGroups = (change: (groups: OptionGroupInput[]) => OptionGroupInput[]) => {
+    setDraft((current) => ({
+      ...current,
+      optionGroups: change(current.optionGroups),
+      optionGroupsTouched: true,
+    }))
+    setError(null)
+  }
+
+  const updateGroup = (index: number, patch: Partial<OptionGroupInput>) =>
+    updateGroups((groups) => groups.map((group, at) => (at === index ? { ...group, ...patch } : group)))
+
+  const updateOption = (groupIndex: number, optionIndex: number, patch: { name?: string; priceDelta?: number }) =>
+    updateGroups((groups) =>
+      groups.map((group, at) =>
+        at === groupIndex
+          ? {
+              ...group,
+              options: group.options.map((option, optionAt) =>
+                optionAt === optionIndex ? { ...option, ...patch } : option,
+              ),
+            }
+          : group,
+      ),
+    )
 
   return (
     <div className="menu-admin">
@@ -169,7 +269,7 @@ export default function MenuAdmin() {
               カテゴリ <em>任意</em>
             </span>
             <input
-              value={draft.category ?? ''}
+              value={draft.category}
               onChange={(event) => setDraft({ ...draft, category: event.target.value })}
               placeholder="ドリンク"
             />
@@ -179,7 +279,7 @@ export default function MenuAdmin() {
               説明 <em>任意</em>
             </span>
             <input
-              value={draft.description ?? ''}
+              value={draft.description}
               onChange={(event) => setDraft({ ...draft, description: event.target.value })}
               placeholder="浅煎り豆のラテ"
             />
@@ -193,6 +293,113 @@ export default function MenuAdmin() {
             <span>メニューに公開する</span>
           </label>
         </div>
+
+        <fieldset className="option-editor">
+          <legend>
+            選択肢 <em>任意</em>
+          </legend>
+          <p className="option-editor-hint">
+            サイズやトッピングなど、注文時にお客さまが選ぶものです。金額は基本価格に足し引きする差額を入れます。
+            {loadingChoices && ' 登録済みの選択肢を読み込んでいます…'}
+          </p>
+          {draft.optionGroups.map((group, groupIndex) => (
+            <div className="option-group" key={groupIndex}>
+              <div className="option-group-head">
+                <label className="field">
+                  <span>グループ名</span>
+                  <input
+                    value={group.name}
+                    placeholder="ミルク"
+                    onChange={(event) => updateGroup(groupIndex, { name: event.target.value })}
+                  />
+                </label>
+                <label className="field field-compact">
+                  <span>選び方</span>
+                  <select
+                    value={group.selectionType}
+                    onChange={(event) =>
+                      updateGroup(groupIndex, {
+                        selectionType: event.target.value === 'multiple' ? 'multiple' : 'single',
+                      })
+                    }
+                  >
+                    <option value="single">1つだけ</option>
+                    <option value="multiple">いくつでも</option>
+                  </select>
+                </label>
+                <label className="field field-inline">
+                  <input
+                    type="checkbox"
+                    checked={group.required}
+                    onChange={(event) => updateGroup(groupIndex, { required: event.target.checked })}
+                  />
+                  <span>必須</span>
+                </label>
+                <button
+                  type="button"
+                  className="danger option-remove"
+                  aria-label={`${group.name || 'このグループ'}を削除`}
+                  onClick={() => updateGroups((groups) => groups.filter((_, at) => at !== groupIndex))}
+                >
+                  グループを削除
+                </button>
+              </div>
+              <ul className="option-rows">
+                {group.options.map((option, optionIndex) => (
+                  <li key={optionIndex}>
+                    <input
+                      aria-label={`${group.name || 'グループ'}の選択肢${optionIndex + 1}の名前`}
+                      value={option.name}
+                      placeholder="オーツミルク"
+                      onChange={(event) => updateOption(groupIndex, optionIndex, { name: event.target.value })}
+                    />
+                    <span className="input-suffix">
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        aria-label={`${group.name || 'グループ'}の選択肢${optionIndex + 1}の差額`}
+                        value={option.priceDelta}
+                        onChange={(event) =>
+                          updateOption(groupIndex, optionIndex, { priceDelta: Number(event.target.value) })
+                        }
+                      />
+                      円
+                    </span>
+                    <button
+                      type="button"
+                      className="back-button"
+                      aria-label={`${option.name || '選択肢'}を外す`}
+                      disabled={group.options.length === 1}
+                      onClick={() =>
+                        updateGroup(groupIndex, {
+                          options: group.options.filter((_, at) => at !== optionIndex),
+                        })
+                      }
+                    >
+                      外す
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                className="back-button"
+                onClick={() =>
+                  updateGroup(groupIndex, { options: [...group.options, { name: '', priceDelta: 0 }] })
+                }
+              >
+                選択肢を追加
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="retry-api option-add-group"
+            onClick={() => updateGroups((groups) => [...groups, { ...NEW_GROUP, options: [...NEW_GROUP.options] }])}
+          >
+            選択肢のグループを追加
+          </button>
+        </fieldset>
 
         {error && (
           <p className="step-error" role="alert">
@@ -234,10 +441,10 @@ export default function MenuAdmin() {
                 <span className={item.published ? 'flag-on' : 'flag-off'}>
                   {item.published ? '公開中' : '非公開'}
                 </span>
-                {!item.orderable && (
+                {item.published && !item.orderable && (
                   <span
                     className="flag-warn"
-                    title="TACHYON Field の販売カタログにこの商品が見つかりません。注文画面には表示されません。"
+                    title="TACHYON Field がまだ注文画面へ反映していません。編集して保存し直すと反映されます。"
                   >
                     注文導線に未反映
                   </span>
@@ -245,7 +452,7 @@ export default function MenuAdmin() {
               </p>
             </div>
             <div className="menu-admin-actions">
-              <button type="button" onClick={() => edit(item)}>
+              <button type="button" onClick={() => void edit(item)}>
                 編集
               </button>
               <button type="button" onClick={() => void togglePublished(item)}>

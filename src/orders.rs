@@ -13,7 +13,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    field::{yen_from_nanodollar, CheckoutInput, Order, OrderTransition},
+    field::{yen_from_nanodollar, CartLineInput, CheckoutInput, Order, OrderTransition},
     gateway::{resolve_credentials, ApiError, AppState},
 };
 
@@ -24,6 +24,9 @@ const ORDER_QUEUE_LIMIT: u32 = 50;
 /// Statuses Field considers finished. Anything else is still the counter's
 /// problem and stays in the open queue.
 const CLOSED_STATUSES: [&str; 3] = ["picked_up", "delivered", "cancelled"];
+
+/// A kitchen instruction fits on a ticket; anything longer is not one.
+const MAX_NOTE_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -85,11 +88,18 @@ pub struct PlaceOrderRequest {
     pub items: Vec<PlaceOrderItem>,
 }
 
+/// One line as chosen on the screen. Ids only: every price is Field's.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaceOrderItem {
     pub product_id: String,
     pub quantity: u32,
+    #[serde(default)]
+    pub variant_id: Option<String>,
+    #[serde(default)]
+    pub option_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -104,6 +114,9 @@ pub struct OrderResponse {
     /// Whole yen.
     pub total_amount: i64,
     pub placed_at: String,
+    /// When Field last touched the order. A delta poll sends the largest of
+    /// these back as `updatedAfter`.
+    pub updated_at: String,
     pub items: Vec<OrderItemResponse>,
 }
 
@@ -114,6 +127,11 @@ pub struct OrderItemResponse {
     pub name: String,
     pub quantity: u32,
     pub amount: i64,
+    /// The size or kind chosen, if the product offers one.
+    pub variant_name: Option<String>,
+    /// Toppings and the like, by name, in the order Field kept them.
+    pub options: Vec<String>,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -123,9 +141,15 @@ pub struct OrderListResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OrderListQuery {
     /// `open` (default) hides finished orders; `all` keeps them.
     pub scope: Option<String>,
+    /// RFC 3339. When present, only orders changed at or after this instant
+    /// come back — including ones that have just closed, so the caller can
+    /// drop them from its own list. `scope` is ignored on a delta read for
+    /// that reason.
+    pub updated_after: Option<String>,
 }
 
 pub async fn place_order(
@@ -139,10 +163,18 @@ pub async fn place_order(
     let field = credentials.as_field();
     let cart = state.field.create_cart(field, &request.session_id).await?;
     for item in &request.items {
-        state
-            .field
-            .add_cart_item(field, &cart.id, &item.product_id, item.quantity)
-            .await?;
+        let line = CartLineInput {
+            product_id: &item.product_id,
+            quantity: item.quantity,
+            variant_id: item.variant_id.as_deref(),
+            option_ids: item.option_ids.as_deref(),
+            note: item
+                .note
+                .as_deref()
+                .map(str::trim)
+                .filter(|note| !note.is_empty()),
+        };
+        state.field.add_cart_item(field, &cart.id, &line).await?;
     }
 
     let channel_detail = encode_channel_detail(request.channel, request.table_number.as_deref());
@@ -167,12 +199,22 @@ pub async fn list_orders(
     Query(query): Query<OrderListQuery>,
 ) -> Result<Json<OrderListResponse>, ApiError> {
     let credentials = resolve_credentials(&state, &headers).await?;
+    let updated_after = query
+        .updated_after
+        .as_deref()
+        .map(str::trim)
+        .filter(|cursor| !cursor.is_empty());
+    if let Some(cursor) = updated_after {
+        validate_cursor(cursor)?;
+    }
+
     let orders = state
         .field
-        .list_orders(credentials.as_field(), ORDER_QUEUE_LIMIT)
+        .list_orders(credentials.as_field(), ORDER_QUEUE_LIMIT, updated_after)
         .await?;
 
-    let include_closed = query.scope.as_deref() == Some("all");
+    // A delta read must carry closed orders so the caller can drop them.
+    let include_closed = updated_after.is_some() || query.scope.as_deref() == Some("all");
     Ok(Json(OrderListResponse {
         orders: orders
             .into_iter()
@@ -229,7 +271,45 @@ fn validate_order(request: &PlaceOrderRequest) -> Result<(), ApiError> {
     {
         return Err(ApiError::bad_request("productId が空の商品があります"));
     }
+    if request.items.iter().any(|item| {
+        item.variant_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty())
+            || item
+                .option_ids
+                .iter()
+                .flatten()
+                .any(|id| id.trim().is_empty())
+    }) {
+        return Err(ApiError::bad_request("選択肢の指定が正しくありません"));
+    }
+    if request.items.iter().any(|item| {
+        item.note
+            .as_deref()
+            .is_some_and(|note| note.chars().count() > MAX_NOTE_CHARS)
+    }) {
+        return Err(ApiError::bad_request(format!(
+            "備考は{MAX_NOTE_CHARS}文字以内で入力してください"
+        )));
+    }
     Ok(())
+}
+
+/// The cursor is handed to Field as a query value. It is percent-encoded on
+/// the way, so this is not about injection; it is about answering a garbled
+/// clock with 400 here rather than relaying Field's complaint about it.
+fn validate_cursor(cursor: &str) -> Result<(), ApiError> {
+    let plausible = cursor.len() <= 40
+        && cursor
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || b"-:+.TZ".contains(&byte));
+    if plausible {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(
+            "updatedAfter は RFC 3339 で指定してください",
+        ))
+    }
 }
 
 fn is_closed(status: &str) -> bool {
@@ -296,6 +376,8 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
         table_number,
         customer_name: order.customer_name,
         total_amount: yen_from_nanodollar(order.total_nanodollar),
+        // An order nobody has touched was last changed when it was placed.
+        updated_at: order.updated_at.unwrap_or_else(|| order.created_at.clone()),
         placed_at: order.created_at,
         items: order
             .items
@@ -305,6 +387,9 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
                 name: item.product_name,
                 quantity: item.quantity,
                 amount: yen_from_nanodollar(item.subtotal_nanodollar),
+                variant_name: item.variant_name,
+                options: item.options.into_iter().map(|option| option.name).collect(),
+                note: item.note.filter(|note| !note.trim().is_empty()),
             })
             .collect(),
     }
@@ -313,6 +398,7 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::{OrderItem, OrderItemOption};
 
     fn request(items: Vec<PlaceOrderItem>) -> PlaceOrderRequest {
         PlaceOrderRequest {
@@ -328,6 +414,9 @@ mod tests {
         PlaceOrderItem {
             product_id: product_id.to_owned(),
             quantity,
+            variant_id: None,
+            option_ids: None,
+            note: None,
         }
     }
 
@@ -337,6 +426,43 @@ mod tests {
         assert!(validate_order(&request(vec![item("pd_1", 0)])).is_err());
         assert!(validate_order(&request(vec![item("  ", 1)])).is_err());
         assert!(validate_order(&request(vec![item("pd_1", 2)])).is_ok());
+    }
+
+    #[test]
+    fn rejects_blank_choices_and_notes_that_do_not_fit_a_ticket() {
+        let blank_variant = PlaceOrderItem {
+            variant_id: Some("  ".to_owned()),
+            ..item("pd_1", 1)
+        };
+        assert!(validate_order(&request(vec![blank_variant])).is_err());
+
+        let blank_option = PlaceOrderItem {
+            option_ids: Some(vec!["opt_1".to_owned(), String::new()]),
+            ..item("pd_1", 1)
+        };
+        assert!(validate_order(&request(vec![blank_option])).is_err());
+
+        let essay = PlaceOrderItem {
+            note: Some("あ".repeat(MAX_NOTE_CHARS + 1)),
+            ..item("pd_1", 1)
+        };
+        assert!(validate_order(&request(vec![essay])).is_err());
+
+        let chosen = PlaceOrderItem {
+            variant_id: Some("var_l".to_owned()),
+            option_ids: Some(vec!["opt_oat".to_owned()]),
+            note: Some("氷少なめ".to_owned()),
+            ..item("pd_1", 1)
+        };
+        assert!(validate_order(&request(vec![chosen])).is_ok());
+    }
+
+    #[test]
+    fn a_delta_cursor_has_to_look_like_a_timestamp() {
+        assert!(validate_cursor("2026-09-04T01:02:03+00:00").is_ok());
+        assert!(validate_cursor("2026-09-04T01:02:03.123Z").is_ok());
+        assert!(validate_cursor("yesterday").is_err());
+        assert!(validate_cursor("2026-09-04T01:02:03Z&limit=1").is_err());
     }
 
     #[test]
@@ -384,6 +510,7 @@ mod tests {
             sales_channel_detail: sales_channel_detail.map(str::to_owned),
             total_nanodollar: 600_000_000,
             created_at: "2026-08-29T00:00:00+00:00".to_owned(),
+            updated_at: None,
             items: Vec::new(),
         }
     }
@@ -441,6 +568,36 @@ mod tests {
             Some(OrderChannel::SelfOrder)
         );
         assert_eq!(OrderChannel::from_entry_mode("online"), None);
+    }
+
+    /// The kitchen reads what was chosen by name, and the poll cursor is the
+    /// last change, falling back to placement for an untouched order.
+    #[test]
+    fn choices_and_the_change_cursor_are_carried_to_the_counter() {
+        let mut order = field_order(Some("qr"), None, None);
+        order.updated_at = Some("2026-08-29T00:05:00+00:00".to_owned());
+        order.items = vec![OrderItem {
+            product_id: "pd_latte".to_owned(),
+            product_name: "カフェラテ".to_owned(),
+            quantity: 1,
+            subtotal_nanodollar: 640_000_000,
+            variant_name: Some("L".to_owned()),
+            options: vec![OrderItemOption {
+                name: "オーツミルク".to_owned(),
+            }],
+            note: Some("   ".to_owned()),
+        }];
+
+        let response = into_order_response(order);
+        assert_eq!(response.updated_at, "2026-08-29T00:05:00+00:00");
+        let line = &response.items[0];
+        assert_eq!(line.variant_name.as_deref(), Some("L"));
+        assert_eq!(line.options, vec!["オーツミルク".to_owned()]);
+        // A blank note is no note.
+        assert_eq!(line.note, None);
+
+        let untouched = into_order_response(field_order(None, None, None));
+        assert_eq!(untouched.updated_at, untouched.placed_at);
     }
 
     #[test]

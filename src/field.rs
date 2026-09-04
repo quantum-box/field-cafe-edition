@@ -12,11 +12,11 @@
 //! - `/v1/storekit/*` is the storefront catalogue that carts and checkout read
 //!   (`products`, ids `pd_…`), plus the consumer order lifecycle.
 //!
-//! Field's own `docs/domain/inventory-source-of-truth.md` records that the two
-//! id spaces do not resolve into each other, so an item created through the
-//! first does not become orderable through the second. The menu screen shows
-//! that as an explicit "未反映" state rather than hiding it; see
-//! `docs/src/tasks/in-progress/mobile-order-menu-system/design.md`.
+//! Since tachyonfield#1143 a master row published as `PUBLIC` is projected
+//! into the storefront and carries the storefront id back as
+//! `storefrontProductId`. That id is the only link between the two stores;
+//! nothing here matches on names any more. A row without it was saved before
+//! the projection existed and needs one more save to appear on the menu.
 
 use std::time::Duration;
 
@@ -138,6 +138,17 @@ impl FieldClient {
             .await
     }
 
+    /// The variants and option groups one storefront product offers
+    /// (tachyonfield#1137). Prices live here; a cart sends back ids only.
+    pub async fn get_product_selections(
+        &self,
+        credentials: FieldCredentials<'_>,
+        product_id: &str,
+    ) -> Result<ProductSelections, FieldError> {
+        let path = format!("{STOREFRONT_PRODUCTS_PATH}/{product_id}/selections");
+        self.request(Method::GET, &path, credentials, None).await
+    }
+
     // ── Ordering ─────────────────────────────────────────────────────────
 
     pub async fn create_cart(
@@ -158,17 +169,11 @@ impl FieldClient {
         &self,
         credentials: FieldCredentials<'_>,
         cart_id: &str,
-        product_id: &str,
-        quantity: u32,
+        line: &CartLineInput<'_>,
     ) -> Result<Cart, FieldError> {
         let path = format!("{CARTS_PATH}/{cart_id}/items");
-        self.request(
-            Method::POST,
-            &path,
-            credentials,
-            Some(json!({ "product_id": product_id, "quantity": quantity })),
-        )
-        .await
+        self.request(Method::POST, &path, credentials, Some(line.to_body()))
+            .await
     }
 
     pub async fn checkout(
@@ -190,13 +195,27 @@ impl FieldClient {
             .await
     }
 
+    /// Lists consumer orders, newest first.
+    ///
+    /// With `updated_after` (RFC 3339) Field answers only the rows touched at
+    /// or after that instant, oldest change first, which is what lets the
+    /// counter poll for deltas instead of re-reading the whole queue
+    /// (tachyonfield#1139). The bound is inclusive at second precision, so
+    /// the caller merges by id rather than appending.
     pub async fn list_orders(
         &self,
         credentials: FieldCredentials<'_>,
         limit: u32,
+        updated_after: Option<&str>,
     ) -> Result<Vec<Order>, FieldError> {
-        let path = format!("{ORDERS_PATH}?limit={limit}&offset=0");
-        let list: StoreKitList<Order> = self.request(Method::GET, &path, credentials, None).await?;
+        let list: StoreKitList<Order> = self
+            .request(
+                Method::GET,
+                &orders_path(limit, updated_after),
+                credentials,
+                None,
+            )
+            .await?;
         Ok(list.items)
     }
 
@@ -233,6 +252,15 @@ impl FieldClient {
         let path = format!("{MENU_ITEMS_PATH}?limit=100&offset=0");
         let list: MenuItemList = self.request(Method::GET, &path, credentials, None).await?;
         Ok(list.items)
+    }
+
+    pub async fn get_menu_item(
+        &self,
+        credentials: FieldCredentials<'_>,
+        item_id: &str,
+    ) -> Result<MenuItem, FieldError> {
+        let path = format!("{MENU_ITEMS_PATH}/{item_id}");
+        self.request(Method::GET, &path, credentials, None).await
     }
 
     pub async fn create_menu_item(
@@ -462,6 +490,20 @@ impl CustomerInput<'_> {
     }
 }
 
+fn orders_path(limit: u32, updated_after: Option<&str>) -> String {
+    let mut url = Url::parse("http://field.invalid").expect("the literal base URL parses");
+    url.set_path(ORDERS_PATH);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("limit", &limit.to_string());
+        pairs.append_pair("offset", "0");
+        if let Some(updated_after) = updated_after {
+            pairs.append_pair("updated_after", updated_after);
+        }
+    }
+    format!("{ORDERS_PATH}?{}", url.query().unwrap_or_default())
+}
+
 fn customers_path(query: &CustomerQuery<'_>) -> String {
     let limit = query.limit.unwrap_or(DEFAULT_CUSTOMER_LIMIT);
     let mut url = Url::parse("http://field.invalid").expect("the literal base URL parses");
@@ -527,6 +569,38 @@ pub struct CheckoutInput<'a> {
     pub sales_channel_detail: Option<&'a str>,
 }
 
+/// One cart line as the guest chose it: ids and a note, never a price.
+/// Field resolves every amount from the catalogue (tachyonfield#1137).
+#[derive(Debug, Clone, Default)]
+pub struct CartLineInput<'a> {
+    pub product_id: &'a str,
+    pub quantity: u32,
+    pub variant_id: Option<&'a str>,
+    pub option_ids: Option<&'a [String]>,
+    pub note: Option<&'a str>,
+}
+
+impl CartLineInput<'_> {
+    /// The selection fields are sent only when chosen. Field treats an absent
+    /// field and an explicit `null` alike here, but leaving them out keeps the
+    /// body identical to what this app sent before choices existed.
+    fn to_body(&self) -> Value {
+        let mut body = serde_json::Map::new();
+        body.insert("product_id".to_owned(), json!(self.product_id));
+        body.insert("quantity".to_owned(), json!(self.quantity));
+        if let Some(variant_id) = self.variant_id {
+            body.insert("variant_id".to_owned(), json!(variant_id));
+        }
+        if let Some(option_ids) = self.option_ids.filter(|ids| !ids.is_empty()) {
+            body.insert("option_ids".to_owned(), json!(option_ids));
+        }
+        if let Some(note) = self.note {
+            body.insert("note".to_owned(), json!(note));
+        }
+        Value::Object(body)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct StoreKitList<T> {
     items: Vec<T>,
@@ -576,6 +650,9 @@ pub struct Order {
     pub sales_channel_detail: Option<String>,
     pub total_nanodollar: i64,
     pub created_at: String,
+    /// Last change, which is also the cursor a delta poll hands back.
+    #[serde(default)]
+    pub updated_at: Option<String>,
     #[serde(default)]
     pub items: Vec<OrderItem>,
 }
@@ -586,6 +663,58 @@ pub struct OrderItem {
     pub product_name: String,
     pub quantity: u32,
     pub subtotal_nanodollar: i64,
+    /// The size or kind chosen, by name; the kitchen reads names, not ids.
+    #[serde(default)]
+    pub variant_name: Option<String>,
+    #[serde(default)]
+    pub options: Vec<OrderItemOption>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct OrderItemOption {
+    pub name: String,
+}
+
+/// `GET /v1/storekit/products/{id}/selections`, in Field's shape.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ProductSelections {
+    #[serde(default)]
+    pub variants: Vec<SelectionVariant>,
+    #[serde(default)]
+    pub option_groups: Vec<SelectionGroup>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SelectionVariant {
+    pub id: String,
+    pub name: String,
+    pub price_delta_nanodollar: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SelectionGroup {
+    pub id: String,
+    pub name: String,
+    /// `single` or `multiple`.
+    pub selection_type: String,
+    pub required: bool,
+    pub min_select: u32,
+    pub max_select: u32,
+    #[serde(default)]
+    pub sort_order: i32,
+    #[serde(default)]
+    pub options: Vec<SelectionOption>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SelectionOption {
+    pub id: String,
+    pub name: String,
+    pub price_delta_nanodollar: i64,
+    #[serde(default)]
+    pub sort_order: i32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -604,6 +733,11 @@ pub struct MenuItem {
     pub category: Option<String>,
     pub status: String,
     pub publication_status: String,
+    /// The storefront product (`pd_…`) this row is published as, set by Field
+    /// the first time the row is saved as `PUBLIC` (tachyonfield#1143). It is
+    /// the id carts take, and the only link between the two stores.
+    #[serde(default)]
+    pub storefront_product_id: Option<String>,
 }
 
 /// What the menu screen sends. `status` and `publicationStatus` are the two
@@ -617,10 +751,38 @@ pub struct MenuItemInput {
     pub price: i64,
     pub category: Option<String>,
     pub published: bool,
+    /// Toppings and sizes. `None` leaves whatever Field has untouched; an
+    /// empty list removes every choice. Field has no route that reads these
+    /// back with their ERP ids, so every save replaces the set wholesale —
+    /// see the Field-side issue linked from the task document.
+    #[serde(default)]
+    pub option_groups: Option<Vec<OptionGroupInput>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionGroupInput {
+    pub name: String,
+    /// `single` (default) or `multiple`.
+    #[serde(default)]
+    pub selection_type: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub options: Vec<OptionInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionInput {
+    pub name: String,
+    /// Whole yen added to the unit price; negative is allowed.
+    #[serde(default)]
+    pub price_delta: i64,
 }
 
 fn create_menu_item_body(input: &MenuItemInput) -> Value {
-    json!({
+    let mut body = json!({
         "name": input.name,
         "description": input.description,
         "status": "ACTIVE",
@@ -629,17 +791,57 @@ fn create_menu_item_body(input: &MenuItemInput) -> Value {
         "listPrice": input.price,
         "category": input.category,
         "publicationStatus": publication_status(input.published),
-    })
+    });
+    attach_option_groups(&mut body, input);
+    body
 }
 
 fn update_menu_item_body(input: &MenuItemInput) -> Value {
-    json!({
+    let mut body = json!({
         "name": input.name,
         "description": input.description,
         "listPrice": input.price,
         "category": input.category,
         "publicationStatus": publication_status(input.published),
-    })
+    });
+    attach_option_groups(&mut body, input);
+    body
+}
+
+/// Field's `optionGroups`: omitted means "not talking about choices", so the
+/// key is only written when the screen sent one.
+fn attach_option_groups(body: &mut Value, input: &MenuItemInput) {
+    let Some(groups) = &input.option_groups else {
+        return;
+    };
+    let groups: Vec<Value> = groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| {
+            let multiple = group.selection_type.as_deref() == Some("multiple");
+            let option_count = group.options.len() as u32;
+            json!({
+                "name": group.name,
+                "selectionType": if multiple { "multiple" } else { "single" },
+                "minSelect": u32::from(group.required),
+                "maxSelect": if multiple { option_count.max(1) } else { 1 },
+                "sortOrder": index as i32,
+                "options": group
+                    .options
+                    .iter()
+                    .enumerate()
+                    .map(|(index, option)| {
+                        json!({
+                            "name": option.name,
+                            "priceDelta": option.price_delta,
+                            "sortOrder": index as i32,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    body["optionGroups"] = Value::Array(groups);
 }
 
 /// Field's storefront query is `status = 'ACTIVE' AND publication_status =
@@ -677,11 +879,121 @@ mod tests {
             price: 480,
             category: Some("ドリンク".to_owned()),
             published: true,
+            option_groups: None,
         });
 
         assert_eq!(body["status"], "ACTIVE");
         assert_eq!(body["publicationStatus"], "PUBLIC");
         assert_eq!(body["listPrice"], 480);
+    }
+
+    fn plain_input(option_groups: Option<Vec<OptionGroupInput>>) -> MenuItemInput {
+        MenuItemInput {
+            name: "カフェラテ".to_owned(),
+            description: None,
+            price: 560,
+            category: None,
+            published: true,
+            option_groups,
+        }
+    }
+
+    /// Choices ride along only when the screen sent them, so a save that
+    /// never mentioned toppings cannot wipe the ones Field has.
+    #[test]
+    fn choices_are_only_sent_when_the_screen_talks_about_them() {
+        assert!(update_menu_item_body(&plain_input(None))
+            .get("optionGroups")
+            .is_none());
+
+        let body = update_menu_item_body(&plain_input(Some(vec![OptionGroupInput {
+            name: "ミルク".to_owned(),
+            selection_type: Some("single".to_owned()),
+            required: true,
+            options: vec![
+                OptionInput {
+                    name: "牛乳".to_owned(),
+                    price_delta: 0,
+                },
+                OptionInput {
+                    name: "オーツミルク".to_owned(),
+                    price_delta: 80,
+                },
+            ],
+        }])));
+        let group = &body["optionGroups"][0];
+        assert_eq!(group["name"], "ミルク");
+        assert_eq!(group["selectionType"], "single");
+        // Required single choice: exactly one.
+        assert_eq!(group["minSelect"], 1);
+        assert_eq!(group["maxSelect"], 1);
+        assert_eq!(group["options"][1]["name"], "オーツミルク");
+        assert_eq!(group["options"][1]["priceDelta"], 80);
+
+        let cleared = update_menu_item_body(&plain_input(Some(Vec::new())));
+        assert_eq!(cleared["optionGroups"], json!([]));
+    }
+
+    #[test]
+    fn a_multiple_choice_group_lets_every_option_be_picked() {
+        let body = create_menu_item_body(&plain_input(Some(vec![OptionGroupInput {
+            name: "トッピング".to_owned(),
+            selection_type: Some("multiple".to_owned()),
+            required: false,
+            options: vec![
+                OptionInput {
+                    name: "ホイップ".to_owned(),
+                    price_delta: 50,
+                },
+                OptionInput {
+                    name: "ショット追加".to_owned(),
+                    price_delta: 100,
+                },
+                OptionInput {
+                    name: "シロップ".to_owned(),
+                    price_delta: 30,
+                },
+            ],
+        }])));
+        let group = &body["optionGroups"][0];
+        assert_eq!(group["minSelect"], 0);
+        assert_eq!(group["maxSelect"], 3);
+    }
+
+    #[test]
+    fn a_cart_line_sends_only_the_choices_that_were_made() {
+        let plain = CartLineInput {
+            product_id: "pd_latte",
+            quantity: 2,
+            ..CartLineInput::default()
+        }
+        .to_body();
+        assert_eq!(plain, json!({ "product_id": "pd_latte", "quantity": 2 }));
+
+        let option_ids = vec!["opt_oat".to_owned()];
+        let chosen = CartLineInput {
+            product_id: "pd_latte",
+            quantity: 1,
+            variant_id: Some("var_l"),
+            option_ids: Some(&option_ids),
+            note: Some("氷少なめ"),
+        }
+        .to_body();
+        assert_eq!(chosen["variant_id"], "var_l");
+        assert_eq!(chosen["option_ids"], json!(["opt_oat"]));
+        assert_eq!(chosen["note"], "氷少なめ");
+    }
+
+    #[test]
+    fn a_delta_poll_asks_field_for_changes_since_the_cursor() {
+        assert_eq!(
+            orders_path(50, None),
+            "/v1/storekit/orders?limit=50&offset=0"
+        );
+        assert_eq!(
+            orders_path(50, Some("2026-09-04T01:02:03+00:00")),
+            "/v1/storekit/orders?limit=50&offset=0&updated_after=2026-09-04T01%3A02%3A03%2B00%3A00"
+        );
     }
 
     #[test]
@@ -692,6 +1004,7 @@ mod tests {
             price: 620,
             category: None,
             published: false,
+            option_groups: None,
         });
 
         assert_eq!(body["publicationStatus"], "PRIVATE");

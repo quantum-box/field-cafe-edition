@@ -27,10 +27,12 @@ import {
   type Order,
   type OrderEntryPoint,
   type PlaceOrderInput,
+  type ProductSelections,
 } from '../public-order/api-contract'
 import {
   normalizeFieldMenu,
   normalizeFieldOrder,
+  normalizeFieldSelections,
   sessionTtlSeconds,
 } from '../public-order/field-contract'
 import type { OrderingBackend, StartedSession } from './ordering-backend'
@@ -127,6 +129,17 @@ export function fieldOrderingBackend(): OrderingBackend {
       )
     },
 
+    async productSelections(productId: string): Promise<ProductSelections> {
+      const token = await authorize()
+      return normalizeFieldSelections(
+        await call(
+          `/v1/public/order-sessions/current/menu/products/${encodeURIComponent(productId)}/selections`,
+          {},
+          token,
+        ),
+      )
+    },
+
     async placeOrder(input: PlaceOrderInput): Promise<Order> {
       const token = await authorize()
       const body = await call(
@@ -136,9 +149,15 @@ export function fieldOrderingBackend(): OrderingBackend {
           headers: { 'Idempotency-Key': input.idempotencyKey },
           body: JSON.stringify({
             ...(input.customerName ? { customer_name: input.customerName } : {}),
+            // `PublicOrderLine`: ids and a note, never a price. The three
+            // choice fields are `Option` upstream, so they are sent only when
+            // chosen and the body stays what it was for a plain line.
             items: input.items.map((item) => ({
               product_id: item.productId,
               quantity: item.quantity,
+              ...(item.variantId ? { variant_id: item.variantId } : {}),
+              ...(item.optionIds && item.optionIds.length > 0 ? { option_ids: item.optionIds } : {}),
+              ...(item.note ? { note: item.note } : {}),
             })),
           }),
         },

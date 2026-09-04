@@ -310,14 +310,24 @@ export interface Menu {
   items: MenuEntry[]
 }
 
-export type OrderChannel = 'self' | 'staff'
+/** Where an order came in. `kiosk` is Field's, never chosen on this screen. */
+export type OrderChannel = 'self' | 'staff' | 'kiosk'
+
+/** One line as chosen on the screen: ids and a note, never a price. */
+export interface PlaceOrderLine {
+  productId: string
+  quantity: number
+  variantId?: string
+  optionIds?: string[]
+  note?: string
+}
 
 export interface PlaceOrderInput {
   sessionId: string
   channel: OrderChannel
   tableNumber?: string
   customerName?: string
-  items: { productId: string; quantity: number }[]
+  items: PlaceOrderLine[]
 }
 
 export interface OrderItem {
@@ -325,6 +335,11 @@ export interface OrderItem {
   name: string
   quantity: number
   amount: number
+  /** The size or kind chosen, by name. */
+  variantName: string | null
+  /** Toppings and the like, by name. */
+  options: string[]
+  note: string | null
 }
 
 export interface Order {
@@ -336,7 +351,46 @@ export interface Order {
   customerName: string | null
   totalAmount: number
   placedAt: string
+  /** When Field last touched it; the queue polls for anything newer. */
+  updatedAt: string
   items: OrderItem[]
+}
+
+/** A size or kind of one product. `priceDelta` is whole yen on the list price. */
+export interface SelectionVariant {
+  id: string
+  name: string
+  priceDelta: number
+}
+
+export interface SelectionOption {
+  id: string
+  name: string
+  priceDelta: number
+}
+
+export interface SelectionGroup {
+  id: string
+  name: string
+  selectionType: 'single' | 'multiple'
+  required: boolean
+  minSelect: number
+  maxSelect: number
+  options: SelectionOption[]
+}
+
+/** Everything a product offers to choose from. Empty for a plain item. */
+export interface ProductSelections {
+  variants: SelectionVariant[]
+  optionGroups: SelectionGroup[]
+}
+
+/** What the menu screen registers. Ids are Field's to assign. */
+export interface OptionGroupInput {
+  name: string
+  selectionType: 'single' | 'multiple'
+  required: boolean
+  options: { name: string; priceDelta: number }[]
 }
 
 // Field's pickup lifecycle, in the order a cafe walks through it.
@@ -349,9 +403,11 @@ export interface MenuItem {
   price: number
   category: string | null
   published: boolean
-  // False while the item exists only in the ERP master and no storefront
-  // product answers to its name.
+  // Published and projected into the storefront. False for a row saved
+  // before Field projected the master; one more save links it.
   orderable: boolean
+  /** The storefront product Field sells this row as, once projected. */
+  storefrontProductId: string | null
 }
 
 export interface MenuItemInput {
@@ -360,6 +416,12 @@ export interface MenuItemInput {
   price: number
   category?: string | null
   published: boolean
+  /**
+   * Sizes and toppings. Leave out to keep whatever Field has; send an empty
+   * list to remove every choice. Field has no route that reads these back
+   * with their own ids, so a save that includes them replaces the set.
+   */
+  optionGroups?: OptionGroupInput[]
 }
 
 export function fetchMenu(signal?: AbortSignal): Promise<Menu> {
@@ -374,6 +436,38 @@ export function fetchOrders(scope: 'open' | 'all' = 'open', signal?: AbortSignal
   return request<{ orders: Order[] }>(`/v1/orders?scope=${scope}`, { signal }).then(
     (body) => body.orders,
   )
+}
+
+/**
+ * Orders Field has touched at or after `updatedAfter`, closed ones included
+ * so the queue can drop them. The bound is inclusive at second precision,
+ * so the caller merges by id rather than appending.
+ */
+export function fetchOrderChanges(updatedAfter: string, signal?: AbortSignal): Promise<Order[]> {
+  return request<{ orders: Order[] }>(withQuery('/v1/orders', { updatedAfter }), { signal }).then(
+    (body) => body.orders,
+  )
+}
+
+function normalizeSelections(body: Partial<ProductSelections> | null | undefined): ProductSelections {
+  return {
+    variants: Array.isArray(body?.variants) ? body.variants : [],
+    optionGroups: Array.isArray(body?.optionGroups) ? body.optionGroups : [],
+  }
+}
+
+/** The choices behind one item on the order screens, by storefront id. */
+export function fetchProductSelections(productId: string, signal?: AbortSignal): Promise<ProductSelections> {
+  return request<ProductSelections>(`/v1/menu/selections/${encodeURIComponent(productId)}`, {
+    signal,
+  }).then(normalizeSelections)
+}
+
+/** The choices a master row currently offers, for the menu screen to edit. */
+export function fetchMenuItemSelections(itemId: string, signal?: AbortSignal): Promise<ProductSelections> {
+  return request<ProductSelections>(`/v1/menu/items/${encodeURIComponent(itemId)}/selections`, {
+    signal,
+  }).then(normalizeSelections)
 }
 
 export function advanceOrder(orderId: string, transition: OrderTransition): Promise<Order> {

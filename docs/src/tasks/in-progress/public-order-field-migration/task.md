@@ -199,3 +199,44 @@ Cloud App も無く、CI は `wrangler deploy --dry-run` までしかしない�
    `src/public_order.rs`、`src/db.rs` の暫定テーブルから**未使用コードを削除**する。
    移行ではなく整理になる
 4. `sales_channel_detail` の書き込み停止（読み取りは #9 で切替済み）
+
+## 残っていた穴を塞ぐ（2026-09-04）
+
+Field 側の不足 5 件（#1135〜#1139）はすべて完了していたが、Cafe 側が追随していない
+項目と、移行の検証で後から見つかった小さな穴が残っていた。ここでまとめて塞いだ。
+
+### Cafe 側で塞いだもの
+
+- **商品オプション・備考**（#1137 への追随）。公開注文 Worker は
+  `GET …/current/menu/products/{id}/selections` を「＋」が押されたときに読み、
+  サイズ・トッピングがある商品だけ選択シートを出す。注文本文には `variant_id` /
+  `option_ids` / `note` を選ばれたときだけ載せる。desktop の注文入力（スタッフ・共有端末）
+  も同じ規則で `/v1/menu/selections/{pd}` を読み、Rust API がカート明細へ写す。
+  カートの鍵は「商品 + 選択肢」なので、オーツミルクのラテと普通のラテは別の行になる。
+- **注文キューの差分取得**（#1139 への追随）。`GET /v1/orders?updatedAfter=` が Field の
+  `updated_after` へ渡り、閉じた注文も含めて返す（呼び出し側が落とすため）。desktop は
+  初回だけ全件を読み、以後は 5 秒ごとに差分を id で併合する。カーソルは応答の
+  `updatedAt` の最大値で、Field の境界が秒精度で包含なので同じ行の再受信は無害。
+- **「注文導線に未反映」の判定**（#1136 への追随）。名前照合をやめ、Field が書き戻す
+  `storefrontProductId` の有無で判定する。公開中で id が無い行は投影前に保存されたもので、
+  もう一度保存すれば反映される旨をバッジの説明に書いた。
+- **メニュー管理の選択肢エディタ**。`optionGroups` を `/v1/order/products` へ送る。
+  読み戻しは storefront の selections 経由（`GET /v1/menu/items/{id}/selections`）。
+  選択肢を触っていない保存では `optionGroups` を送らず、Field 側の内容を据え置く。
+
+### Field 側に起票したもの
+
+- [tachyonfield#1303](https://github.com/quantum-box/tachyonfield/issues/1303)
+  公開注文の応答に `customer_name` が無い。注文状況の再表示で呼出名が引けない。
+- [tachyonfield#1304](https://github.com/quantum-box/tachyonfield/issues/1304)
+  storekit の注文応答に `order_entry_point_id` が無い。どの QR から来たか辿れない。
+- [tachyonfield#1305](https://github.com/quantum-box/tachyonfield/issues/1305)
+  ERP 商品の `optionGroups` を ERP 側の id 付きで読み戻せない。保存のたびに全置換になる。
+
+### 検証
+
+- Rust: `cargo fmt --check`、`cargo clippy --all-targets -D warnings`、ユニット 51 件、
+  `tests/field_gateway.rs` 13 件（選択肢の往復、差分取得のクエリ、storefront id による判定を追加）。
+- Worker: Vitest 32 件、`tsc --noEmit`、production build。
+- desktop: Vitest 64 件（選択シート、差分併合、選択肢エディタを追加）、`tsc -b`、production build。
+- 実 Field API での通し確認は未実施。配備後にテスト店舗で行う。
