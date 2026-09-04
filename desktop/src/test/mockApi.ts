@@ -3,6 +3,7 @@ import type {
   CustomerDetail,
   CustomerRecord,
   DashboardResponse,
+  PreReceptionSummary,
   ReceptionForm,
   ReceptionRecord,
 } from '../api'
@@ -52,7 +53,21 @@ export const DASHBOARD: DashboardResponse = {
     totalAmount: 6_800,
     guestCount: 2,
     firstVisitCount: 1,
+    pendingPreReceptionCount: 1,
   },
+}
+
+/** スマートフォンで入力され、まだ店頭でコードを入力していない事前受付。 */
+export const PRE_RECEPTION: PreReceptionSummary = {
+  code: '482913',
+  status: 'pending',
+  createdAt: '2026-08-25T08:50:00',
+  expiresAt: '2026-08-27T08:50:00',
+  owner: { name: '佐藤 太郎', nameKana: 'さとう たろう', phone: '080-9876-5432', email: null },
+  dogs: [{ name: 'レオ', breed: '柴犬', ageYears: 4, sex: 'male' }],
+  dogCount: 1,
+  totalAmount: 1_600,
+  confirmedRules: ['vaccination', 'health', 'supervision', 'manners'],
 }
 
 export const CUSTOMER: CustomerRecord = {
@@ -94,6 +109,10 @@ export const defaultRoutes = (): [RegExp, Handler][] => [
   [/\/v1\/customers\/[^?]+$/, () => json(CUSTOMER_DETAIL)],
   [/\/v1\/customers(\?|$)/, () => json({ customers: [CUSTOMER] })],
   [/\/v1\/receptions(\?|$)/, () => json({ receptions: [RECEPTION] })],
+  [/\/v1\/pre-receptions\/482913\/confirm$/, () => json({ ...RECEPTION, status: 'accepted' }, 201)],
+  [/\/v1\/pre-receptions\/482913$/, () => json(PRE_RECEPTION)],
+  [/\/v1\/pre-receptions\/[^/]+$/, () => json({ message: 'この受付コードは見つかりません。番号をもう一度ご確認ください。' }, 404)],
+  [/\/v1\/pre-receptions(\?|$)/, () => json({ preReceptions: [PRE_RECEPTION] })],
   // モバイルオーダー側は空のメニューで足りる。
   [/\/v1\/menu\/items/, () => json({ items: [] })],
   [/\/v1\/menu/, () => json({ categories: [], items: [] })],

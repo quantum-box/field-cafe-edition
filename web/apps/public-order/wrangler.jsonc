@@ -14,7 +14,10 @@
     // Anything else reads as "cafe", so a typo cannot move live orders onto
     // the new path. See docs/src/tasks/in-progress/public-order-field-migration.
     "FIELD_CAFE_ORDER_BACKEND": "cafe",
-    "FIELD_CAFE_API_BASE_URL": "https://field-cafe-api.invalid",
+    // The Field Cafe API (ADR-0002 決定8). Read by the "cafe" ordering backend
+    // and, whichever backend is chosen, by the dog run pre-reception routes
+    // under /r/{tenant_id} (ADR-0004).
+    "FIELD_CAFE_API_BASE_URL": "https://fieldcafe-api.txcloud.app",
     // Only read when FIELD_CAFE_ORDER_BACKEND is "field".
     "TACHYON_FIELD_API_BASE_URL": "https://tachyon-field-api.txcloud.app"
   },

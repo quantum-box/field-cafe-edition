@@ -33,6 +33,9 @@ const CHECKOUT_PATH: &str = "/v1/storekit/checkout_sessions";
 const ORDERS_PATH: &str = "/v1/storekit/orders";
 const MENU_ITEMS_PATH: &str = "/v1/order/products";
 const CUSTOMERS_PATH: &str = "/v1/storekit/customers";
+/// The public storefront profile. Anonymous, keyed by the tenant in the path;
+/// the same shape Field's own public membership registration relies on.
+const PUBLIC_STOREFRONT_PATH: &str = "/v1/public/storefront";
 
 /// Field prices storefront products in whole yen and stores order money in
 /// nanodollars, where 1 JPY = 1,000,000 nanodollars
@@ -325,6 +328,34 @@ impl FieldClient {
             .await
     }
 
+    /// 店舗の公開プロフィール。認証を要らないので、事前受付の URL が指す店舗が
+    /// 実在するかの確認と、屋号の取得に使う（ADR-0004）。
+    ///
+    /// 存在しないテナントは `NotFound`。Field が公開読み取りの予算を使い切った
+    /// 場合（429）は `Transport` として上流の不調に寄せる。
+    pub async fn public_store_profile(&self, tenant_id: &str) -> Result<StoreProfile, FieldError> {
+        let url = format!(
+            "{}{PUBLIC_STOREFRONT_PATH}/{tenant_id}/profile",
+            self.base_url
+        );
+        let response = self
+            .http
+            .get(&url)
+            .timeout(UPSTREAM_TIMEOUT)
+            .send()
+            .await
+            .map_err(|error| FieldError::Transport(format!("Field API request failed: {error}")))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(FieldError::from_upstream(status, &body));
+        }
+
+        response.json().await.map_err(|error| {
+            FieldError::Transport(format!("Field API returned unreadable JSON: {error}"))
+        })
+    }
+
     async fn request<T: for<'de> Deserialize<'de>>(
         &self,
         method: Method,
@@ -360,6 +391,13 @@ impl FieldClient {
             FieldError::Transport(format!("Field API returned unreadable JSON: {error}"))
         })
     }
+}
+
+/// `GET /v1/public/storefront/{tenant_id}/profile` のうち、このアプリが読む項目。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreProfile {
+    pub display_name: String,
 }
 
 /// TACHYON Field の顧客台帳の1件。

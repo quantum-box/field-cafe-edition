@@ -17,6 +17,10 @@
 //! 1つの配備が複数の店舗を持つ（ADR-0003）。`dogs` と `receptions` は
 //! `tenant_id` で分かれ、受付番号の採番も店舗ごとに閉じる。`reception_dogs` は
 //! 親の `receptions` を経由してしか辿れないので、列を持たない。
+//!
+//! `pre_receptions` はスマートフォンからの事前受付（ADR-0004）。お客さまが店頭に
+//! 着く前に書いた内容を、店頭端末で受付コードを入力するまで預かる。Field の
+//! 顧客台帳へはこの時点では触れず、受付が成立したときに `receptions` へ写す。
 
 use std::time::Duration;
 
@@ -25,7 +29,7 @@ use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
 
 pub type Db = sqlx::MySqlPool;
 
-const SCHEMA_STATEMENTS: [&str; 3] = [
+const SCHEMA_STATEMENTS: [&str; 4] = [
     r"CREATE TABLE IF NOT EXISTS dogs (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
         tenant_id VARCHAR(64) NOT NULL,
@@ -64,6 +68,29 @@ const SCHEMA_STATEMENTS: [&str; 3] = [
         position TINYINT UNSIGNED NOT NULL,
         PRIMARY KEY (reception_id, position),
         KEY idx_reception_dogs_dog (dog_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+    // 事前受付。`dogs` は入力されたままの JSON で、受付が成立するまで `dogs`
+    // テーブルには写さない（お客さまが Field に登録されるのもそのとき）。
+    r"CREATE TABLE IF NOT EXISTS pre_receptions (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        tenant_id VARCHAR(64) NOT NULL,
+        code CHAR(6) NOT NULL,
+        status VARCHAR(10) NOT NULL,
+        owner_name VARCHAR(100) NOT NULL,
+        owner_name_kana VARCHAR(100) NOT NULL,
+        owner_phone VARCHAR(20) NOT NULL,
+        owner_email VARCHAR(254) NULL,
+        dogs TEXT NOT NULL,
+        confirmed_rules VARCHAR(255) NOT NULL,
+        dog_count TINYINT UNSIGNED NOT NULL,
+        total_amount INT UNSIGNED NOT NULL,
+        created_at DATETIME(3) NOT NULL,
+        expires_at DATETIME(3) NOT NULL,
+        confirmed_at DATETIME(3) NULL,
+        reception_id BIGINT UNSIGNED NULL,
+        PRIMARY KEY (id),
+        UNIQUE KEY uk_pre_receptions_code (tenant_id, code),
+        KEY idx_pre_receptions_status (tenant_id, status, expires_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 ];
 

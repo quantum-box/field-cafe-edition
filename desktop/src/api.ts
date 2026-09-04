@@ -123,8 +123,48 @@ export interface DashboardResponse {
     totalAmount: number
     guestCount: number
     firstVisitCount: number
+    /** スマートフォンで事前受付を済ませ、まだ店頭でコードを入力していない件数。 */
+    pendingPreReceptionCount: number
   }
 }
+
+/** 事前受付に書かれた愛犬。受付が成立するまで ID を持たない。 */
+export interface PreReceptionDog {
+  name: string
+  breed: string
+  ageYears: number
+  sex: DogSex
+}
+
+/**
+ * スマートフォンからの事前受付（ADR-0004）。お客さまはまだ Field の台帳に
+ * 居らず、店頭端末で受付コードを入力したときにはじめて登録される。
+ */
+export interface PreReceptionSummary {
+  code: string
+  status: string
+  createdAt: string
+  expiresAt: string
+  owner: {
+    name: string
+    nameKana: string
+    phone: string
+    email: string | null
+  }
+  dogs: PreReceptionDog[]
+  dogCount: number
+  totalAmount: number
+  confirmedRules: string[]
+}
+
+const configuredPublicAppUrl = import.meta.env.VITE_FIELD_CAFE_PUBLIC_APP_URL?.replace(/\/$/, '')
+
+/**
+ * お客さまのスマートフォンが開く事前受付の URL。店舗の QR に印刷する値で、
+ * テナント ID は Field の公開会員登録と同じく秘密ではない（ADR-0004）。
+ */
+export const publicReceptionUrl = (storeId: string) =>
+  `${configuredPublicAppUrl ?? 'https://fieldcafe.txcloud.app'}/r/${encodeURIComponent(storeId)}`
 
 const configuredBaseUrl = import.meta.env.VITE_FIELD_CAFE_API_BASE_URL?.replace(/\/$/, '')
 const apiBaseUrl = configuredBaseUrl ?? (import.meta.env.DEV ? '/api' : 'http://127.0.0.1:8080')
@@ -228,6 +268,28 @@ export function fetchCustomer(customerId: string, signal?: AbortSignal): Promise
 
 export function fetchDashboard(signal?: AbortSignal): Promise<DashboardResponse> {
   return request<DashboardResponse>('/v1/dashboard', { signal })
+}
+
+/** この店舗で受付を待っている事前受付。 */
+export async function fetchPreReceptions(signal?: AbortSignal): Promise<PreReceptionSummary[]> {
+  const body = await request<{ preReceptions: PreReceptionSummary[] }>('/v1/pre-receptions', {
+    signal,
+  })
+  return body.preReceptions
+}
+
+export function fetchPreReception(code: string, signal?: AbortSignal): Promise<PreReceptionSummary> {
+  return request<PreReceptionSummary>(`/v1/pre-receptions/${encodeURIComponent(code)}`, { signal })
+}
+
+/**
+ * 受付コードを受付にする。このときに Field の台帳への登録と受付番号の採番が
+ * 起きる。応答は `createReception` と同じ形。
+ */
+export function confirmPreReception(code: string): Promise<CreateReceptionResponse> {
+  return request<CreateReceptionResponse>(`/v1/pre-receptions/${encodeURIComponent(code)}/confirm`, {
+    method: 'POST',
+  })
 }
 
 export interface MenuCategory {

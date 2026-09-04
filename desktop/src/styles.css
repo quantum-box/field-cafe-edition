@@ -1277,3 +1277,121 @@ button { border-radius: 0; }
   display: grid;
   gap: 12px;
 }
+
+
+/* ── 事前受付（ADR-0004）───────────────────────────────────────────────── */
+
+.precheck-link {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 1px dashed #aab6b4;
+  color: #53686d;
+  font-size: 0.74rem;
+}
+
+.precheck-link button {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid #2a6f97;
+  color: #2a6f97;
+  background: transparent;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.precheck-link button:hover { color: white; background: #2a6f97; }
+.precheck-link button:focus-visible { outline: 3px solid #ff8555; outline-offset: 3px; }
+
+.code-form { display: grid; gap: 18px; max-width: 360px; }
+
+.code-field input {
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 1.9rem;
+  letter-spacing: 0.3em;
+  text-align: center;
+}
+
+.code-review-lead { margin: 0 0 16px; color: #33494f; font-size: 0.84rem; }
+.code-review-lead strong {
+  padding: 2px 8px;
+  background: #e4edf0;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  letter-spacing: 0.16em;
+}
+
+.code-review-fields { display: grid; gap: 12px; margin: 0; }
+.code-review-fields > div {
+  display: grid;
+  grid-template-columns: 8em 1fr;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px dashed #c8d0cd;
+}
+.code-review-fields dt { color: #53686d; font-size: 0.7rem; font-weight: 700; }
+.code-review-fields dd { margin: 0; display: grid; gap: 2px; color: #172b34; font-size: 0.86rem; font-weight: 700; }
+.code-review-fields dd small { color: #748487; font-size: 0.68rem; font-weight: 500; }
+
+.code-review-dogs { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.code-review-dogs li { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.code-review-dogs span { color: #748487; font-size: 0.7rem; font-weight: 500; }
+
+.code-review-note { margin: 14px 0 0; color: #b86b33; font-size: 0.72rem; font-weight: 700; }
+
+.staff-notice {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border-left: 4px solid #2f7d5c;
+  color: #1f5c44;
+  background: #e8f1e9;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.public-url {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 18px;
+  padding: 14px 16px;
+  border: 1px solid #b7c1be;
+  background: rgb(255 255 255 / 55%);
+}
+.public-url > div { display: grid; gap: 3px; }
+.public-url strong { font-size: 0.78rem; }
+.public-url small { color: #748487; font-size: 0.66rem; }
+.public-url code {
+  padding: 8px 10px;
+  background: #f7f5ef;
+  font-size: 0.74rem;
+  overflow-wrap: anywhere;
+}
+.public-url button {
+  justify-self: start;
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid #2a6f97;
+  color: #2a6f97;
+  background: transparent;
+  font-weight: 750;
+  cursor: pointer;
+}
+.public-url button:hover:not(:disabled) { color: white; background: #2a6f97; }
+.public-url button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.pre-reception-list li { align-items: center; }
+.check-in-button {
+  min-height: 42px;
+  padding: 0 16px;
+  border: 0;
+  color: white;
+  background: #123047;
+  font-weight: 750;
+  cursor: pointer;
+}
+.check-in-button:hover:not(:disabled) { background: #2a6f97; }
+.check-in-button:disabled { color: #84908e; background: #d9ded9; cursor: not-allowed; }
+.check-in-button:focus-visible { outline: 3px solid #ff8555; outline-offset: 3px; }

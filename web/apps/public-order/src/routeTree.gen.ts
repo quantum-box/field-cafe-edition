@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as UnavailableRouteImport } from './routes/unavailable'
 import { Route as OPublicTokenRouteImport } from './routes/o/$publicToken'
+import { Route as RTenantIdRouteImport } from './routes/r/$tenantId'
 import { Route as OPublicTokenStatusRouteImport } from './routes/o/$publicToken/status'
 
 const IndexRoute = IndexRouteImport.update({
@@ -29,6 +30,11 @@ const OPublicTokenRoute = OPublicTokenRouteImport.update({
   path: '/o/$publicToken',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RTenantIdRoute = RTenantIdRouteImport.update({
+  id: '/r/$tenantId',
+  path: '/r/$tenantId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const OPublicTokenStatusRoute = OPublicTokenStatusRouteImport.update({
   id: '/status',
   path: '/status',
@@ -39,12 +45,14 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/unavailable': typeof UnavailableRoute
   '/o/$publicToken': typeof OPublicTokenRouteWithChildren
+  '/r/$tenantId': typeof RTenantIdRoute
   '/o/$publicToken/status': typeof OPublicTokenStatusRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/unavailable': typeof UnavailableRoute
   '/o/$publicToken': typeof OPublicTokenRouteWithChildren
+  '/r/$tenantId': typeof RTenantIdRoute
   '/o/$publicToken/status': typeof OPublicTokenStatusRoute
 }
 export interface FileRoutesById {
@@ -52,18 +60,30 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/unavailable': typeof UnavailableRoute
   '/o/$publicToken': typeof OPublicTokenRouteWithChildren
+  '/r/$tenantId': typeof RTenantIdRoute
   '/o/$publicToken/status': typeof OPublicTokenStatusRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/unavailable' | '/o/$publicToken' | '/o/$publicToken/status'
+  fullPaths:
+    | '/'
+    | '/unavailable'
+    | '/o/$publicToken'
+    | '/r/$tenantId'
+    | '/o/$publicToken/status'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/unavailable' | '/o/$publicToken' | '/o/$publicToken/status'
+  to:
+    | '/'
+    | '/unavailable'
+    | '/o/$publicToken'
+    | '/r/$tenantId'
+    | '/o/$publicToken/status'
   id:
     | '__root__'
     | '/'
     | '/unavailable'
     | '/o/$publicToken'
+    | '/r/$tenantId'
     | '/o/$publicToken/status'
   fileRoutesById: FileRoutesById
 }
@@ -71,6 +91,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   UnavailableRoute: typeof UnavailableRoute
   OPublicTokenRoute: typeof OPublicTokenRouteWithChildren
+  RTenantIdRoute: typeof RTenantIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -94,6 +115,13 @@ declare module '@tanstack/react-router' {
       path: '/o/$publicToken'
       fullPath: '/o/$publicToken'
       preLoaderRoute: typeof OPublicTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/r/$tenantId': {
+      id: '/r/$tenantId'
+      path: '/r/$tenantId'
+      fullPath: '/r/$tenantId'
+      preLoaderRoute: typeof RTenantIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/o/$publicToken/status': {
@@ -122,6 +150,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   UnavailableRoute: UnavailableRoute,
   OPublicTokenRoute: OPublicTokenRouteWithChildren,
+  RTenantIdRoute: RTenantIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

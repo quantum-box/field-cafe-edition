@@ -9,6 +9,10 @@
 //! ドッグランの受付そのもの（愛犬と来場履歴）は Field に対応する概念がないため、
 //! このアプリが MySQL へ保存する。ただし来場したお客さま本体は保存せず、
 //! Field の顧客台帳を参照する。
+//!
+//! 認証を要求しないのは `/healthz` と `/v1/public/*` だけである。後者は
+//! スマートフォンからの事前受付（ADR-0004）で、URL のテナントが実在するかを
+//! Field に確かめるだけで、Field の台帳にも自前の `receptions` にも書かない。
 
 pub mod auth;
 pub mod clock;
@@ -21,6 +25,7 @@ pub mod gateway;
 pub mod limits;
 pub mod menu;
 pub mod orders;
+pub mod pre_receptions;
 pub mod pricing;
 pub mod receptions;
 pub mod records;
@@ -93,6 +98,29 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         // 店舗を選ぶ前に呼ぶ唯一のスタッフ経路。bearer だけで足りる。
         .route("/v1/session", get(auth::session))
         .route("/v1/dashboard", get(dashboard::dashboard))
+        // ── 事前受付（ADR-0004）───────────────────────────────────────
+        // 匿名。URL の店舗が実在するかを Field に聞き、内容と受付コードを預かる。
+        .route(
+            "/v1/public/reception/{tenant_id}",
+            get(pre_receptions::public_reception),
+        )
+        .route(
+            "/v1/public/reception/{tenant_id}/pre-receptions",
+            post(pre_receptions::create_pre_reception),
+        )
+        // サインイン済み。受付コードを入力した店頭端末が、ここで受付にする。
+        .route(
+            "/v1/pre-receptions",
+            get(pre_receptions::list_pre_receptions),
+        )
+        .route(
+            "/v1/pre-receptions/{code}",
+            get(pre_receptions::get_pre_reception),
+        )
+        .route(
+            "/v1/pre-receptions/{code}/confirm",
+            post(pre_receptions::confirm_pre_reception),
+        )
         // What a guest sees on their phone, and what a staff member taps.
         .route("/v1/menu", get(menu::get_menu))
         // The manager's view of the same menu, plus its ERP master edits.

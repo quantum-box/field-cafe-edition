@@ -2,11 +2,15 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import CustomerAdmin from './CustomerAdmin'
-import { CUSTOMER, defaultRoutes, json, mockApi } from './test/mockApi'
+import { selectStore } from './auth/session'
+import { CUSTOMER, RECEPTION, defaultRoutes, json, mockApi } from './test/mockApi'
+
+const RECEPTION_ACCEPTED = { ...RECEPTION, status: 'accepted' }
 
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  selectStore(null)
 })
 
 async function renderAdmin() {
@@ -100,4 +104,32 @@ test("still shows today's totals when the customer ledger is unreachable", async
   expect(await screen.findByText(/TACHYON Field に接続できません/)).toBeInTheDocument()
   expect(screen.getByText('3件')).toBeInTheDocument()
   expect(screen.getByText('6,800円')).toBeInTheDocument()
+})
+
+/** スマートフォンで入力された事前受付は、スタッフ側でも受付にできる。 */
+test('lists guests who pre-registered on their phone and checks them in', async () => {
+  let confirmed = false
+  const routes = defaultRoutes()
+  routes.unshift([
+    /\/v1\/pre-receptions\/482913\/confirm$/,
+    () => {
+      confirmed = true
+      return json({ ...RECEPTION_ACCEPTED }, 201)
+    },
+  ])
+  mockApi(routes)
+  selectStore({ id: 'tn_01store', name: 'Bernard Square' })
+  await renderAdmin()
+
+  expect(await screen.findByText('スマートフォンで入力済み')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('tab', { name: '事前受付' }))
+
+  expect(await screen.findByText('482913')).toBeInTheDocument()
+  expect(screen.getByText('佐藤 太郎')).toBeInTheDocument()
+  expect(screen.getByText('https://fieldcafe.txcloud.app/r/tn_01store')).toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: '受付する' }))
+
+  await waitFor(() => expect(confirmed).toBe(true))
+  expect(await screen.findByRole('status')).toHaveTextContent('RCP-0007')
 })

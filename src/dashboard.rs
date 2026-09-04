@@ -31,6 +31,8 @@ pub struct TodaySummary {
     pub guest_count: u64,
     /// うち、当店の受付が本日はじめての方。
     pub first_visit_count: u64,
+    /// スマートフォンで事前受付を済ませ、まだ店頭で受付コードを入力していない件数。
+    pub pending_pre_reception_count: u64,
 }
 
 pub async fn dashboard(
@@ -68,6 +70,15 @@ pub async fn dashboard(
     .fetch_one(&state.pool)
     .await?;
 
+    let (pending_pre_reception_count,): (u64,) = sqlx::query_as(
+        r"SELECT CAST(COUNT(*) AS UNSIGNED) FROM pre_receptions
+          WHERE tenant_id = ? AND status = 'pending' AND expires_at > ?",
+    )
+    .bind(tenant_id)
+    .bind(clock::naive_now())
+    .fetch_one(&state.pool)
+    .await?;
+
     Ok(Json(DashboardResponse {
         business_date,
         today: TodaySummary {
@@ -76,6 +87,7 @@ pub async fn dashboard(
             total_amount,
             guest_count,
             first_visit_count,
+            pending_pre_reception_count,
         },
     }))
 }

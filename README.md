@@ -9,12 +9,18 @@ CourseBoard と同じく、Rust API と React/Vite UI を分離し、UI を Taur
 - `src/`: Axum ベースの Rust API
 - `desktop/src/`: React + TypeScript UI
 - `desktop/src-tauri/`: Tauri v2 のネイティブシェル（API を同梱して起動します）
-- `web/apps/public-order/`: QR・iPadキオスク共通のTanStack Start / Cloudflare Worker
+- `web/apps/public-order/`: QR・iPadキオスク共通のTanStack Start / Cloudflare Worker。
+  ドッグランの事前受付（`/r/{店舗ID}`）もここが配信する
 - `tests/`: API の統合テスト
 - `docs/src/tasks/`: 実装タスクと設計メモ
 
 1台の端末をお客さまとスタッフで共有します。お客さまはモバイルオーダーと
 ドッグラン受付を、スタッフは注文入力・注文状況・メニュー管理・顧客管理を使います。
+
+ドッグラン受付は、お客さま自身のスマートフォンからも始められます（**事前受付**）。
+公開アプリの `/r/{店舗ID}` で店頭と同じ4段階を入力すると6桁の受付コードが出て、
+店頭端末でそのコードを入力した瞬間に受付番号が発行されます。匿名の要求は Field の
+顧客台帳に触れません（ADR-0004）。
 
 メニュー、カート、注文、注文ステータス、顧客は本アプリで保持せず、
 **TACHYON Field** を正とします。Rust API は Field への薄い前面であり、
