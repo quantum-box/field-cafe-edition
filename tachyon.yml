@@ -33,7 +33,11 @@ spec:
         runnerBackend: kubernetes_kata
         # ランナーは `--bin` の名前を aarch64 の release ディレクトリから拾って
         # Lambda に詰める。パッケージ名（field-cafe-edition）ではなくバイナリ名。
-        command: cargo build --release --bin field-cafe-api --target aarch64-unknown-linux-gnu
+        # ランナーは x86_64 で aarch64 のクロスリンカを持たないため、素の
+        # `cargo build --target` は cc-rs（ring）で止まる。ビルダーイメージにある
+        # `cargo lambda`（内部で zig を使う）で aarch64 を出す。出力先は通常の
+        # target/aarch64-unknown-linux-gnu/release/ なので rust_server の期待どおり。
+        command: cargo lambda build --release --arm64 --bin field-cafe-api
         package: field-cafe-edition
         binary: field-cafe-api
       # 愛犬と来場受付だけを持つ。お客さま本体は Field の顧客台帳にある。
