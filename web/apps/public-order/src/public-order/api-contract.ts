@@ -14,6 +14,11 @@ export type {
   OrderEntryPoint,
   OrderItem,
   PlaceOrderInput,
+  PlaceOrderLine,
+  ProductSelections,
+  SelectionGroup,
+  SelectionOption,
+  SelectionVariant,
 } from '@field-cafe/ordering'
 
 export interface BootstrapData {
@@ -120,6 +125,13 @@ export function normalizeOrder(value: unknown): Order {
         name: stringValue(pick(line, 'name', 'productName', 'product_name'), '商品'),
         quantity: Math.max(1, integerValue(line.quantity, 1)),
         amount: Math.max(0, integerValue(pick(line, 'amount', 'subtotal', 'subtotalAmount'), 0)),
+        variantName: nullableString(pick(line, 'variantName', 'variant_name')),
+        options: arrayValue(line.options)
+          .map((option) =>
+            typeof option === 'string' ? option : stringValue(objectValue(option).name),
+          )
+          .filter((name) => name !== ''),
+        note: nullableString(line.note),
       }
     })
     .filter((item) => item.productId !== '')

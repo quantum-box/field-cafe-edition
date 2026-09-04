@@ -80,3 +80,52 @@ test('reports an unreachable API instead of showing an empty queue', async () =>
 
   expect(await screen.findByRole('alert')).toHaveTextContent('Field に接続できません')
 })
+
+test('reads the choices and the note on each line, and names a kiosk order', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    json({
+      orders: [
+        order({
+          channel: 'kiosk',
+          items: [
+            {
+              productId: 'pd_latte',
+              name: 'カフェラテ',
+              quantity: 1,
+              amount: 720,
+              variantName: 'L',
+              options: ['オーツミルク'],
+              note: '氷少なめ',
+            },
+          ],
+        }),
+      ],
+    }),
+  )
+  render(<OrderQueue />)
+
+  expect(await screen.findByText('店頭端末')).toBeInTheDocument()
+  expect(screen.getByText('L / オーツミルク')).toBeInTheDocument()
+  expect(screen.getByText('備考: 氷少なめ')).toBeInTheDocument()
+})
+
+test('after the first read, asks only for what changed since the latest update', async () => {
+  vi.useFakeTimers()
+  try {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json({ orders: [order({ updatedAt: '2026-08-25T01:00:00Z' })] }))
+      .mockResolvedValueOnce(json({ orders: [order({ status: 'picked_up', updatedAt: '2026-08-25T01:05:00Z' })] }))
+    render(<OrderQueue />)
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    const [url] = fetchMock.mock.calls[1]
+    expect(decodeURIComponent(String(url))).toContain('/v1/orders?updatedAfter=2026-08-25T01:00:00Z')
+    // The order finished in the meantime, so it leaves the working queue.
+    await vi.waitFor(() => expect(screen.queryByText('ABCDEF')).not.toBeInTheDocument())
+  } finally {
+    vi.useRealTimers()
+  }
+})

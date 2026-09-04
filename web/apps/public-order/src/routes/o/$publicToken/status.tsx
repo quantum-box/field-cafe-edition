@@ -42,9 +42,17 @@ function OrderStatusPage() {
           <strong className="order-number">{order.orderId.slice(-8).toUpperCase()}</strong>
           <p className="status-pill">{statusLabel(order.status)}</p>
           <ul className="confirm-list">
-            {order.items.map((item) => (
-              <li key={item.productId}>
-                <span>{item.name} × {item.quantity}</span>
+            {order.items.map((item, index) => (
+              <li key={`${item.productId}-${index}`}>
+                <span>
+                  {item.name} × {item.quantity}
+                  {(item.variantName || item.options.length > 0) && (
+                    <small className="line-choices">
+                      {[item.variantName, ...item.options].filter(Boolean).join(' / ')}
+                    </small>
+                  )}
+                  {item.note && <small className="line-note">備考: {item.note}</small>}
+                </span>
                 <strong>{formatYen(item.amount)}</strong>
               </li>
             ))}

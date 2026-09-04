@@ -19,12 +19,18 @@ import {
   type Order,
   type OrderEntryPoint,
   type PlaceOrderInput,
+  type PlaceOrderLine,
+  type ProductSelections,
 } from '../public-order/api-contract'
 import { orderingBackend } from './ordering-backend'
 import { PublicOrderApiError } from './upstream'
 
 const MAX_ITEMS = 50
 const MAX_CUSTOMER_NAME = 100
+const MAX_ID_LENGTH = 128
+/** More toppings than this on one line is not an order, it is a mistake. */
+const MAX_OPTIONS = 20
+const MAX_NOTE_LENGTH = 200
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/u
 
 /** Statuses that mean "this session has nothing to show", not "it broke". */
@@ -107,6 +113,38 @@ export const getPublicMenu = createServerFn({ method: 'GET' }).handler(async ():
   }
 })
 
+function requireProductId(data: { productId: string }): { productId: string } {
+  const productId = typeof data?.productId === 'string' ? data.productId.trim() : ''
+  if (!productId || productId.length > MAX_ID_LENGTH || /\s/u.test(productId)) {
+    throw new Error('商品IDが正しくありません。')
+  }
+  return { productId }
+}
+
+/**
+ * The choices behind one item, read when it is tapped rather than with the
+ * board: most items have none, and a menu of forty need not cost forty
+ * round trips before the first one can be chosen.
+ */
+export const getProductSelections = createServerFn({ method: 'GET' })
+  .validator(requireProductId)
+  .handler(async ({ data }): Promise<ProductSelections> => {
+    try {
+      setResponseHeader('Cache-Control', 'no-store')
+      return await orderingBackend().productSelections(data.productId)
+    } catch (error) {
+      exposeError(error)
+    }
+  })
+
+function validateChoiceId(value: unknown): string {
+  const id = typeof value === 'string' ? value.trim() : ''
+  if (!id || id.length > MAX_ID_LENGTH || /\s/u.test(id)) {
+    throw new Error('選択肢の指定が正しくありません。')
+  }
+  return id
+}
+
 function validatePlaceOrder(data: PlaceOrderInput): PlaceOrderInput {
   if (!data || typeof data !== 'object') {
     throw new Error('注文内容が正しくありません。')
@@ -117,13 +155,28 @@ function validatePlaceOrder(data: PlaceOrderInput): PlaceOrderInput {
   if (!Array.isArray(data.items) || data.items.length === 0 || data.items.length > MAX_ITEMS) {
     throw new Error('商品を1つ以上選んでください。')
   }
-  const items = data.items.map((item) => {
+  const items = data.items.map((item): PlaceOrderLine => {
     const productId = item.productId.trim()
     const quantity = Math.trunc(item.quantity)
-    if (!productId || productId.length > 128 || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 99) {
+    if (!productId || productId.length > MAX_ID_LENGTH || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 99) {
       throw new Error('商品の数量またはIDが正しくありません。')
     }
-    return { productId, quantity }
+    const variantId = item.variantId === undefined ? undefined : validateChoiceId(item.variantId)
+    if (item.optionIds !== undefined && (!Array.isArray(item.optionIds) || item.optionIds.length > MAX_OPTIONS)) {
+      throw new Error('選択肢の指定が正しくありません。')
+    }
+    const optionIds = item.optionIds?.map(validateChoiceId)
+    const note = typeof item.note === 'string' ? item.note.trim() : ''
+    if (note.length > MAX_NOTE_LENGTH) {
+      throw new Error(`備考は${MAX_NOTE_LENGTH}文字以内で入力してください。`)
+    }
+    return {
+      productId,
+      quantity,
+      ...(variantId ? { variantId } : {}),
+      ...(optionIds && optionIds.length > 0 ? { optionIds } : {}),
+      ...(note ? { note } : {}),
+    }
   })
   const customerName = data.customerName?.trim()
   if (customerName && customerName.length > MAX_CUSTOMER_NAME) {

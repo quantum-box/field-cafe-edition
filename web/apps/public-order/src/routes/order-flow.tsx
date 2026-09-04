@@ -3,14 +3,27 @@ import {
   cartCount,
   cartLines,
   cartTotal,
+  changeLineQuantity,
   changeQuantity,
+  describeChoices,
   groupMenuItems,
+  hasChoices,
   initialOrderFlowState,
+  orderLines,
+  productQuantity,
+  removeOneOfProduct,
   resetOrderFlow,
+  selectionError,
+  setLineNote,
+  toggleOption,
   transitionToComplete,
   transitionToConfirm,
+  MAX_NOTE_LENGTH,
   type Cart,
   type OrderFlowState,
+  type PricedLine,
+  type ProductSelections,
+  type SelectionsByProduct,
 } from '@field-cafe/ordering'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -18,6 +31,7 @@ import {
   createGuestSession,
   entryLabel,
   getCurrentPublicOrder,
+  getProductSelections,
   getPublicMenu,
   placePublicOrder,
   resetPublicSession,
@@ -25,6 +39,7 @@ import {
 import {
   formatYen,
   type Menu,
+  type MenuItem,
   type Order,
   type OrderEntryPoint,
 } from '../public-order/api-contract'
@@ -50,6 +65,12 @@ function orderNumber(orderId: string): string {
   return normalized.length > 8 ? normalized.slice(-8).toUpperCase() : normalized.toUpperCase()
 }
 
+/** `+80円` / `−50円` / nothing for a free choice. */
+function formatDelta(delta: number): string {
+  if (delta === 0) return ''
+  return delta > 0 ? `+${formatYen(delta)}` : `−${formatYen(-delta)}`
+}
+
 export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
   const isKiosk = entry.entryMode === 'kiosk'
   const [menu, setMenu] = useState<Menu | null>(null)
@@ -60,6 +81,11 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
   const [busy, setBusy] = useState(false)
   const [menuError, setMenuError] = useState<string | null>(null)
   const idempotencyKey = useRef<string | null>(null)
+  // Choices are read the first time an item is tapped and kept for the
+  // session: the board is one request, and most items have nothing to ask.
+  const [selections, setSelections] = useState<SelectionsByProduct>({})
+  const [choosing, setChoosing] = useState<MenuItem | null>(null)
+  const [loadingChoices, setLoadingChoices] = useState<string | null>(null)
 
   const loadMenu = useCallback(async () => {
     setMenuError(null)
@@ -104,6 +130,8 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
   const clearLocalSession = useCallback((step: 'idle' | 'menu' = 'idle') => {
     setMenu(null)
     setState(resetOrderFlow(step))
+    setSelections({})
+    setChoosing(null)
     idempotencyKey.current = null
     setSessionActive(step !== 'idle')
   }, [])
@@ -178,10 +206,7 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
         data: {
           idempotencyKey: key,
           ...(state.customerName.trim() ? { customerName: state.customerName.trim() } : {}),
-          items: cartLines(state.cart, menu.items).map((line) => ({
-            productId: line.item.id,
-            quantity: line.quantity,
-          })),
+          items: orderLines(state.cart),
         },
       })
       setState((current) => transitionToComplete(current, order))
@@ -199,18 +224,41 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
     [menu],
   )
   const lines = useMemo(
-    () => (menu ? cartLines(state.cart, menu.items) : []),
-    [menu, state.cart],
+    () => (menu ? cartLines(state.cart, menu.items, selections) : []),
+    [menu, state.cart, selections],
   )
   const count = cartCount(state.cart)
-  const total = menu ? cartTotal(state.cart, menu.items) : 0
+  const total = menu ? cartTotal(state.cart, menu.items, selections) : 0
 
-  const changeCart = (productId: string, delta: number) => {
-    setState((current) => ({
-      ...current,
-      cart: changeQuantity(current.cart, productId, delta),
-      error: null,
-    }))
+  const updateCart = (change: (cart: Cart) => Cart) => {
+    setState((current) => ({ ...current, cart: change(current.cart), error: null }))
+  }
+
+  /**
+   * "+" on the board: an item with choices opens the sheet, a plain one goes
+   * straight in. The first tap on an item is the only one that waits.
+   */
+  const addProduct = async (item: MenuItem) => {
+    markActivity()
+    let choices = selections[item.id]
+    if (!choices) {
+      setLoadingChoices(item.id)
+      try {
+        choices = await getProductSelections({ data: { productId: item.id } })
+        setSelections((current) => ({ ...current, [item.id]: choices }))
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '選択肢を取得できませんでした。'
+        setState((current) => ({ ...current, error: message }))
+        return
+      } finally {
+        setLoadingChoices(null)
+      }
+    }
+    if (hasChoices(choices)) {
+      setChoosing(item)
+      return
+    }
+    updateCart((cart) => changeLineQuantity(cart, item.id, 1))
   }
 
   const goToConfirm = () => {
@@ -267,11 +315,15 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
 
         {state.step === 'menu' && menu && (
           <MenuStep
-            entry={entry}
             groups={groups}
             cart={state.cart}
             error={state.error}
-            onChange={changeCart}
+            loadingChoices={loadingChoices}
+            onAdd={(item) => void addProduct(item)}
+            onRemove={(item) => {
+              markActivity()
+              updateCart((cart) => removeOneOfProduct(cart, item.id))
+            }}
           />
         )}
 
@@ -285,6 +337,8 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
             onCustomerNameChange={(customerName) =>
               setState((current) => ({ ...current, customerName, error: null }))
             }
+            onQuantityChange={(key, delta) => updateCart((cart) => changeQuantity(cart, key, delta))}
+            onNoteChange={(key, note) => updateCart((cart) => setLineNote(cart, key, note))}
             onBack={() => setState((current) => ({ ...current, step: 'menu', error: null }))}
             onSubmit={() => void submitOrder()}
           />
@@ -301,6 +355,19 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
           />
         )}
       </div>
+
+      {choosing && selections[choosing.id] && (
+        <ChoiceSheet
+          item={choosing}
+          selections={selections[choosing.id] as ProductSelections}
+          onCancel={() => setChoosing(null)}
+          onAdd={(choice) => {
+            updateCart((cart) => changeLineQuantity(cart, choosing.id, 1, choice))
+            setChoosing(null)
+            markActivity()
+          }}
+        />
+      )}
 
       {state.step === 'menu' && menu && (
         <footer className="order-footer">
@@ -325,14 +392,15 @@ function LoadingState() {
 }
 
 interface MenuStepProps {
-  entry: OrderEntryPoint
   groups: Array<{ id: string; name: string; items: Menu['items'] }>
   cart: Cart
   error: string | null
-  onChange: (productId: string, delta: number) => void
+  loadingChoices: string | null
+  onAdd: (item: MenuItem) => void
+  onRemove: (item: MenuItem) => void
 }
 
-function MenuStep({ groups, cart, error, onChange }: MenuStepProps) {
+function MenuStep({ groups, cart, error, loadingChoices, onAdd, onRemove }: MenuStepProps) {
   return (
     <section aria-labelledby="menu-title">
       <div className="step-heading">
@@ -352,7 +420,7 @@ function MenuStep({ groups, cart, error, onChange }: MenuStepProps) {
               <h2 id={`menu-group-${group.id}`}>{group.name}</h2>
               <ul className="menu-list">
                 {group.items.map((item) => {
-                  const quantity = cart[item.id] ?? 0
+                  const quantity = productQuantity(cart, item.id)
                   return (
                     <li className={`menu-card ${quantity > 0 ? 'is-selected' : ''}`} key={item.id}>
                       <div className="menu-item-copy">
@@ -365,7 +433,7 @@ function MenuStep({ groups, cart, error, onChange }: MenuStepProps) {
                           type="button"
                           aria-label={`${item.name}を1つ減らす`}
                           disabled={quantity === 0}
-                          onClick={() => onChange(item.id, -1)}
+                          onClick={() => onRemove(item)}
                         >
                           −
                         </button>
@@ -373,8 +441,8 @@ function MenuStep({ groups, cart, error, onChange }: MenuStepProps) {
                         <button
                           type="button"
                           aria-label={`${item.name}を1つ追加`}
-                          disabled={quantity >= 99}
-                          onClick={() => onChange(item.id, 1)}
+                          disabled={quantity >= 99 || loadingChoices === item.id}
+                          onClick={() => onAdd(item)}
                         >
                           ＋
                         </button>
@@ -391,13 +459,146 @@ function MenuStep({ groups, cart, error, onChange }: MenuStepProps) {
   )
 }
 
+interface ChoiceSheetProps {
+  item: MenuItem
+  selections: ProductSelections
+  onCancel: () => void
+  onAdd: (choice: { variantId: string | null; optionIds: string[] }) => void
+}
+
+/**
+ * Sizes and toppings for one item. Field enforces the same rules again on
+ * checkout; asking here just keeps a guest from finding out at the end.
+ */
+function ChoiceSheet({ item, selections, onCancel, onAdd }: ChoiceSheetProps) {
+  const [variantId, setVariantId] = useState<string | null>(
+    selections.variants.length === 1 ? selections.variants[0].id : null,
+  )
+  const [optionIds, setOptionIds] = useState<string[]>([])
+  const [error, setError] = useState<string | null>(null)
+
+  const chosenVariant = selections.variants.find((variant) => variant.id === variantId) ?? null
+  const chosenOptions = selections.optionGroups
+    .flatMap((group) => group.options)
+    .filter((option) => optionIds.includes(option.id))
+  const unitPrice = Math.max(
+    0,
+    item.price +
+      (chosenVariant?.priceDelta ?? 0) +
+      chosenOptions.reduce((sum, option) => sum + option.priceDelta, 0),
+  )
+
+  const confirm = () => {
+    const problem = selectionError(selections, { variantId, optionIds })
+    if (problem) {
+      setError(problem)
+      return
+    }
+    onAdd({ variantId, optionIds })
+  }
+
+  return (
+    <div className="choice-backdrop" role="presentation" onClick={onCancel}>
+      <section
+        className="choice-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="choice-title"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header>
+          <p className="eyebrow">Choose</p>
+          <h2 id="choice-title">{item.name}</h2>
+          {item.description && <p>{item.description}</p>}
+        </header>
+
+        {error && <p className="form-error" role="alert">{error}</p>}
+
+        {selections.variants.length > 0 && (
+          <div className="choice-group" role="radiogroup" aria-labelledby={`choice-variant-${item.id}`}>
+            <h3 id={`choice-variant-${item.id}`}>
+              サイズ・種類 <small>必須</small>
+            </h3>
+            <ul className="choice-list">
+              {selections.variants.map((variant) => (
+                <li key={variant.id}>
+                  <label className={variantId === variant.id ? 'is-chosen' : ''}>
+                    <input
+                      type="radio"
+                      name={`variant-${item.id}`}
+                      checked={variantId === variant.id}
+                      onChange={() => {
+                        setVariantId(variant.id)
+                        setError(null)
+                      }}
+                    />
+                    <span>{variant.name}</span>
+                    <strong>{formatDelta(variant.priceDelta)}</strong>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {selections.optionGroups.map((group) => (
+          <div className="choice-group" key={group.id} role="group" aria-labelledby={`choice-group-${group.id}`}>
+            <h3 id={`choice-group-${group.id}`}>
+              {group.name}{' '}
+              <small>
+                {group.required ? '必須' : '任意'}
+                {group.selectionType === 'multiple' && group.maxSelect > 0
+                  ? ` · ${group.maxSelect}つまで`
+                  : ''}
+              </small>
+            </h3>
+            <ul className="choice-list">
+              {group.options.map((option) => {
+                const chosen = optionIds.includes(option.id)
+                return (
+                  <li key={option.id}>
+                    <label className={chosen ? 'is-chosen' : ''}>
+                      <input
+                        type={group.selectionType === 'single' ? 'radio' : 'checkbox'}
+                        name={`group-${group.id}`}
+                        checked={chosen}
+                        onChange={() => {
+                          setOptionIds((current) => toggleOption(selections, current, option.id))
+                          setError(null)
+                        }}
+                      />
+                      <span>{option.name}</span>
+                      <strong>{formatDelta(option.priceDelta)}</strong>
+                    </label>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        ))}
+
+        <div className="choice-actions">
+          <button type="button" className="button button-secondary" onClick={onCancel}>
+            やめる
+          </button>
+          <button type="button" className="button button-primary" onClick={confirm}>
+            {formatYen(unitPrice)} で追加する
+          </button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
 interface ConfirmStepProps {
-  lines: Array<{ item: Menu['items'][number]; quantity: number }>
+  lines: PricedLine[]
   total: number
   customerName: string
   busy: boolean
   error: string | null
   onCustomerNameChange: (value: string) => void
+  onQuantityChange: (key: string, delta: number) => void
+  onNoteChange: (key: string, note: string) => void
   onBack: () => void
   onSubmit: () => void
 }
@@ -409,6 +610,8 @@ function ConfirmStep({
   busy,
   error,
   onCustomerNameChange,
+  onQuantityChange,
+  onNoteChange,
   onBack,
   onSubmit,
 }: ConfirmStepProps) {
@@ -423,12 +626,47 @@ function ConfirmStep({
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       <ul className="confirm-list">
-        {lines.map((line) => (
-          <li key={line.item.id}>
-            <span>{line.item.name} × {line.quantity}</span>
-            <strong>{formatYen(line.item.price * line.quantity)}</strong>
-          </li>
-        ))}
+        {lines.map((line) => {
+          const choices = describeChoices(line)
+          const label = choices ? `${line.item.name}（${choices}）` : line.item.name
+          return (
+            <li key={line.key}>
+              <span className="line-title">
+                {line.item.name}
+                {choices && <small className="line-choices">{choices}</small>}
+              </span>
+              <div className="quantity-control" aria-label={`${label}の数量`}>
+                <button
+                  type="button"
+                  aria-label={`${label}を1つ減らす`}
+                  onClick={() => onQuantityChange(line.key, -1)}
+                >
+                  −
+                </button>
+                <output aria-live="polite">{line.line.quantity}</output>
+                <button
+                  type="button"
+                  aria-label={`${label}を1つ追加`}
+                  disabled={line.line.quantity >= 99}
+                  onClick={() => onQuantityChange(line.key, 1)}
+                >
+                  ＋
+                </button>
+              </div>
+              <strong>{formatYen(line.amount)}</strong>
+              <label className="confirm-note">
+                <textarea
+                  aria-label={`${label}の備考`}
+                  maxLength={MAX_NOTE_LENGTH}
+                  rows={1}
+                  value={line.line.note}
+                  placeholder="備考（例: 氷少なめ）"
+                  onChange={(event) => onNoteChange(line.key, event.currentTarget.value)}
+                />
+              </label>
+            </li>
+          )
+        })}
       </ul>
       <div className="total-row"><span>合計</span><strong>{formatYen(total)}</strong></div>
       <label className="field-label" htmlFor="customer-name">
@@ -447,7 +685,12 @@ function ConfirmStep({
         <button type="button" className="button button-secondary" disabled={busy} onClick={onBack}>
           メニューに戻る
         </button>
-        <button type="button" className="button button-primary button-large" disabled={busy} onClick={onSubmit}>
+        <button
+          type="button"
+          className="button button-primary button-large"
+          disabled={busy || lines.length === 0}
+          onClick={onSubmit}
+        >
           {busy ? '送信しています…' : 'この内容で注文する'}
         </button>
       </div>
@@ -465,6 +708,7 @@ interface CompleteStepProps {
 }
 
 function CompleteStep({ order, isKiosk, publicToken, busy, onEnd, onNext }: CompleteStepProps) {
+  const pieces = order.items.reduce((sum, item) => sum + item.quantity, 0)
   return (
     <section className="complete-card" aria-labelledby="complete-title" aria-live="polite">
       <span className="complete-mark" aria-hidden="true">✓</span>
@@ -473,8 +717,23 @@ function CompleteStep({ order, isKiosk, publicToken, busy, onEnd, onNext }: Comp
       <p className="order-number-label">注文番号</p>
       <strong className="order-number">{orderNumber(order.orderId)}</strong>
       <p className="complete-copy">お会計はカウンターでお願いします。できあがりましたらお呼びします。</p>
+      <ul className="confirm-list">
+        {order.items.map((item, index) => {
+          const choices = [item.variantName, ...item.options].filter(Boolean).join(' / ')
+          return (
+            <li key={`${item.productId}-${index}`}>
+              <span>
+                {item.name} × {item.quantity}
+                {choices && <small className="line-choices">{choices}</small>}
+                {item.note && <small className="line-note">備考: {item.note}</small>}
+              </span>
+              <strong>{formatYen(item.amount)}</strong>
+            </li>
+          )
+        })}
+      </ul>
       <dl className="order-total-details">
-        <div><dt>点数</dt><dd>{cartCount(Object.fromEntries(order.items.map((item) => [item.productId, item.quantity])))}点</dd></div>
+        <div><dt>点数</dt><dd>{pieces}点</dd></div>
         <div><dt>合計</dt><dd>{formatYen(order.totalAmount)}</dd></div>
       </dl>
       <div className="form-actions complete-actions">

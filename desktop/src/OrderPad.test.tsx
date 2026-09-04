@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import OrderPad from './OrderPad'
+import { json, mockApi } from './test/mockApi'
 
 afterEach(() => {
   cleanup()
@@ -30,15 +31,51 @@ const MENU = {
   ],
 }
 
-function json(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  })
+const NO_CHOICES = { variants: [], optionGroups: [] }
+
+const LATTE_CHOICES = {
+  variants: [
+    { id: 'var_s', name: 'S', priceDelta: -50 },
+    { id: 'var_l', name: 'L', priceDelta: 80 },
+  ],
+  optionGroups: [
+    {
+      id: 'grp_milk',
+      name: 'ミルク',
+      selectionType: 'single',
+      required: true,
+      minSelect: 1,
+      maxSelect: 1,
+      options: [
+        { id: 'opt_cow', name: '牛乳', priceDelta: 0 },
+        { id: 'opt_oat', name: 'オーツミルク', priceDelta: 80 },
+      ],
+    },
+  ],
 }
 
-function mockFetch() {
-  return vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(MENU))
+const PLACED = {
+  orderId: 'co_01k9zzabcdef',
+  status: 'placed',
+  paymentStatus: 'unpaid',
+  channel: 'self',
+  tableNumber: '12',
+  customerName: null,
+  totalAmount: 560,
+  placedAt: '2026-08-25T01:00:00Z',
+  updatedAt: '2026-08-25T01:00:00Z',
+  items: [
+    { productId: 'pd_latte', name: 'カフェラテ', quantity: 1, amount: 560, variantName: null, options: [], note: null },
+  ],
+}
+
+/** A menu whose items have nothing to choose, unless a route says otherwise. */
+function mockPad(extra: Parameters<typeof mockApi>[0] = []) {
+  return mockApi([
+    ...extra,
+    [/\/v1\/menu\/selections\//, () => json(NO_CHOICES)],
+    [/\/v1\/menu$/, () => json(MENU)],
+  ])
 }
 
 async function renderPad(channel: 'self' | 'staff' = 'self') {
@@ -47,7 +84,7 @@ async function renderPad(channel: 'self' | 'staff' = 'self') {
 }
 
 test('groups the menu the way Field ordered it and keeps loose items visible', async () => {
-  mockFetch()
+  mockPad()
   await renderPad()
 
   const headings = screen.getAllByRole('heading', { level: 2 }).map((node) => node.textContent)
@@ -56,13 +93,13 @@ test('groups the menu the way Field ordered it and keeps loose items visible', a
 })
 
 test('keeps a running total as items are added and removed', async () => {
-  mockFetch()
+  mockPad()
   await renderPad()
 
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
-  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'カフェラテ を1つ追加' }))
   fireEvent.click(screen.getByRole('button', { name: 'トースト を1つ追加' }))
-  expect(screen.getByText('1,540円')).toBeInTheDocument()
+  expect(await screen.findByText('1,540円')).toBeInTheDocument()
   expect(screen.getByText('3点')).toBeInTheDocument()
 
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ減らす' }))
@@ -70,49 +107,73 @@ test('keeps a running total as items are added and removed', async () => {
 })
 
 test('sends the selection to the API and shows the issued order number', async () => {
-  const fetchMock = mockFetch()
-  fetchMock.mockResolvedValueOnce(json(MENU)).mockResolvedValueOnce(
-    json(
-      {
-        orderId: 'co_01k9zzabcdef',
-        status: 'placed',
-        paymentStatus: 'unpaid',
-        channel: 'self',
-        tableNumber: '12',
-        customerName: null,
-        totalAmount: 560,
-        placedAt: '2026-08-25T01:00:00Z',
-        items: [{ productId: 'pd_latte', name: 'カフェラテ', quantity: 1, amount: 560 }],
-      },
-      201,
-    ),
-  )
+  const fetchMock = mockPad([[/\/v1\/orders$/, () => json(PLACED, 201)]])
   await renderPad()
 
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await screen.findByText('560円')
   fireEvent.change(screen.getByLabelText(/テーブル番号/), { target: { value: '12' } })
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
 
   expect(await screen.findByText('ABCDEF')).toBeInTheDocument()
   expect(screen.getByText('テーブル')).toBeInTheDocument()
 
-  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
-  const [, request] = fetchMock.mock.calls[1]
+  const [, request] = fetchMock.mock.calls.find(([url]) => /\/v1\/orders$/.test(String(url))) ?? []
   const body = JSON.parse(String(request?.body))
   expect(body.channel).toBe('self')
   expect(body.tableNumber).toBe('12')
+  // A plain line carries no choice fields at all.
   expect(body.items).toEqual([{ productId: 'pd_latte', quantity: 1 }])
   expect(body.sessionId).toBeTruthy()
 })
 
-test('keeps the selection when the order cannot be sent', async () => {
-  const fetchMock = mockFetch()
-  fetchMock
-    .mockResolvedValueOnce(json(MENU))
-    .mockResolvedValueOnce(json({ error: 'field_unavailable', message: 'Field に接続できません' }, 502))
+test('asks for size and milk when the item offers them, and sends the ids', async () => {
+  const fetchMock = mockPad([
+    [/\/v1\/menu\/selections\/pd_latte$/, () => json(LATTE_CHOICES)],
+    [/\/v1\/orders$/, () => json(PLACED, 201)],
+  ])
   await renderPad('staff')
 
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  const sheet = await screen.findByRole('dialog', { name: 'カフェラテ' })
+  expect(sheet).toBeInTheDocument()
+
+  // Nothing chosen yet: the sheet says what is missing rather than adding.
+  fireEvent.click(screen.getByRole('button', { name: /で追加する/ }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('サイズまたは種類を選んでください。')
+
+  fireEvent.click(screen.getByLabelText(/^L/))
+  fireEvent.click(screen.getByLabelText(/オーツミルク/))
+  expect(screen.getByRole('button', { name: '720円 で追加する' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '720円 で追加する' }))
+
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(screen.getByText('L / オーツミルク')).toBeInTheDocument()
+  // The line and the running total both read the choice-inclusive price.
+  expect(screen.getAllByText('720円')).toHaveLength(2)
+
+  fireEvent.change(screen.getByLabelText('カフェラテ（L / オーツミルク） の備考'), {
+    target: { value: '氷少なめ' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('ABCDEF')
+
+  const [, request] = fetchMock.mock.calls.find(([url]) => /\/v1\/orders$/.test(String(url))) ?? []
+  const body = JSON.parse(String(request?.body))
+  expect(body.channel).toBe('staff')
+  expect(body.items).toEqual([
+    { productId: 'pd_latte', quantity: 1, variantId: 'var_l', optionIds: ['opt_oat'], note: '氷少なめ' },
+  ])
+})
+
+test('keeps the selection when the order cannot be sent', async () => {
+  mockPad([
+    [/\/v1\/orders$/, () => json({ error: 'field_unavailable', message: 'Field に接続できません' }, 502)],
+  ])
+  await renderPad('staff')
+
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await screen.findByText('560円')
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
 
   expect(await screen.findByRole('alert')).toHaveTextContent('Field に接続できません')
@@ -122,7 +183,7 @@ test('keeps the selection when the order cannot be sent', async () => {
 })
 
 test('explains an empty menu instead of showing a blank screen', async () => {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ categories: [], items: [] }))
+  mockApi([[/\/v1\/menu$/, () => json({ categories: [], items: [] })]])
   render(<OrderPad channel="self" />)
 
   expect(await screen.findByText(/公開中のメニューがありません/)).toBeInTheDocument()

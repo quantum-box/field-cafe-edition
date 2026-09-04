@@ -1,12 +1,32 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   fetchMenu,
+  fetchProductSelections,
   placeOrder,
   type Menu,
   type MenuEntry,
   type Order,
   type OrderChannel,
+  type ProductSelections,
 } from './api'
+import {
+  cartCount,
+  cartLines,
+  changeLineQuantity,
+  changeQuantity,
+  describeChoices,
+  formatDelta,
+  hasChoices,
+  orderLines,
+  productQuantity,
+  removeOneOfProduct,
+  selectionError,
+  setLineNote,
+  toggleOption,
+  MAX_NOTE_LENGTH,
+  type Cart,
+  type SelectionsByProduct,
+} from './cart'
 import { currentSessionId, startNewSession } from './session'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
@@ -15,8 +35,6 @@ interface OrderPadProps {
   /** `self` is a guest on their own phone; `staff` is the counter keying it in. */
   channel: OrderChannel
 }
-
-type Cart = Record<string, number>
 
 /**
  * One ordering screen for both entry points.
@@ -35,6 +53,11 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [placed, setPlaced] = useState<Order | null>(null)
+  // Choices are read the first time an item is tapped and kept: the menu is
+  // one request, and most items have nothing to ask.
+  const [selections, setSelections] = useState<SelectionsByProduct>({})
+  const [choosing, setChoosing] = useState<MenuEntry | null>(null)
+  const [loadingChoices, setLoadingChoices] = useState<string | null>(null)
 
   const loadMenu = useCallback(async (signal?: AbortSignal) => {
     setMenuError(null)
@@ -54,25 +77,35 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
   const items = menu?.items ?? []
   const grouped = useMemo(() => groupByCategory(menu), [menu])
-  const lines = useMemo(
-    () =>
-      items
-        .filter((item) => (cart[item.id] ?? 0) > 0)
-        .map((item) => ({ item, quantity: cart[item.id] })),
-    [cart, items],
-  )
-  const total = lines.reduce((sum, line) => sum + line.item.price * line.quantity, 0)
-  const count = lines.reduce((sum, line) => sum + line.quantity, 0)
+  const lines = useMemo(() => cartLines(cart, items, selections), [cart, items, selections])
+  const total = lines.reduce((sum, line) => sum + line.amount, 0)
+  const count = cartCount(cart)
 
-  const changeQuantity = (item: MenuEntry, delta: number) => {
-    setCart((current) => {
-      const next = Math.max(0, (current[item.id] ?? 0) + delta)
-      const updated = { ...current }
-      if (next === 0) delete updated[item.id]
-      else updated[item.id] = next
-      return updated
-    })
+  const updateCart = (change: (current: Cart) => Cart) => {
+    setCart(change)
     setSubmitError(null)
+  }
+
+  /** "+" on the list: an item with choices opens the sheet, a plain one goes straight in. */
+  const addProduct = async (item: MenuEntry) => {
+    let choices = selections[item.id]
+    if (!choices) {
+      setLoadingChoices(item.id)
+      try {
+        choices = await fetchProductSelections(item.id)
+        setSelections((current) => ({ ...current, [item.id]: choices }))
+      } catch (error) {
+        setSubmitError(error instanceof Error ? error.message : '選択肢を取得できませんでした')
+        return
+      } finally {
+        setLoadingChoices(null)
+      }
+    }
+    if (hasChoices(choices)) {
+      setChoosing(item)
+      return
+    }
+    updateCart((current) => changeLineQuantity(current, item.id, 1))
   }
 
   const submit = async () => {
@@ -88,7 +121,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         channel,
         tableNumber: tableNumber.trim() || undefined,
         customerName: customerName.trim() || undefined,
-        items: lines.map((line) => ({ productId: line.item.id, quantity: line.quantity })),
+        items: orderLines(cart),
       })
       setPlaced(order)
       setCart({})
@@ -177,35 +210,39 @@ export default function OrderPad({ channel }: OrderPadProps) {
         <section className="menu-group" key={group.id} aria-labelledby={`group-${group.id}`}>
           <h2 id={`group-${group.id}`}>{group.name}</h2>
           <ul className="menu-list">
-            {group.items.map((item) => (
-              <li key={item.id} className={cart[item.id] ? 'is-chosen' : ''}>
-                <div className="menu-item-body">
-                  <strong>{item.name}</strong>
-                  {item.description && <small>{item.description}</small>}
-                  <em>{formatYen(item.price)}</em>
-                </div>
-                <div className="menu-item-actions">
-                  <button
-                    type="button"
-                    aria-label={`${item.name} を1つ減らす`}
-                    disabled={!cart[item.id]}
-                    onClick={() => changeQuantity(item, -1)}
-                  >
-                    −
-                  </button>
-                  <span aria-live="polite" aria-label={`${item.name} の数量`}>
-                    {cart[item.id] ?? 0}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={`${item.name} を1つ追加`}
-                    onClick={() => changeQuantity(item, 1)}
-                  >
-                    ＋
-                  </button>
-                </div>
-              </li>
-            ))}
+            {group.items.map((item) => {
+              const quantity = productQuantity(cart, item.id)
+              return (
+                <li key={item.id} className={quantity > 0 ? 'is-chosen' : ''}>
+                  <div className="menu-item-body">
+                    <strong>{item.name}</strong>
+                    {item.description && <small>{item.description}</small>}
+                    <em>{formatYen(item.price)}</em>
+                  </div>
+                  <div className="menu-item-actions">
+                    <button
+                      type="button"
+                      aria-label={`${item.name} を1つ減らす`}
+                      disabled={quantity === 0}
+                      onClick={() => updateCart((current) => removeOneOfProduct(current, item.id))}
+                    >
+                      −
+                    </button>
+                    <span aria-live="polite" aria-label={`${item.name} の数量`}>
+                      {quantity}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`${item.name} を1つ追加`}
+                      disabled={loadingChoices === item.id}
+                      onClick={() => void addProduct(item)}
+                    >
+                      ＋
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
           </ul>
         </section>
       ))}
@@ -216,13 +253,46 @@ export default function OrderPad({ channel }: OrderPadProps) {
           <p className="order-empty">まだ選ばれていません。</p>
         ) : (
           <ul className="order-lines">
-            {lines.map((line) => (
-              <li key={line.item.id}>
-                <span>{line.item.name}</span>
-                <span>× {line.quantity}</span>
-                <strong>{formatYen(line.item.price * line.quantity)}</strong>
-              </li>
-            ))}
+            {lines.map((line) => {
+              const choices = describeChoices(line)
+              const label = choices ? `${line.item.name}（${choices}）` : line.item.name
+              return (
+                <li key={line.key}>
+                  <span className="order-line-title">
+                    {line.item.name}
+                    {choices && <small>{choices}</small>}
+                  </span>
+                  <span className="order-line-quantity">
+                    <button
+                      type="button"
+                      aria-label={`ご注文内容の${label} を1つ減らす`}
+                      onClick={() => updateCart((current) => changeQuantity(current, line.key, -1))}
+                    >
+                      −
+                    </button>
+                    × {line.line.quantity}
+                    <button
+                      type="button"
+                      aria-label={`ご注文内容の${label} を1つ追加`}
+                      onClick={() => updateCart((current) => changeQuantity(current, line.key, 1))}
+                    >
+                      ＋
+                    </button>
+                  </span>
+                  <strong>{formatYen(line.amount)}</strong>
+                  <input
+                    className="order-line-note"
+                    aria-label={`${label} の備考`}
+                    maxLength={MAX_NOTE_LENGTH}
+                    value={line.line.note}
+                    placeholder="備考（例: 氷少なめ）"
+                    onChange={(event) =>
+                      updateCart((current) => setLineNote(current, line.key, event.target.value))
+                    }
+                  />
+                </li>
+              )
+            })}
           </ul>
         )}
 
@@ -269,6 +339,148 @@ export default function OrderPad({ channel }: OrderPadProps) {
           >
             {submitting ? '送信中…' : 'この内容で注文する'}
             <span aria-hidden="true">→</span>
+          </button>
+        </footer>
+      </section>
+
+      {choosing && selections[choosing.id] && (
+        <ChoiceSheet
+          item={choosing}
+          selections={selections[choosing.id] as ProductSelections}
+          onCancel={() => setChoosing(null)}
+          onAdd={(choice) => {
+            updateCart((current) => changeLineQuantity(current, choosing.id, 1, choice))
+            setChoosing(null)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+interface ChoiceSheetProps {
+  item: MenuEntry
+  selections: ProductSelections
+  onCancel: () => void
+  onAdd: (choice: { variantId: string | null; optionIds: string[] }) => void
+}
+
+/**
+ * Sizes and toppings for one item. Field enforces the same rules again at
+ * checkout; asking here spares the counter a rejected order.
+ */
+function ChoiceSheet({ item, selections, onCancel, onAdd }: ChoiceSheetProps) {
+  const [variantId, setVariantId] = useState<string | null>(
+    selections.variants.length === 1 ? selections.variants[0].id : null,
+  )
+  const [optionIds, setOptionIds] = useState<string[]>([])
+  const [error, setError] = useState<string | null>(null)
+
+  const variant = selections.variants.find((entry) => entry.id === variantId) ?? null
+  const options = selections.optionGroups
+    .flatMap((group) => group.options)
+    .filter((option) => optionIds.includes(option.id))
+  const unitPrice = Math.max(
+    0,
+    item.price + (variant?.priceDelta ?? 0) + options.reduce((sum, option) => sum + option.priceDelta, 0),
+  )
+
+  const confirm = () => {
+    const problem = selectionError(selections, { variantId, optionIds })
+    if (problem) {
+      setError(problem)
+      return
+    }
+    onAdd({ variantId, optionIds })
+  }
+
+  return (
+    <div className="choice-backdrop" role="presentation" onClick={onCancel}>
+      <section
+        className="choice-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="choice-title"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header>
+          <p className="section-code">Choose</p>
+          <h2 id="choice-title">{item.name}</h2>
+        </header>
+
+        {error && (
+          <p className="step-error" role="alert">
+            {error}
+          </p>
+        )}
+
+        {selections.variants.length > 0 && (
+          <div className="choice-group" role="radiogroup" aria-labelledby={`variant-${item.id}`}>
+            <h3 id={`variant-${item.id}`}>
+              サイズ・種類 <small>必須</small>
+            </h3>
+            <ul className="choice-list">
+              {selections.variants.map((entry) => (
+                <li key={entry.id}>
+                  <label className={variantId === entry.id ? 'is-chosen' : ''}>
+                    <input
+                      type="radio"
+                      name={`variant-${item.id}`}
+                      checked={variantId === entry.id}
+                      onChange={() => {
+                        setVariantId(entry.id)
+                        setError(null)
+                      }}
+                    />
+                    <span>{entry.name}</span>
+                    <strong>{formatDelta(entry.priceDelta)}</strong>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {selections.optionGroups.map((group) => (
+          <div className="choice-group" key={group.id} role="group" aria-labelledby={`group-${group.id}`}>
+            <h3 id={`group-${group.id}`}>
+              {group.name}{' '}
+              <small>
+                {group.required ? '必須' : '任意'}
+                {group.selectionType === 'multiple' && group.maxSelect > 0 ? ` · ${group.maxSelect}つまで` : ''}
+              </small>
+            </h3>
+            <ul className="choice-list">
+              {group.options.map((option) => {
+                const chosen = optionIds.includes(option.id)
+                return (
+                  <li key={option.id}>
+                    <label className={chosen ? 'is-chosen' : ''}>
+                      <input
+                        type={group.selectionType === 'single' ? 'radio' : 'checkbox'}
+                        name={`group-${group.id}`}
+                        checked={chosen}
+                        onChange={() => {
+                          setOptionIds((current) => toggleOption(selections, current, option.id))
+                          setError(null)
+                        }}
+                      />
+                      <span>{option.name}</span>
+                      <strong>{formatDelta(option.priceDelta)}</strong>
+                    </label>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        ))}
+
+        <footer className="choice-actions">
+          <button type="button" className="back-button" onClick={onCancel}>
+            やめる
+          </button>
+          <button type="button" className="primary-button" onClick={confirm}>
+            {formatYen(unitPrice)} で追加する
           </button>
         </footer>
       </section>

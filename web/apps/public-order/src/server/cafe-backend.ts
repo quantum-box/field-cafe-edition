@@ -12,6 +12,7 @@
  * implementation can stand beside it.
  */
 import { env } from 'cloudflare:workers'
+import { NO_SELECTIONS } from '@field-cafe/ordering'
 import { getRequest, getRequestHeader, setResponseHeader } from '@tanstack/react-start/server'
 
 import {
@@ -25,6 +26,7 @@ import {
   type Order,
   type OrderEntryPoint,
   type PlaceOrderInput,
+  type ProductSelections,
 } from '../public-order/api-contract'
 import type { OrderingBackend, StartedSession } from './ordering-backend'
 import { requestJson, trimOrigin } from './upstream'
@@ -104,6 +106,12 @@ export function cafeOrderingBackend(): OrderingBackend {
 
     async menu(): Promise<Menu> {
       return normalizeMenu(await call('/v1/public/order-sessions/current/menu'))
+    },
+
+    async productSelections(): Promise<ProductSelections> {
+      // The Cafe API never offered choices; a plain line is all this path
+      // can place, so the sheet has nothing to ask.
+      return NO_SELECTIONS
     },
 
     async placeOrder(input: PlaceOrderInput): Promise<Order> {

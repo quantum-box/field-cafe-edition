@@ -9,6 +9,7 @@ import {
 import {
   normalizeFieldMenu,
   normalizeFieldOrder,
+  normalizeFieldSelections,
   parseOrderBackend,
   sessionTtlSeconds,
 } from './field-contract'
@@ -136,7 +137,17 @@ describe("the Field API's order response", () => {
       customerName: 'やまだ',
       totalAmount: 1120,
       placedAt: '2026-08-28T02:00:00+00:00',
-      items: [{ productId: 'pd_latte', name: 'カフェラテ', quantity: 2, amount: 1120 }],
+      items: [
+        {
+          productId: 'pd_latte',
+          name: 'カフェラテ',
+          quantity: 2,
+          amount: 1120,
+          variantName: null,
+          options: [],
+          note: null,
+        },
+      ],
     })
   })
 
@@ -173,5 +184,102 @@ describe('the session the BFF hands the browser', () => {
   it('ends by emptying the same cookie', () => {
     expect(CLEARED_SESSION_COOKIE).toContain('__Host-field_order_session=;')
     expect(CLEARED_SESSION_COOKIE).toContain('Max-Age=0')
+  })
+})
+
+describe("the Field API's selections response", () => {
+  it('prices choices in yen, keeps the sign, and orders them for display', () => {
+    const selections = normalizeFieldSelections({
+      product_id: 'pd_latte',
+      variants: [
+        { id: 'var_l', code: 'L', name: 'Lサイズ', price_delta_nanodollar: 80_000_000 },
+        { id: 'var_s', code: 'S', name: 'Sサイズ', price_delta_nanodollar: -50_000_000 },
+      ],
+      option_groups: [
+        {
+          id: 'grp_topping',
+          name: 'トッピング',
+          selection_type: 'multiple',
+          required: false,
+          min_select: 0,
+          max_select: 2,
+          sort_order: 2,
+          options: [
+            { id: 'opt_whip', name: 'ホイップ', price_delta_nanodollar: 50_000_000, sort_order: 1 },
+          ],
+        },
+        {
+          id: 'grp_milk',
+          name: 'ミルク',
+          selection_type: 'single',
+          required: true,
+          min_select: 1,
+          max_select: 1,
+          sort_order: 1,
+          options: [
+            { id: 'opt_oat', name: 'オーツミルク', price_delta_nanodollar: 80_000_000, sort_order: 2 },
+            { id: 'opt_cow', name: '牛乳', price_delta_nanodollar: 0, sort_order: 1 },
+          ],
+        },
+        // A group nothing can be chosen from is not offered.
+        { id: 'grp_empty', name: '空', selection_type: 'single', options: [] },
+      ],
+    })
+
+    expect(selections.variants.map((variant) => [variant.name, variant.priceDelta])).toEqual([
+      ['Lサイズ', 80],
+      ['Sサイズ', -50],
+    ])
+    expect(selections.optionGroups.map((group) => group.name)).toEqual(['ミルク', 'トッピング'])
+    expect(selections.optionGroups[0]).toMatchObject({
+      selectionType: 'single',
+      required: true,
+      minSelect: 1,
+      maxSelect: 1,
+    })
+    expect(selections.optionGroups[0].options.map((option) => option.name)).toEqual([
+      '牛乳',
+      'オーツミルク',
+    ])
+  })
+
+  it('answers an unusable body with no choices rather than throwing', () => {
+    expect(normalizeFieldSelections(null)).toEqual({ variants: [], optionGroups: [] })
+  })
+})
+
+describe("the Field API's order lines with choices", () => {
+  it('carries the chosen variant, options and note by name', () => {
+    const order = normalizeFieldOrder({
+      id: 'cor_2',
+      status: 'placed',
+      payment_status: 'unpaid',
+      total_nanodollar: 720_000_000,
+      created_at: '2026-09-04T01:00:00Z',
+      items: [
+        {
+          product_id: 'pd_latte',
+          product_name: 'カフェラテ',
+          quantity: 1,
+          subtotal_nanodollar: 720_000_000,
+          variant_id: 'var_l',
+          variant_name: 'Lサイズ',
+          options: [
+            { option_id: 'opt_oat', group_id: 'grp_milk', group_name: 'ミルク', name: 'オーツミルク', price_delta_nanodollar: 80_000_000 },
+          ],
+          note: '氷少なめ',
+        },
+        { product_id: 'pd_scone', product_name: 'スコーン', quantity: 1, subtotal_nanodollar: 320_000_000 },
+      ],
+    })
+
+    expect(order.items[0]).toMatchObject({
+      variantName: 'Lサイズ',
+      options: ['オーツミルク'],
+      note: '氷少なめ',
+      amount: 720,
+    })
+    // A plain line reads back as one.
+    expect(order.items[1]).toMatchObject({ variantName: null, options: [], note: null })
   })
 })
