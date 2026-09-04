@@ -127,7 +127,8 @@ custom domain を付ける」になる。Cloud App が存在しないと後ろ�
   バイナリ名（`field-cafe-api`）を指す。ランナーは x86_64 で aarch64 のクロスリンカを
   持たないので、`cargo build --target aarch64-unknown-linux-gnu` は `ring` の C コードで
   止まる。tachyonfield と同じくビルダーイメージの `cargo lambda build --arm64`（内部で
-  zig）を使う。出力は通常の `target/aarch64-unknown-linux-gnu/release/` に落ちる。
+  zig）を使う。成果物は `<target>/lambda/<bin>/bootstrap` に置かれるので、build command の
+  末尾でランナーが探す `<target>/aarch64-unknown-linux-gnu/release/<bin>` へ写す。
 - **install/build は `rootDirectory` で実行される。** Worker の lockfile は npm workspace
   の根（`web/`）にあるので `npm --prefix ../.. ci` にした。`vite build` が
   `.wrangler/deploy/config.json` を書き、ランナーの `wrangler deploy` はそれ経由で

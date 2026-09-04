@@ -35,9 +35,14 @@ spec:
         # Lambda に詰める。パッケージ名（field-cafe-edition）ではなくバイナリ名。
         # ランナーは x86_64 で aarch64 のクロスリンカを持たないため、素の
         # `cargo build --target` は cc-rs（ring）で止まる。ビルダーイメージにある
-        # `cargo lambda`（内部で zig を使う）で aarch64 を出す。出力先は通常の
-        # target/aarch64-unknown-linux-gnu/release/ なので rust_server の期待どおり。
-        command: cargo lambda build --release --arm64 --bin field-cafe-api
+        # `cargo lambda`（内部で zig を使う）で aarch64 を出す。cargo lambda は
+        # 成果物を <target>/lambda/<bin>/bootstrap に置くので、rust_server ランナーが
+        # 探す <target>/aarch64-unknown-linux-gnu/release/<bin> へ写す。
+        command: >-
+          cargo lambda build --release --arm64 --bin field-cafe-api
+          --lambda-dir "${CARGO_TARGET_DIR:-target}/lambda"
+          && install -D "${CARGO_TARGET_DIR:-target}/lambda/field-cafe-api/bootstrap"
+          "${CARGO_TARGET_DIR:-target}/aarch64-unknown-linux-gnu/release/field-cafe-api"
         package: field-cafe-edition
         binary: field-cafe-api
       # 愛犬と来場受付だけを持つ。お客さま本体は Field の顧客台帳にある。
