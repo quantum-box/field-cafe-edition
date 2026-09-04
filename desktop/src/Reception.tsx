@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
+  confirmPreReception,
   createReception,
   fetchHealth,
+  fetchPreReception,
   fetchReceptionForm,
   type CreateReceptionResponse,
+  type PreReceptionSummary,
   type ReceptionForm,
   type ReceptionOwnerInput,
 } from './api'
-import { formatYen, today } from './format'
+import { formatSex, formatYen, today } from './format'
 import {
   EMPTY_OWNER,
   emptyDog,
@@ -28,12 +31,19 @@ const STEPS = [
   { short: '確認', title: 'ご利用前の確認', help: '安全にご利用いただくため、確認事項にご同意ください。' },
 ] as const
 
+/** 受付コードの桁数。API 側の定義（src/pre_receptions.rs）と対。 */
+const PRE_RECEPTION_CODE_LEN = 6
+
 /**
  * Dog run self check-in: four steps, a receipt that fills in as the guest
  * types, and no storage until the API answers.
  *
  * コースの金額も確認事項の文言も入力の上下限も、この画面は持たない。
  * `GET /v1/reception-form` が唯一の定義元で、ここはそれを描くだけである。
+ *
+ * スマートフォンで事前受付を済ませたお客さまは、4段階を歩かずに受付コードを
+ * 入力する（ADR-0004）。内容を確かめて「受付する」を押した瞬間に、この端末の
+ * サインイン済み資格情報で Field への登録と受付番号の採番が起きる。
  */
 export default function Reception() {
   const [connection, setConnection] = useState<ConnectionState>('loading')
@@ -48,6 +58,12 @@ export default function Reception() {
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [receipt, setReceipt] = useState<CreateReceptionResponse | null>(null)
+  // 事前受付コードの入力。開いている間は段階式のカードの代わりに描く。
+  const [codeEntryOpen, setCodeEntryOpen] = useState(false)
+  const [code, setCode] = useState('')
+  const [preview, setPreview] = useState<PreReceptionSummary | null>(null)
+  const [codeError, setCodeError] = useState<string | null>(null)
+  const [codeBusy, setCodeBusy] = useState(false)
   const stepHeadingRef = useRef<HTMLHeadingElement>(null)
   // 受付票はお客さまの手元に残る。1つの配備が複数の店舗を捌く以上、屋号は
   // いま名乗っている店舗から取る（ADR-0003）。
@@ -204,34 +220,203 @@ export default function Reception() {
     setStepError(null)
     setSubmitError(null)
     setReceipt(null)
+    setCodeEntryOpen(false)
+    setCode('')
+    setPreview(null)
+    setCodeError(null)
     focusStep()
   }
+
+  const openCodeEntry = () => {
+    setCodeEntryOpen(true)
+    setCode('')
+    setPreview(null)
+    setCodeError(null)
+    setStepError(null)
+    focusStep()
+  }
+
+  const closeCodeEntry = () => {
+    // 覗いた内容を受付票に残さない。次のお客さまの画面に前の人が出ないように。
+    setCodeEntryOpen(false)
+    setCode('')
+    setPreview(null)
+    setCodeError(null)
+    setDogCount(null)
+    setOwner(EMPTY_OWNER)
+    setDogs([emptyDog()])
+    setConfirmedRules([])
+    focusStep()
+  }
+
+  /** 受付コードの中身を引き、受付票の側にも写す。 */
+  const lookUpCode = async () => {
+    const entered = code.replace(/\D/g, '')
+    if (entered.length !== PRE_RECEPTION_CODE_LEN) {
+      setCodeError(`受付コードは${PRE_RECEPTION_CODE_LEN}桁の数字です。もう一度ご確認ください。`)
+      return
+    }
+    setCodeBusy(true)
+    setCodeError(null)
+    try {
+      const found = await fetchPreReception(entered)
+      setPreview(found)
+      setDogCount(found.dogCount)
+      setOwner({
+        name: found.owner.name,
+        nameKana: found.owner.nameKana,
+        phone: found.owner.phone,
+        email: found.owner.email ?? '',
+      })
+      setDogs(
+        found.dogs.map((dog) => ({
+          name: dog.name,
+          breed: dog.breed,
+          ageYears: String(dog.ageYears),
+          sex: dog.sex,
+        })),
+      )
+      setConfirmedRules(found.confirmedRules)
+    } catch (error) {
+      setPreview(null)
+      setCodeError(error instanceof Error ? error.message : '受付コードを確認できませんでした')
+    } finally {
+      setCodeBusy(false)
+    }
+  }
+
+  const confirmCode = async () => {
+    if (!preview) return
+    if (connection !== 'connected') {
+      setCodeError('受付サービスへ接続できません。再接続してからお試しください。')
+      return
+    }
+    setCodeBusy(true)
+    setCodeError(null)
+    try {
+      setReceipt(await confirmPreReception(preview.code))
+    } catch (error) {
+      setCodeError(error instanceof Error ? error.message : '受付を登録できませんでした')
+    } finally {
+      setCodeBusy(false)
+    }
+  }
+
+  const renderCodeEntry = () => (
+    <section className="checkin-card code-entry" aria-labelledby="step-heading">
+      <header className="step-heading">
+        <span>Code</span>
+        <div>
+          <h2 id="step-heading" ref={stepHeadingRef} tabIndex={-1}>事前受付コードを入力する</h2>
+          <p>スマートフォンの画面に表示された6桁の受付コードを入力してください。</p>
+        </div>
+      </header>
+      <div className="step-body">
+        {!preview ? (
+          <div className="code-form">
+            <label className="field code-field">
+              <span>受付コード <b>必須</b></span>
+              <input
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                pattern="[0-9]*"
+                maxLength={PRE_RECEPTION_CODE_LEN}
+                value={code}
+                onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, PRE_RECEPTION_CODE_LEN))}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    void lookUpCode()
+                  }
+                }}
+                placeholder="000000"
+              />
+            </label>
+            <button type="button" className="primary-button" onClick={() => void lookUpCode()} disabled={codeBusy}>
+              {codeBusy ? '確認中…' : '内容を確認する'}<span aria-hidden="true">→</span>
+            </button>
+          </div>
+        ) : (
+          <div className="code-review" aria-live="polite">
+            <p className="code-review-lead">
+              受付コード <strong>{preview.code}</strong> の内容です。お間違いがなければ受付してください。
+            </p>
+            <dl className="code-review-fields">
+              <div><dt>お名前</dt><dd>{preview.owner.name}<small>{preview.owner.nameKana}</small></dd></div>
+              <div><dt>電話番号</dt><dd>{preview.owner.phone}</dd></div>
+              <div><dt>ご利用コース</dt><dd>愛犬 {preview.dogCount}頭 / {formatYen(preview.totalAmount)}</dd></div>
+              <div>
+                <dt>愛犬</dt>
+                <dd>
+                  <ul className="code-review-dogs">
+                    {preview.dogs.map((dog, index) => (
+                      <li key={index}>
+                        <strong>{dog.name}</strong>
+                        <span>{dog.breed} / {dog.ageYears}歳 / {formatSex(dog.sex)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </dd>
+              </div>
+              <div>
+                <dt>ご利用前の確認</dt>
+                <dd>{preview.confirmedRules.length} / {form?.rules.length ?? 0} 項目 確認済み</dd>
+              </div>
+            </dl>
+            <p className="code-review-note">混合ワクチンの接種証明書をご提示ください。</p>
+          </div>
+        )}
+      </div>
+      {codeError && <p className="step-error" role="alert">{codeError}</p>}
+      {connection === 'error' && (
+        <button type="button" className="retry-api" onClick={retry}>受付サービスへ再接続する</button>
+      )}
+      <footer className="step-actions">
+        <button type="button" className="back-button" onClick={closeCodeEntry}>
+          {preview ? 'やめる' : 'はじめの画面へ戻る'}
+        </button>
+        {preview ? (
+          <button type="button" className="primary-button" onClick={() => void confirmCode()} disabled={codeBusy}>
+            {codeBusy ? '受付票を発行中…' : 'この内容で受付する'}<span aria-hidden="true">→</span>
+          </button>
+        ) : (
+          <span />
+        )}
+      </footer>
+    </section>
+  )
 
   const renderCurrentStep = () => {
     if (!form || !limits) return null
 
     if (currentStep === 0) {
       return (
-        <div className="course-options">
-          {form.courses.map((option) => (
-            <label
-              className={`course-option ${dogCount === option.dogCount ? 'is-selected' : ''}`}
-              key={option.dogCount}
-            >
-              <input
-                type="radio"
-                name="courseSize"
-                value={option.dogCount}
-                checked={dogCount === option.dogCount}
-                onChange={() => selectCourse(option.dogCount)}
-              />
-              <span className="course-dog-count">{option.title}</span>
-              <strong>{formatYen(option.amount)}</strong>
-              <small>{option.note}</small>
-              <span className="selection-mark" aria-hidden="true">✓</span>
-            </label>
-          ))}
-        </div>
+        <>
+          <div className="course-options">
+            {form.courses.map((option) => (
+              <label
+                className={`course-option ${dogCount === option.dogCount ? 'is-selected' : ''}`}
+                key={option.dogCount}
+              >
+                <input
+                  type="radio"
+                  name="courseSize"
+                  value={option.dogCount}
+                  checked={dogCount === option.dogCount}
+                  onChange={() => selectCourse(option.dogCount)}
+                />
+                <span className="course-dog-count">{option.title}</span>
+                <strong>{formatYen(option.amount)}</strong>
+                <small>{option.note}</small>
+                <span className="selection-mark" aria-hidden="true">✓</span>
+              </label>
+            ))}
+          </div>
+          <div className="precheck-link">
+            <span>スマートフォンで事前受付を済ませた方</span>
+            <button type="button" onClick={openCodeEntry}>事前受付コードを入力する</button>
+          </div>
+        </>
       )
     }
 
@@ -364,7 +549,9 @@ export default function Reception() {
             </section>
           )}
 
-          {!receipt && form && (
+          {!receipt && form && codeEntryOpen && renderCodeEntry()}
+
+          {!receipt && form && !codeEntryOpen && (
             <section className="checkin-card" aria-labelledby="step-heading">
               <header className="step-heading">
                 <span>Step {String(currentStep + 1).padStart(2, '0')}</span>
@@ -409,21 +596,21 @@ export default function Reception() {
               </div>
             ) : (
               <div className="receipt-preview" aria-live="polite">
-                <div className="receipt-progress"><span>受付票を作成中</span><strong>{currentStep + 1} / {STEPS.length}</strong></div>
+                <div className="receipt-progress"><span>{codeEntryOpen ? '事前受付の内容' : '受付票を作成中'}</span><strong>{codeEntryOpen ? (preview ? '確認' : 'コード') : `${currentStep + 1} / ${STEPS.length}`}</strong></div>
                 <div className={`receipt-entry ${course ? 'is-filled' : ''}`}>
                   <span className="receipt-entry-number">01</span>
                   <div><small>ご利用コース</small><strong>{course ? course.title : '選択すると印字されます'}</strong><em>{course ? `${formatYen(totalAmount)} / 飲食利用券込み` : '—'}</em></div>
-                  {course && currentStep > 0 && <button type="button" onClick={() => moveToStep(0)}>変更</button>}
+                  {course && currentStep > 0 && !codeEntryOpen && <button type="button" onClick={() => moveToStep(0)}>変更</button>}
                 </div>
                 <div className={`receipt-entry ${ownerComplete ? 'is-filled' : ''}`}>
                   <span className="receipt-entry-number">02</span>
                   <div><small>お客さま</small><strong>{owner.name.trim() || '入力待ち'}</strong><em>{owner.phone.trim() || '—'}</em></div>
-                  {ownerComplete && currentStep > 1 && <button type="button" onClick={() => moveToStep(1)}>変更</button>}
+                  {ownerComplete && currentStep > 1 && !codeEntryOpen && <button type="button" onClick={() => moveToStep(1)}>変更</button>}
                 </div>
                 <div className={`receipt-entry ${dogsComplete ? 'is-filled' : ''}`}>
                   <span className="receipt-entry-number">03</span>
                   <div><small>愛犬</small><strong>{dogs.some((dog) => dog.name.trim()) ? dogs.map((dog) => dog.name || '未入力').join('・') : '入力待ち'}</strong><em>{dogs.some((dog) => dog.breed.trim()) ? dogs.map((dog) => dog.breed || '未入力').join('・') : '—'}</em></div>
-                  {dogsComplete && currentStep > 2 && <button type="button" onClick={() => moveToStep(2)}>変更</button>}
+                  {dogsComplete && currentStep > 2 && !codeEntryOpen && <button type="button" onClick={() => moveToStep(2)}>変更</button>}
                 </div>
                 <div className={`receipt-entry ${allRulesConfirmed ? 'is-filled' : ''}`}>
                   <span className="receipt-entry-number">04</span>

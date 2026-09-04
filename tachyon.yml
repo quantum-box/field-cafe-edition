@@ -85,10 +85,11 @@ spec:
           value: field
         - name: TACHYON_FIELD_API_BASE_URL
           value: https://tachyon-field-api.txcloud.app
-        # cafe backend 用。この配備では使わないが、未設定だと 503 を返す
-        # 経路が残るため、到達しない先を明示しておく。
+        # スタッフ API（ADR-0002 決定8）。cafe backend の注文経路と、どちらの
+        # backend でも使うドッグラン事前受付（/r/{tenant_id}、ADR-0004）が
+        # ここへ届く。
         - name: FIELD_CAFE_API_BASE_URL
-          value: https://field-cafe-api.invalid
+          value: https://fieldcafe-api.txcloud.app
       # NOTE: PUBLIC_ORDER_SESSIONS の KV namespace はこのマニフェストでは
       # 宣言できない。CloudApps schema が持つ binding は d1Databases と
       # r2Buckets だけである。ただしプラットフォーム自体は KV に対応しており、

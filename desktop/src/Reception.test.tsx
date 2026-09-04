@@ -210,3 +210,53 @@ test('prints the store the terminal is signed in as on the receipt', async () =>
     screen.getByText('Smoke Test 0822', { selector: '.receipt-footer span' }),
   ).toBeInTheDocument()
 })
+
+/** スマートフォンで事前受付した方は、4段階を歩かずに受付コードで受付できる。 */
+test('completes a reception from a pre-reception code', async () => {
+  let confirmed: string | undefined
+  const routes = defaultRoutes()
+  routes.unshift([
+    /\/v1\/pre-receptions\/482913\/confirm$/,
+    (url, init) => {
+      if (init?.method === 'POST') confirmed = url
+      return json({ ...RECEPTION, status: 'accepted' }, 201)
+    },
+  ])
+  mockApi(routes)
+  await renderConnected()
+
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  expect(screen.getByRole('heading', { name: '事前受付コードを入力する' })).toBeInTheDocument()
+
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+
+  // 中身を見せてから受付する。受付票の側にも写るので、名前は2か所に出る。
+  expect(await screen.findAllByText('佐藤 太郎')).toHaveLength(2)
+  expect(screen.getAllByText('レオ')).toHaveLength(2)
+  expect(screen.getAllByText(/柴犬/).length).toBeGreaterThan(0)
+  expect(confirmed).toBeUndefined()
+
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+
+  expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
+  expect(confirmed).toMatch(/\/v1\/pre-receptions\/482913\/confirm$/)
+})
+
+test('explains a code that is not found and lets the guest try again', async () => {
+  mockApi(defaultRoutes())
+  await renderConnected()
+
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '12' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  expect(screen.getByRole('alert')).toHaveTextContent('6桁の数字')
+
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '000000' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('見つかりません'))
+
+  // 戻れば、段階式の受付に何も残らない。
+  fireEvent.click(screen.getByRole('button', { name: 'はじめの画面へ戻る' }))
+  expect(screen.getByRole('heading', { name: '利用コースを選ぶ' })).toBeInTheDocument()
+})

@@ -19,6 +19,7 @@ use crate::{
     config::RuntimeConfig,
     db::Db,
     field::{FieldClient, FieldCredentials, FieldError},
+    pre_receptions::PublicReceptionGuard,
 };
 
 #[derive(Clone)]
@@ -29,6 +30,8 @@ pub struct AppState {
     pub auth: TachyonAuth,
     /// 愛犬と来場受付だけを持つ。お客さま本体は Field 側にある。
     pub pool: Db,
+    /// 匿名の事前受付経路が使う、店舗ごとの屋号キャッシュと書き込み予算（ADR-0004）。
+    pub public_reception: PublicReceptionGuard,
 }
 
 impl AppState {
@@ -38,6 +41,7 @@ impl AppState {
             field,
             auth,
             pool,
+            public_reception: PublicReceptionGuard::default(),
         }
     }
 }

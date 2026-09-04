@@ -1,29 +1,36 @@
 import { useEffect, useState } from 'react'
 import {
+  confirmPreReception,
   fetchCustomer,
   fetchCustomers,
   fetchDashboard,
+  fetchPreReceptions,
   fetchReceptions,
+  publicReceptionUrl,
   type CustomerDetail,
   type CustomerRecord,
   type DashboardResponse,
   type DogRecord,
+  type PreReceptionDog,
+  type PreReceptionSummary,
   type ReceptionRecord,
 } from './api'
+import { useCurrentStore } from './auth/useCurrentStore'
 import { formatDate, formatDateTime, formatSex, formatYen } from './format'
 
-type Tab = 'customers' | 'receptions'
+type Tab = 'customers' | 'receptions' | 'pre-receptions'
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'customers', label: '顧客一覧' },
   { id: 'receptions', label: '受付履歴' },
+  { id: 'pre-receptions', label: '事前受付' },
 ]
 
 /** 一覧の取得件数。API 側の上限（200）以内に収める。 */
 const LIST_LIMIT = 100
 const SEARCH_DEBOUNCE_MS = 250
 
-const describeDogs = (dogs: DogRecord[]) =>
+const describeDogs = (dogs: (DogRecord | PreReceptionDog)[]) =>
   dogs.length === 0 ? '未登録' : dogs.map((dog) => `${dog.name}（${dog.breed}）`).join('・')
 
 /**
@@ -40,6 +47,11 @@ export default function CustomerAdmin() {
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null)
   const [customers, setCustomers] = useState<CustomerRecord[]>([])
   const [receptions, setReceptions] = useState<ReceptionRecord[]>([])
+  const [preReceptions, setPreReceptions] = useState<PreReceptionSummary[]>([])
+  const [confirmingCode, setConfirmingCode] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const store = useCurrentStore()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detail, setDetail] = useState<CustomerDetail | null>(null)
   const [loading, setLoading] = useState(true)
@@ -61,14 +73,16 @@ export default function CustomerAdmin() {
       fetchDashboard(controller.signal),
       fetchCustomers({ query: appliedSearch || undefined, limit: LIST_LIMIT }, controller.signal),
       fetchReceptions({ limit: LIST_LIMIT }, controller.signal),
-    ]).then(([dashboardResult, customerResult, receptionResult]) => {
+      fetchPreReceptions(controller.signal),
+    ]).then(([dashboardResult, customerResult, receptionResult, preReceptionResult]) => {
       if (controller.signal.aborted) return
 
       if (dashboardResult.status === 'fulfilled') setDashboard(dashboardResult.value)
       if (customerResult.status === 'fulfilled') setCustomers(customerResult.value)
       if (receptionResult.status === 'fulfilled') setReceptions(receptionResult.value)
+      if (preReceptionResult.status === 'fulfilled') setPreReceptions(preReceptionResult.value)
 
-      const failure = [dashboardResult, customerResult, receptionResult].find(
+      const failure = [dashboardResult, customerResult, receptionResult, preReceptionResult].find(
         (result) => result.status === 'rejected',
       )
       setError(
@@ -103,6 +117,35 @@ export default function CustomerAdmin() {
   }, [selectedId, refreshToken])
 
   const refresh = () => setRefreshToken((token) => token + 1)
+
+  /** スタッフが店頭で事前受付を受付にする。端末側の受付コード入力と同じ経路。 */
+  const checkIn = async (code: string) => {
+    setConfirmingCode(code)
+    setNotice(null)
+    setError(null)
+    try {
+      const result = await confirmPreReception(code)
+      setNotice(`${result.customer.name} 様を ${result.receptionNumber} で受付しました。`)
+      refresh()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '受付できませんでした')
+    } finally {
+      setConfirmingCode(null)
+    }
+  }
+
+  const receptionUrl = store ? publicReceptionUrl(store.id) : null
+
+  const copyReceptionUrl = async () => {
+    if (!receptionUrl) return
+    try {
+      await navigator.clipboard.writeText(receptionUrl)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2_000)
+    } catch {
+      setCopied(false)
+    }
+  }
 
   return (
     <div className="customer-admin">
@@ -154,6 +197,11 @@ export default function CustomerAdmin() {
           <dd>{dashboard ? `${dashboard.today.guestCount}名` : '—'}</dd>
           <small>{dashboard ? `うち ${dashboard.today.firstVisitCount}名がはじめて` : ''}</small>
         </div>
+        <div className="stat-tile">
+          <dt>事前受付 待ち</dt>
+          <dd>{dashboard ? `${dashboard.today.pendingPreReceptionCount}件` : '—'}</dd>
+          <small>スマートフォンで入力済み</small>
+        </div>
       </dl>
 
       {error && (
@@ -162,8 +210,58 @@ export default function CustomerAdmin() {
           <button type="button" className="retry-api" onClick={refresh}>再読み込みする</button>
         </p>
       )}
+      {notice && (
+        <p className="staff-notice" role="status">{notice}</p>
+      )}
 
-      {tab === 'customers' ? (
+      {tab === 'pre-receptions' ? (
+        <section className="record-panel" aria-labelledby="pre-reception-list-title">
+          <header className="record-panel-header">
+            <h2 id="pre-reception-list-title">事前受付</h2>
+            <span>{preReceptions.length}件</span>
+          </header>
+          <div className="public-url">
+            <div>
+              <strong>お客さま用の事前受付URL</strong>
+              <small>QRコードにして店頭やWebに掲示します。開いた方は自分のスマートフォンで入力できます。</small>
+            </div>
+            <code>{receptionUrl ?? '店舗が選ばれていません'}</code>
+            <button type="button" onClick={() => void copyReceptionUrl()} disabled={!receptionUrl}>
+              {copied ? 'コピーしました' : 'URLをコピー'}
+            </button>
+          </div>
+          {preReceptions.length === 0 ? (
+            <p className="record-empty">
+              {loading ? '読み込んでいます…' : '受付を待っている事前受付はありません。'}
+            </p>
+          ) : (
+            <ul className="reception-list pre-reception-list">
+              {preReceptions.map((entry) => (
+                <li key={entry.code}>
+                  <span className="reception-number">{entry.code}</span>
+                  <span className="reception-when">{formatDateTime(entry.createdAt)}</span>
+                  <span className="reception-guest">
+                    <strong>{entry.owner.name}</strong>
+                    <small>{entry.owner.phone} · {describeDogs(entry.dogs)}</small>
+                  </span>
+                  <span className="reception-amount">
+                    <strong>{formatYen(entry.totalAmount)}</strong>
+                    <small>{entry.dogCount}頭</small>
+                  </span>
+                  <button
+                    type="button"
+                    className="check-in-button"
+                    onClick={() => void checkIn(entry.code)}
+                    disabled={confirmingCode !== null}
+                  >
+                    {confirmingCode === entry.code ? '受付中…' : '受付する'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      ) : tab === 'customers' ? (
         <div className="staff-workspace">
           <section className="record-panel" aria-labelledby="customer-list-title">
             <header className="record-panel-header">

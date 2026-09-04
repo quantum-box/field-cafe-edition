@@ -44,6 +44,8 @@ const OTHER_OPERATOR_ID: &str = "tn_01other0store000000000000";
 #[derive(Clone, Default)]
 struct FieldStub {
     customers: Arc<Mutex<Vec<Value>>>,
+    /// 台帳への書き込みを 500 で落とす。上流の不調を再現するときに立てる。
+    fail_writes: Arc<Mutex<bool>>,
 }
 
 impl FieldStub {
@@ -53,6 +55,14 @@ impl FieldStub {
 
     fn count(&self) -> usize {
         self.all().len()
+    }
+
+    fn set_failing(&self, failing: bool) {
+        *self.fail_writes.lock().expect("stub lock") = failing;
+    }
+
+    fn failing(&self) -> bool {
+        *self.fail_writes.lock().expect("stub lock")
     }
 }
 
@@ -98,7 +108,13 @@ async fn stub_list(
     }))
 }
 
-async fn stub_create(State(stub): State<FieldStub>, Json(body): Json<Value>) -> Json<Value> {
+async fn stub_create(
+    State(stub): State<FieldStub>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    if stub.failing() {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
     let mut customers = stub.customers.lock().expect("stub lock");
     let customer = json!({
         "id": format!("cus_{}", customers.len() + 1),
@@ -109,7 +125,7 @@ async fn stub_create(State(stub): State<FieldStub>, Json(body): Json<Value>) -> 
         "email": body.get("email").and_then(Value::as_str).unwrap_or_default(),
     });
     customers.push(customer.clone());
-    Json(customer)
+    Ok(Json(customer))
 }
 
 async fn stub_get(
@@ -129,6 +145,9 @@ async fn stub_update(
     Path(customer_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
+    if stub.failing() {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
     let mut customers = stub.customers.lock().expect("stub lock");
     let customer = customers
         .iter_mut()
@@ -142,6 +161,16 @@ async fn stub_update(
     Ok(Json(customer.clone()))
 }
 
+/// 店舗の公開プロフィール。事前受付の URL が名乗る店舗が実在するかは、これで
+/// 確かめる（ADR-0004）。テストで使う2店舗だけを知っている。
+async fn stub_store_profile(Path(tenant_id): Path<String>) -> Result<Json<Value>, StatusCode> {
+    match tenant_id.as_str() {
+        OPERATOR_ID => Ok(Json(json!({ "displayName": "Bernard Square" }))),
+        OTHER_OPERATOR_ID => Ok(Json(json!({ "displayName": "Other Store" }))),
+        _ => Err(StatusCode::NOT_FOUND),
+    }
+}
+
 async fn start_field_stub() -> (SocketAddr, FieldStub) {
     let stub = FieldStub::default();
     let router = Router::new()
@@ -149,6 +178,10 @@ async fn start_field_stub() -> (SocketAddr, FieldStub) {
         .route(
             "/v1/storekit/customers/{customer_id}",
             get(stub_get).post(stub_update),
+        )
+        .route(
+            "/v1/public/storefront/{tenant_id}/profile",
+            get(stub_store_profile),
         )
         .with_state(stub.clone());
 
@@ -190,6 +223,7 @@ async fn start_auth_stub() -> SocketAddr {
 struct TestApp {
     router: Router,
     field: FieldStub,
+    pool: db::Db,
 }
 
 impl TestApp {
@@ -270,6 +304,57 @@ impl TestApp {
         )
         .await
     }
+
+    /// サインイン済みの店頭端末として、任意の経路へ POST する。
+    async fn post_as(
+        &self,
+        tenant_id: &'static str,
+        uri: &str,
+        payload: &Value,
+    ) -> (StatusCode, Value) {
+        self.request(
+            Request::post(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-operator-id", tenant_id)
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    async fn post(&self, uri: &str, payload: &Value) -> (StatusCode, Value) {
+        self.post_as(OPERATOR_ID, uri, payload).await
+    }
+
+    /// 認証ヘッダを付けずに POST する。スマートフォンからの事前受付はこれで届く。
+    async fn post_anonymous(&self, uri: &str, payload: &Value) -> (StatusCode, Value) {
+        let response = self
+            .router
+            .clone()
+            .oneshot(
+                Request::post(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    /// スマートフォンから事前受付を1件入れ、受付コードを返す。
+    async fn pre_register(&self, tenant_id: &str, payload: &Value) -> String {
+        let (status, body) = self
+            .post_anonymous(
+                &format!("/v1/public/reception/{tenant_id}/pre-receptions"),
+                payload,
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["code"].as_str().expect("a code is issued").to_owned()
+    }
 }
 
 /// テストごとに専用のデータベースを作り直し、Field の代役を1つ立てる。
@@ -314,12 +399,13 @@ async fn setup(name: &str) -> Option<TestApp> {
         ),
         FieldClient::new(format!("http://{field_address}")).expect("client should build"),
         TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
-        pool,
+        pool.clone(),
     );
 
     Some(TestApp {
         router: app(state),
         field,
+        pool,
     })
 }
 
@@ -856,4 +942,305 @@ async fn each_store_numbers_its_own_receptions_from_one() {
     // 受付番号は営業日ごとの連番を表示用に整えたもの。どちらの店舗も 1 番から。
     assert_eq!(first["receptionNumber"], "RCP-0001");
     assert_eq!(second["receptionNumber"], "RCP-0001");
+}
+
+// ── スマートフォンからの事前受付（ADR-0004） ──────────────────────────────
+
+fn public_reception_url(tenant_id: &str) -> String {
+    format!("/v1/public/reception/{tenant_id}")
+}
+
+/// 事前受付の画面は、サインインなしで店舗の屋号と受付の定義を読める。
+#[tokio::test]
+async fn the_phone_can_read_the_reception_form_without_signing_in() {
+    let app = test_app!("public_form");
+
+    let (status, body) = app.get_anonymous(&public_reception_url(OPERATOR_ID)).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["storeName"], "Bernard Square");
+    assert_eq!(body["courses"][1]["amount"], 2_600);
+    assert_eq!(body["rules"].as_array().unwrap().len(), 4);
+    assert_eq!(body["limits"]["phoneDigits"]["max"], 11);
+}
+
+/// URL の店舗が Field に無ければ、何も教えずに 404 にする。
+#[tokio::test]
+async fn a_reception_url_for_an_unknown_store_is_refused() {
+    let app = test_app!("public_unknown_store");
+
+    let (status, _) = app
+        .get_anonymous(&public_reception_url("tn_01unknown00000000000000000"))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // 形の合わない値は Field に聞くまでもない。
+    let (status, _) = app.get_anonymous(&public_reception_url("bernard")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// 事前受付は受付コードを返すだけで、Field の台帳にも受付にも触れない。
+#[tokio::test]
+async fn a_pre_reception_issues_a_code_and_writes_nothing_to_field() {
+    let app = test_app!("pre_reception_code");
+
+    let (status, body) = app
+        .post_anonymous(
+            &format!("{}/pre-receptions", public_reception_url(OPERATOR_ID)),
+            &reception("090-7000-0001", 2),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["status"], "pending");
+    let code = body["code"].as_str().unwrap();
+    assert_eq!(code.len(), 6, "{code}");
+    assert!(code.bytes().all(|b| b.is_ascii_digit()), "{code}");
+    assert_eq!(body["storeName"], "Bernard Square");
+    assert_eq!(body["ownerName"], "山田 花子");
+    assert_eq!(body["dogCount"], 2);
+    assert_eq!(body["totalAmount"], 2_600);
+    assert!(body["expiresAt"].is_string());
+
+    assert_eq!(
+        app.field.count(),
+        0,
+        "Field には店頭で受付するまで登録しない"
+    );
+    let (_, listed) = app.get("/v1/receptions").await;
+    assert!(listed["receptions"].as_array().unwrap().is_empty());
+}
+
+/// 公開経路でも、内容の検証は店頭端末と同じで、理由は日本語で返る。
+#[tokio::test]
+async fn the_phone_gets_the_same_japanese_validation_as_the_terminal() {
+    let app = test_app!("pre_reception_validation");
+
+    let mut payload = reception("0120", 1);
+    payload["dogs"][0]["ageYears"] = json!(300);
+    let (status, body) = app
+        .post_anonymous(
+            &format!("{}/pre-receptions", public_reception_url(OPERATOR_ID)),
+            &payload,
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_reception");
+    assert!(body["message"].as_str().unwrap().contains("10桁または11桁"));
+}
+
+/// 店頭端末で受付コードを入力すると、そのときはじめて Field に登録され、
+/// 受付番号が採番される。応答は店頭からの受付と同じ形。
+#[tokio::test]
+async fn entering_the_code_at_the_terminal_completes_the_reception() {
+    let app = test_app!("pre_reception_confirm");
+    let code = app
+        .pre_register(OPERATOR_ID, &reception("090-7000-0002", 1))
+        .await;
+
+    // 受付する前に内容を見られる。
+    let (status, preview) = app.get(&format!("/v1/pre-receptions/{code}")).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["status"], "pending");
+    assert_eq!(preview["owner"]["name"], "山田 花子");
+    assert_eq!(preview["owner"]["phone"], "090-7000-0002");
+    assert_eq!(preview["dogs"][0]["name"], "モカ0");
+    assert_eq!(preview["totalAmount"], 1_600);
+    assert_eq!(app.field.count(), 0);
+
+    let (status, body) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["status"], "accepted");
+    assert_eq!(body["receptionNumber"], "RCP-0001");
+    assert_eq!(body["customer"]["name"], "山田 花子");
+    assert_eq!(body["dogs"][0]["name"], "モカ0");
+    assert_eq!(app.field.count(), 1, "Field に1件だけ登録される");
+    assert_eq!(body["customer"]["customerId"], app.field.all()[0]["id"]);
+
+    let (_, listed) = app.get("/v1/receptions").await;
+    assert_eq!(listed["receptions"].as_array().unwrap().len(), 1);
+}
+
+/// 同じコードは一度しか使えない。
+#[tokio::test]
+async fn a_code_cannot_be_used_twice() {
+    let app = test_app!("pre_reception_once");
+    let code = app
+        .pre_register(OPERATOR_ID, &reception("090-7000-0003", 1))
+        .await;
+
+    let (first, _) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+    let (second, body) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+
+    assert_eq!(first, StatusCode::CREATED);
+    assert_eq!(second, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["message"], "この受付コードはすでに受付済みです。");
+
+    let (_, listed) = app.get("/v1/receptions").await;
+    assert_eq!(listed["receptions"].as_array().unwrap().len(), 1);
+}
+
+/// 受付コードが違えば、それが誰のものかも含めて何も教えない。
+#[tokio::test]
+async fn a_wrong_code_is_answered_in_japanese() {
+    let app = test_app!("pre_reception_wrong_code");
+
+    let (status, body) = app.get("/v1/pre-receptions/000000").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body["message"].as_str().unwrap().contains("見つかりません"));
+
+    let (status, body) = app.get("/v1/pre-receptions/abc").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["message"].as_str().unwrap().contains("6桁"));
+}
+
+/// 事前受付は店舗に閉じる。他店舗の端末からは、そのコードは存在しない。
+#[tokio::test]
+async fn a_code_belongs_to_the_store_it_was_issued_for() {
+    let app = test_app!("pre_reception_tenant");
+    let code = app
+        .pre_register(OPERATOR_ID, &reception("090-7000-0004", 1))
+        .await;
+
+    let (status, _) = app
+        .get_as(OTHER_OPERATOR_ID, &format!("/v1/pre-receptions/{code}"))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = app
+        .post_as(
+            OTHER_OPERATOR_ID,
+            &format!("/v1/pre-receptions/{code}/confirm"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // 発行した店舗ではまだ使える。
+    let (status, _) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+/// スタッフ画面は、受付を待っている事前受付を一覧できる。受付したら消える。
+#[tokio::test]
+async fn staff_can_see_who_is_waiting_to_check_in() {
+    let app = test_app!("pre_reception_list");
+    let code = app
+        .pre_register(OPERATOR_ID, &reception("090-7000-0005", 2))
+        .await;
+
+    let (status, body) = app.get("/v1/pre-receptions").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let waiting = body["preReceptions"].as_array().unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0]["code"], code);
+    assert_eq!(waiting[0]["dogCount"], 2);
+
+    let (_, dashboard) = app.get("/v1/dashboard").await;
+    assert_eq!(dashboard["today"]["pendingPreReceptionCount"], 1);
+    assert_eq!(dashboard["today"]["receptionCount"], 0);
+
+    app.post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+
+    let (_, body) = app.get("/v1/pre-receptions").await;
+    assert!(body["preReceptions"].as_array().unwrap().is_empty());
+    let (_, dashboard) = app.get("/v1/dashboard").await;
+    assert_eq!(dashboard["today"]["pendingPreReceptionCount"], 0);
+    assert_eq!(dashboard["today"]["receptionCount"], 1);
+
+    // 他店舗の一覧には最初から出ない。
+    let (_, body) = app.get_as(OTHER_OPERATOR_ID, "/v1/pre-receptions").await;
+    assert!(body["preReceptions"].as_array().unwrap().is_empty());
+}
+
+/// 店頭側の事前受付経路は、他のスタッフ経路と同じく匿名では通らない。
+#[tokio::test]
+async fn the_terminal_side_of_pre_receptions_requires_signing_in() {
+    let app = test_app!("pre_reception_auth");
+
+    let (status, _) = app.get_anonymous("/v1/pre-receptions").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = app.get_anonymous("/v1/pre-receptions/123456").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = app
+        .post_anonymous("/v1/pre-receptions/123456/confirm", &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// 受付にできなかった事前受付は、コードが使えるまま残る。
+///
+/// Field の台帳に登録できなければ受付は成立しない。そのとき「受付済み」へ
+/// 進めた印を巻き戻し、上流が戻ったあとに同じコードで受付できる。
+#[tokio::test]
+async fn a_failed_confirmation_leaves_the_code_usable() {
+    let app = test_app!("pre_reception_rollback");
+    let code = app
+        .pre_register(OPERATOR_ID, &reception("090-7000-0006", 1))
+        .await;
+
+    app.field.set_failing(true);
+    let (status, body) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+
+    let (_, listed) = app.get("/v1/receptions").await;
+    assert!(listed["receptions"].as_array().unwrap().is_empty());
+    let (_, waiting) = app.get("/v1/pre-receptions").await;
+    assert_eq!(
+        waiting["preReceptions"].as_array().unwrap().len(),
+        1,
+        "受付待ちのまま"
+    );
+
+    app.field.set_failing(false);
+    let (status, body) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["receptionNumber"], "RCP-0001");
+}
+
+/// 期限を過ぎたコードは受付できない。
+#[tokio::test]
+async fn an_expired_code_is_refused() {
+    let app = test_app!("pre_reception_expired");
+    let code = app
+        .pre_register(OPERATOR_ID, &reception("090-7000-0007", 1))
+        .await;
+
+    sqlx::query("UPDATE pre_receptions SET expires_at = ? WHERE code = ?")
+        .bind(
+            chrono::NaiveDate::from_ymd_opt(2000, 1, 1)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap(),
+        )
+        .bind(&code)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
+    let (status, body) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::GONE, "{body}");
+    assert!(body["message"].as_str().unwrap().contains("有効期限"));
+
+    let (_, listed) = app.get("/v1/pre-receptions").await;
+    assert!(listed["preReceptions"].as_array().unwrap().is_empty());
 }

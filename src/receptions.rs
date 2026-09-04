@@ -313,7 +313,7 @@ fn reception_number(daily_number: u32) -> String {
 /// Field の検索は候補を返すだけで、決して名寄せしない（世帯で電話番号を共有する
 /// 二人が別々の記録として残る前提）。そのため電話番号だけでなく氏名も一致した
 /// 候補にかぎって同じお客さまとみなし、そうでなければ新規に登録する。
-async fn resolve_customer(
+pub(crate) async fn resolve_customer(
     state: &AppState,
     credentials: FieldCredentials<'_>,
     owner: &ValidOwner,
@@ -363,7 +363,7 @@ async fn resolve_customer(
 }
 
 /// 受付番号は営業日ごとの連番で採番する。他端末と競合したら採番からやり直す。
-async fn persist_with_retry(
+pub(crate) async fn persist_with_retry(
     pool: &Db,
     tenant_id: &str,
     customer: &Customer,

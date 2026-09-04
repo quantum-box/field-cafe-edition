@@ -280,7 +280,9 @@ pub fn read_claim(headers: &HeaderMap) -> Result<CallerClaim, ApiError> {
 
 /// TACHYON tenant ids are `tn_` and a ULID. Checking the shape here keeps a
 /// hostile value from reaching a query even if a later check is ever skipped.
-fn is_tenant_id(value: &str) -> bool {
+///
+/// 公開の事前受付は URL のテナントをこの形で読む（ADR-0004）。
+pub fn is_tenant_id(value: &str) -> bool {
     value.len() <= 64
         && value.starts_with("tn_")
         && value.len() > 3

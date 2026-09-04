@@ -7,10 +7,12 @@
 - [ADR-0001: 公開注文アプリを Cloudflare Workers 上の TanStack Start で構築する](src/architecture/decisions/ADR-0001-public-order-cloudflare-tanstack-start.md)
 - [ADR-0002: Field Cafe Edition を Tachyon Cloud Apps に載せる](src/architecture/decisions/ADR-0002-field-cafe-edition-deployment.md)
 - [ADR-0003: スタッフ API をマルチテナントにし、認証を TACHYON へ委譲する](src/architecture/decisions/ADR-0003-multi-tenant-staff-api.md)
+- [ADR-0004: ドッグラン受付を、スマートフォンからの事前受付として公開する](src/architecture/decisions/ADR-0004-public-dogrun-pre-reception.md)
 
 # Tasks
 
 - [In Progress]()
+  - [ドッグラン受付の公開（事前受付）](src/tasks/in-progress/public-dogrun-reception/task.md)
   - [公開注文の TACHYON Field API 移行](src/tasks/in-progress/public-order-field-migration/task.md)
   - [モバイルオーダーとメニューシステム](src/tasks/in-progress/mobile-order-menu-system/task.md)
   - [顧客管理と受付記録の永続化](src/tasks/in-progress/customer-management/task.md)

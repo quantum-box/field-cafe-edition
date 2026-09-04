@@ -1,0 +1,637 @@
+//! スマートフォンからの事前受付（ADR-0004）。
+//!
+//! 店頭の共有端末で完結していたセルフ受付を、お客さま自身のスマートフォンから
+//! 始められるようにする。ただし、匿名の要求は Field の顧客台帳に触れない。
+//! 公開経路が預かるのは入力内容と6桁の受付コードだけで、お客さまが店頭端末で
+//! そのコードを入力した瞬間に——端末のサインイン済み資格情報で——名寄せ・
+//! 台帳登録・受付番号の採番が起きる。Field 自身の公開会員登録が「店頭でスタッフ
+//! が確認するまでの事前登録」であるのと同じ形にしてある。
+//!
+//! 公開経路が名乗る店舗は URL のテナント ID で、それが実在するかは Field の
+//! 公開プロフィールに聞く。Field の `/v1/public/membership/{tenant_id}/…` と
+//! 同じ決め方であり、テナント ID は秘密ではない。
+//!
+//! ```text
+//! phone ──POST /v1/public/reception/{tenant}/pre-receptions──▶ pre_receptions (pending)
+//!                                                                   │ code
+//! terminal ──POST /v1/pre-receptions/{code}/confirm (Bearer)──▶ Field 台帳 + receptions
+//! ```
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use axum::{
+    extract::{rejection::JsonRejection, Path, State},
+    http::{HeaderMap, StatusCode},
+    Json,
+};
+use chrono::NaiveDateTime;
+use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
+
+use crate::{
+    auth::is_tenant_id,
+    clock,
+    field::{FieldClient, FieldError},
+    gateway::{resolve_credentials, ApiError},
+    limits::{Limits, LIMITS},
+    pricing::{self, Course},
+    receptions::{self, CreateReceptionResponse, DogInput, OwnerInput, ReceptionRequest},
+    rules::{self, Rule},
+    AppState,
+};
+
+/// 事前受付をいつまで預かるか。前夜に書いて翌日来ることはあるが、それより先の
+/// 予約ではないので、営業日を2つ跨いだら捨てる。
+const PRE_RECEPTION_TTL: chrono::Duration = chrono::Duration::hours(48);
+
+/// 期限切れのまま残った行を消すまでの猶予。受付済みの行は履歴として残す。
+const EXPIRED_RETENTION: chrono::Duration = chrono::Duration::days(7);
+
+/// 受付コードの桁数。店頭端末で手入力するので、数字だけの6桁にしてある。
+const CODE_LEN: usize = 6;
+const CODE_SPACE: u32 = 1_000_000;
+
+/// 同じ店舗で受付コードが偶然重なったときの採番のやり直し回数。
+const MAX_CODE_ATTEMPTS: usize = 5;
+
+/// 匿名で書き込める経路の、店舗あたりの1分間の上限。Field の公開予約と同じく
+/// 「テナント単位の被害の上限」であって、IP 単位の防御ではない（Lambda の
+/// 転送ヘッダは偽装できる）。
+const CREATE_LIMIT_PER_TENANT_PER_MINUTE: u32 = 30;
+const BUDGET_WINDOW: Duration = Duration::from_secs(60);
+
+/// 店舗の屋号を Field に聞き直す間隔。事前受付の画面を開くたびに Field の公開
+/// 読み取り予算を使わないための、短いキャッシュ。
+const STORE_NAME_TTL: Duration = Duration::from_secs(300);
+const MAX_CACHED_STORES: usize = 256;
+
+const DEFAULT_LIST_LIMIT: u32 = 100;
+
+const STATUS_PENDING: &str = "pending";
+const STATUS_CONFIRMED: &str = "confirmed";
+
+// ── 応答 ────────────────────────────────────────────────────────────────
+
+/// `GET /v1/public/reception/{tenant_id}`。店頭端末の `GET /v1/reception-form`
+/// と同じ定義に、屋号を添えたもの。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicReceptionResponse {
+    pub store_name: String,
+    pub courses: &'static [Course],
+    pub rules: &'static [Rule],
+    pub limits: Limits,
+}
+
+/// `POST /v1/public/reception/{tenant_id}/pre-receptions`。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreReceptionCreatedResponse {
+    pub status: &'static str,
+    pub code: String,
+    pub store_name: String,
+    pub owner_name: String,
+    pub dog_count: u8,
+    pub total_amount: u32,
+    pub expires_at: NaiveDateTime,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreReceptionOwner {
+    pub name: String,
+    pub name_kana: String,
+    pub phone: String,
+    pub email: Option<String>,
+}
+
+/// 事前受付に書かれた愛犬。まだ `dogs` テーブルには居ないので ID を持たない。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreReceptionDog {
+    pub name: String,
+    pub breed: String,
+    pub age_years: u8,
+    pub sex: String,
+}
+
+/// 店頭端末が受付コードで引く1件。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreReceptionSummary {
+    pub code: String,
+    pub status: String,
+    pub created_at: NaiveDateTime,
+    pub expires_at: NaiveDateTime,
+    pub owner: PreReceptionOwner,
+    pub dogs: Vec<PreReceptionDog>,
+    pub dog_count: u8,
+    pub total_amount: u32,
+    pub confirmed_rules: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreReceptionListResponse {
+    pub pre_receptions: Vec<PreReceptionSummary>,
+}
+
+#[derive(Debug, FromRow)]
+struct PreReceptionRow {
+    id: u64,
+    code: String,
+    status: String,
+    owner_name: String,
+    owner_name_kana: String,
+    owner_phone: String,
+    owner_email: Option<String>,
+    dogs: String,
+    confirmed_rules: String,
+    dog_count: u8,
+    total_amount: u32,
+    created_at: NaiveDateTime,
+    expires_at: NaiveDateTime,
+}
+
+impl PreReceptionRow {
+    fn dogs(&self) -> Vec<PreReceptionDog> {
+        // 保存済みの値が壊れていても一覧全体を落とさない。
+        serde_json::from_str(&self.dogs).unwrap_or_default()
+    }
+
+    fn into_summary(self) -> PreReceptionSummary {
+        let dogs = self.dogs();
+        PreReceptionSummary {
+            code: self.code,
+            status: self.status,
+            created_at: self.created_at,
+            expires_at: self.expires_at,
+            owner: PreReceptionOwner {
+                name: self.owner_name,
+                name_kana: self.owner_name_kana,
+                phone: self.owner_phone,
+                email: self.owner_email,
+            },
+            dogs,
+            dog_count: self.dog_count,
+            total_amount: self.total_amount,
+            confirmed_rules: serde_json::from_str(&self.confirmed_rules).unwrap_or_default(),
+        }
+    }
+
+    /// 受付コードで引いた内容を、店頭端末からの受付と同じ入口に通す。
+    fn into_request(self) -> ReceptionRequest {
+        let dogs = self
+            .dogs()
+            .into_iter()
+            .map(|dog| DogInput {
+                name: dog.name,
+                breed: dog.breed,
+                age_years: i64::from(dog.age_years),
+                sex: dog.sex,
+            })
+            .collect();
+        ReceptionRequest {
+            owner: OwnerInput {
+                name: self.owner_name,
+                name_kana: self.owner_name_kana,
+                phone: self.owner_phone,
+                email: self.owner_email,
+            },
+            dogs,
+            confirmed_rules: serde_json::from_str(&self.confirmed_rules).unwrap_or_default(),
+        }
+    }
+}
+
+const PRE_RECEPTION_SELECT: &str = r"SELECT
+        id, code, status, owner_name, owner_name_kana, owner_phone, owner_email,
+        dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at
+    FROM pre_receptions";
+
+// ── 公開経路の門番 ──────────────────────────────────────────────────────
+
+/// 公開経路だけが使う、店舗ごとの状態。屋号のキャッシュと、書き込みの予算。
+#[derive(Clone, Default)]
+pub struct PublicReceptionGuard {
+    store_names: Arc<Mutex<HashMap<String, (Instant, String)>>>,
+    budget: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
+}
+
+impl std::fmt::Debug for PublicReceptionGuard {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PublicReceptionGuard")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PublicReceptionGuard {
+    /// URL が名乗る店舗が実在するかを Field に確かめ、屋号を返す。
+    ///
+    /// 形の合わない値は Field に聞かずに 404 にする。実在しない店舗も 404 で、
+    /// どちらも来場者には「この受付 URL は使えない」としか見えない。
+    pub async fn store_name(
+        &self,
+        field: &FieldClient,
+        tenant_id: &str,
+    ) -> Result<String, ApiError> {
+        if !is_tenant_id(tenant_id) {
+            return Err(unknown_store());
+        }
+        if let Some(name) = self.cached_store_name(tenant_id) {
+            return Ok(name);
+        }
+
+        let profile = field
+            .public_store_profile(tenant_id)
+            .await
+            .map_err(|error| match error {
+                FieldError::NotFound(_) => unknown_store(),
+                other => ApiError::bad_gateway(
+                    "店舗の情報を取得できませんでした。しばらくしてからもう一度お試しください。",
+                )
+                .with_source(anyhow::anyhow!(other)),
+            })?;
+
+        let name = profile.display_name.trim().to_owned();
+        let name = if name.is_empty() {
+            "Field Cafe".to_owned()
+        } else {
+            name
+        };
+        self.remember_store_name(tenant_id, name.clone());
+        Ok(name)
+    }
+
+    fn cached_store_name(&self, tenant_id: &str) -> Option<String> {
+        let cache = self.store_names.lock().ok()?;
+        let (recorded_at, name) = cache.get(tenant_id)?;
+        (recorded_at.elapsed() < STORE_NAME_TTL).then(|| name.clone())
+    }
+
+    fn remember_store_name(&self, tenant_id: &str, name: String) {
+        let Ok(mut cache) = self.store_names.lock() else {
+            return;
+        };
+        if cache.len() >= MAX_CACHED_STORES {
+            cache.retain(|_, (recorded_at, _)| recorded_at.elapsed() < STORE_NAME_TTL);
+            if cache.len() >= MAX_CACHED_STORES {
+                cache.clear();
+            }
+        }
+        cache.insert(tenant_id.to_owned(), (Instant::now(), name));
+    }
+
+    /// 1件書き込む権利を店舗の予算から引く。足りなければ 429。
+    fn spend(&self, tenant_id: &str) -> Result<(), ApiError> {
+        let Ok(mut budget) = self.budget.lock() else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        budget.retain(|_, (started_at, _)| now.duration_since(*started_at) < BUDGET_WINDOW);
+
+        let (_, used) = budget
+            .entry(tenant_id.to_owned())
+            .or_insert_with(|| (now, 0));
+        if *used >= CREATE_LIMIT_PER_TENANT_PER_MINUTE {
+            return Err(ApiError::too_many_requests(
+                "ただいま事前受付が混み合っています。しばらくしてからもう一度お試しください。",
+            ));
+        }
+        *used += 1;
+        Ok(())
+    }
+}
+
+fn unknown_store() -> ApiError {
+    ApiError::not_found("この受付URLは利用できません。店舗のQRコードをもう一度読み取ってください。")
+}
+
+// ── 公開経路（匿名） ────────────────────────────────────────────────────
+
+/// `GET /v1/public/reception/{tenant_id}` — 事前受付の画面が描く定義。
+pub async fn public_reception(
+    State(state): State<AppState>,
+    Path(tenant_id): Path<String>,
+) -> Result<Json<PublicReceptionResponse>, ApiError> {
+    let store_name = state
+        .public_reception
+        .store_name(&state.field, &tenant_id)
+        .await?;
+
+    Ok(Json(PublicReceptionResponse {
+        store_name,
+        courses: &pricing::COURSES,
+        rules: &rules::RULES,
+        limits: LIMITS,
+    }))
+}
+
+/// `POST /v1/public/reception/{tenant_id}/pre-receptions` — 事前受付を預かる。
+///
+/// 検証は店頭端末からの受付と同じ [`receptions::validate`] に通す。ここで通った
+/// 内容は、店頭で受付コードを入力したときにもう一度同じ検証を通る。
+pub async fn create_pre_reception(
+    State(state): State<AppState>,
+    Path(tenant_id): Path<String>,
+    payload: Result<Json<ReceptionRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<PreReceptionCreatedResponse>), ApiError> {
+    let Json(request) = payload.map_err(|rejection| {
+        ApiError::invalid_reception("受付内容を読み取れませんでした。入力内容をご確認ください。")
+            .with_source(anyhow::Error::new(rejection))
+    })?;
+    let reception = receptions::validate(request).map_err(ApiError::invalid_reception)?;
+
+    // 店舗の実在確認を先にする。存在しない店舗の予算を消費させない。
+    let store_name = state
+        .public_reception
+        .store_name(&state.field, &tenant_id)
+        .await?;
+    state.public_reception.spend(&tenant_id)?;
+
+    let now = clock::naive_now();
+    let expires_at = now + PRE_RECEPTION_TTL;
+    let dogs: Vec<PreReceptionDog> = reception
+        .dogs
+        .iter()
+        .map(|dog| PreReceptionDog {
+            name: dog.name.clone(),
+            breed: dog.breed.clone(),
+            age_years: dog.age_years,
+            sex: dog.sex.clone(),
+        })
+        .collect();
+    let dogs_json = serde_json::to_string(&dogs).expect("dog inputs are plain strings and numbers");
+    let confirmed_rules = serde_json::to_string(&reception.confirmed_rules)
+        .expect("rule ids are plain strings and always serialise");
+    let dog_count = u8::try_from(dogs.len()).unwrap_or(u8::MAX);
+
+    // 期限切れのまま放置された行は、この店舗の分だけ折を見て片付ける。
+    sqlx::query("DELETE FROM pre_receptions WHERE tenant_id = ? AND status = ? AND expires_at < ?")
+        .bind(&tenant_id)
+        .bind(STATUS_PENDING)
+        .bind(now - EXPIRED_RETENTION)
+        .execute(&state.pool)
+        .await?;
+
+    let mut code = new_code();
+    for attempt in 1..=MAX_CODE_ATTEMPTS {
+        let inserted = sqlx::query(
+            r"INSERT INTO pre_receptions
+                (tenant_id, code, status, owner_name, owner_name_kana, owner_phone, owner_email,
+                 dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&tenant_id)
+        .bind(&code)
+        .bind(STATUS_PENDING)
+        .bind(&reception.owner.name)
+        .bind(&reception.owner.name_kana)
+        .bind(&reception.owner.phone)
+        .bind(reception.owner.email.as_deref())
+        .bind(&dogs_json)
+        .bind(&confirmed_rules)
+        .bind(dog_count)
+        .bind(reception.total_amount)
+        .bind(now)
+        .bind(expires_at)
+        .execute(&state.pool)
+        .await;
+
+        match inserted {
+            Ok(_) => break,
+            Err(error) if crate::db::is_duplicate_entry(&error) && attempt < MAX_CODE_ATTEMPTS => {
+                tracing::warn!(attempt, "pre-reception code collided, drawing another");
+                code = new_code();
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    Ok((
+        StatusCode::CREATED,
+        Json(PreReceptionCreatedResponse {
+            status: STATUS_PENDING,
+            code,
+            store_name,
+            owner_name: reception.owner.name,
+            dog_count,
+            total_amount: reception.total_amount,
+            expires_at,
+        }),
+    ))
+}
+
+/// 6桁の受付コード。`uuid` の乱数をそのまま使い、新しい依存を増やさない。
+fn new_code() -> String {
+    let bytes = uuid::Uuid::new_v4().into_bytes();
+    let value = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) % CODE_SPACE;
+    format!("{value:0width$}", width = CODE_LEN)
+}
+
+fn is_code(value: &str) -> bool {
+    value.len() == CODE_LEN && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+// ── 店頭経路（サインイン済み） ───────────────────────────────────────────
+
+/// `GET /v1/pre-receptions` — この店舗で受付を待っている事前受付。
+pub async fn list_pre_receptions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<PreReceptionListResponse>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+
+    let rows: Vec<PreReceptionRow> = sqlx::query_as(&format!(
+        "{PRE_RECEPTION_SELECT} WHERE tenant_id = ? AND status = ? AND expires_at > ?
+         ORDER BY created_at DESC, id DESC LIMIT ?"
+    ))
+    .bind(credentials.tenant_id())
+    .bind(STATUS_PENDING)
+    .bind(clock::naive_now())
+    .bind(DEFAULT_LIST_LIMIT)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(PreReceptionListResponse {
+        pre_receptions: rows
+            .into_iter()
+            .map(PreReceptionRow::into_summary)
+            .collect(),
+    }))
+}
+
+/// `GET /v1/pre-receptions/{code}` — 受付コードの中身を、受付する前に見せる。
+pub async fn get_pre_reception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Result<Json<PreReceptionSummary>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let row = load_pending(&state, credentials.tenant_id(), &code).await?;
+    Ok(Json(row.into_summary()))
+}
+
+/// `POST /v1/pre-receptions/{code}/confirm` — 事前受付を受付にする。
+///
+/// ここで初めて Field の顧客台帳に触れる。名乗っている店舗の資格情報で名寄せと
+/// 登録をし、店頭端末からの受付と同じ経路で愛犬と来場受付を保存し、受付番号を
+/// 採番する。応答も `POST /v1/receptions` と同じ形なので、端末は受付票を同じ
+/// ように描ける。
+pub async fn confirm_pre_reception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Result<(StatusCode, Json<CreateReceptionResponse>), ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let row = load_pending(&state, credentials.tenant_id(), &code).await?;
+    let pre_reception_id = row.id;
+
+    // 先に自分のものにする。2台の端末が同じコードを同時に入力しても、受付は1件。
+    let claimed = sqlx::query(
+        "UPDATE pre_receptions SET status = ?, confirmed_at = ? WHERE id = ? AND status = ?",
+    )
+    .bind(STATUS_CONFIRMED)
+    .bind(clock::naive_now())
+    .bind(pre_reception_id)
+    .bind(STATUS_PENDING)
+    .execute(&state.pool)
+    .await?;
+    if claimed.rows_affected() == 0 {
+        return Err(already_used());
+    }
+
+    let outcome = async {
+        // 預かったときと同じ検証を通す。確認事項の定義が変わっていれば、ここで
+        // 弾かれて端末に日本語で理由が出る。
+        let reception =
+            receptions::validate(row.into_request()).map_err(ApiError::invalid_reception)?;
+        let customer =
+            receptions::resolve_customer(&state, credentials.as_field(), &reception.owner).await?;
+        receptions::persist_with_retry(&state.pool, credentials.tenant_id(), &customer, &reception)
+            .await
+    }
+    .await;
+
+    let record = match outcome {
+        Ok(record) => record,
+        Err(error) => {
+            // 受付にできなかったので、コードは使えるまま戻す。
+            sqlx::query("UPDATE pre_receptions SET status = ?, confirmed_at = NULL WHERE id = ?")
+                .bind(STATUS_PENDING)
+                .bind(pre_reception_id)
+                .execute(&state.pool)
+                .await?;
+            return Err(error);
+        }
+    };
+
+    sqlx::query("UPDATE pre_receptions SET reception_id = ? WHERE id = ?")
+        .bind(record.reception_id)
+        .bind(pre_reception_id)
+        .execute(&state.pool)
+        .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateReceptionResponse {
+            status: "accepted",
+            reception: record,
+        }),
+    ))
+}
+
+/// 店舗とコードで1件引く。無い・使用済み・期限切れは、端末にそのまま出せる
+/// 日本語で区別して返す。
+async fn load_pending(
+    state: &AppState,
+    tenant_id: &str,
+    code: &str,
+) -> Result<PreReceptionRow, ApiError> {
+    let code = code.trim();
+    if !is_code(code) {
+        return Err(ApiError::bad_request(format!(
+            "受付コードは{CODE_LEN}桁の数字です。もう一度ご確認ください。"
+        )));
+    }
+
+    // 店舗の外は見えない。他店舗のコードは「見つからない」でしかない。
+    let row: Option<PreReceptionRow> = sqlx::query_as(&format!(
+        "{PRE_RECEPTION_SELECT} WHERE tenant_id = ? AND code = ?"
+    ))
+    .bind(tenant_id)
+    .bind(code)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let row = row.ok_or_else(|| {
+        ApiError::not_found("この受付コードは見つかりません。番号をもう一度ご確認ください。")
+    })?;
+    if row.status != STATUS_PENDING {
+        return Err(already_used());
+    }
+    if row.expires_at <= clock::naive_now() {
+        return Err(ApiError::gone(
+            "この受付コードは有効期限が切れています。お手数ですが、もう一度はじめから入力してください。",
+        ));
+    }
+    Ok(row)
+}
+
+fn already_used() -> ApiError {
+    ApiError::conflict("この受付コードはすでに受付済みです。")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_code_is_six_digits() {
+        for _ in 0..100 {
+            let code = new_code();
+            assert!(is_code(&code), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_code_is_read_strictly() {
+        assert!(is_code("012345"));
+        assert!(!is_code("12345"));
+        assert!(!is_code("1234567"));
+        assert!(!is_code("12345a"));
+        assert!(!is_code("１２３４５６"));
+    }
+
+    #[test]
+    fn a_store_that_is_not_a_tenant_id_is_refused_before_field_is_asked() {
+        // 127.0.0.1:1 refuses instantly; the shape check must return first.
+        let field = FieldClient::new("http://127.0.0.1:1".to_owned()).expect("client");
+        let guard = PublicReceptionGuard::default();
+        let error = tokio::runtime::Runtime::new()
+            .expect("runtime")
+            .block_on(guard.store_name(&field, "not-a-tenant"))
+            .expect_err("refused");
+        assert_eq!(error.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn the_write_budget_is_per_store() {
+        let guard = PublicReceptionGuard::default();
+        for _ in 0..CREATE_LIMIT_PER_TENANT_PER_MINUTE {
+            guard.spend("tn_a").expect("within budget");
+        }
+        assert_eq!(
+            guard.spend("tn_a").expect_err("over budget").status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        guard
+            .spend("tn_b")
+            .expect("another store has its own budget");
+    }
+}
