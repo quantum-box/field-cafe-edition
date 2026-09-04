@@ -12,6 +12,12 @@
  *
  * Without a token (a local build, CI's dry run) nothing is touched: the
  * placeholder stays and `wrangler deploy --dry-run` does not mind it.
+ *
+ * When the token cannot even list namespaces (the platform's deploy token has
+ * no KV read scope today), the binding is dropped from the deploy config with
+ * a loud warning rather than failing the build: a Worker without the session
+ * store still serves the dog run pre-reception, and answers the order screens
+ * with 「注文サービスが準備中です」 until KV is wired (ADR-0002 追記).
  */
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -70,13 +76,37 @@ function resolveIds() {
   return ids
 }
 
+/** Pure: the config with every still-placeholder binding removed. */
+export function dropUnboundNamespaces(config) {
+  const namespaces = Array.isArray(config.kv_namespaces) ? config.kv_namespaces : []
+  const dropped = namespaces
+    .filter((entry) => typeof entry.id !== 'string' || entry.id.startsWith(PLACEHOLDER_PREFIX))
+    .map((entry) => entry.binding)
+  return {
+    config: { ...config, kv_namespaces: namespaces.filter((entry) => !dropped.includes(entry.binding)) },
+    dropped,
+  }
+}
+
 function main() {
   if (!process.env.CLOUDFLARE_API_TOKEN) {
     console.log('bind-kv: no CLOUDFLARE_API_TOKEN, leaving the placeholder ids in place')
     return
   }
   const config = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'))
-  const { config: bound, missing } = bindNamespaces(config, resolveIds())
+
+  let ids
+  try {
+    ids = resolveIds()
+  } catch (error) {
+    const { config: stripped, dropped } = dropUnboundNamespaces(config)
+    console.warn(`bind-kv: WARNING could not resolve KV namespaces (${error.message.split('\n')[0]})`)
+    console.warn(`bind-kv: WARNING deploying WITHOUT binding(s) ${dropped.join(', ')}; the order screens will answer 準備中 until KV is wired`)
+    writeFileSync(CONFIG_PATH, `${JSON.stringify(stripped, null, 2)}\n`)
+    return
+  }
+
+  const { config: bound, missing } = bindNamespaces(config, ids)
   if (missing.length > 0) {
     throw new Error(`bind-kv: no namespace title known for binding(s) ${missing.join(', ')}`)
   }

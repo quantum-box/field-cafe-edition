@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { bindNamespaces } from './bind-kv.mjs'
+import { bindNamespaces, dropUnboundNamespaces } from './bind-kv.mjs'
 
 describe('bind-kv', () => {
   it('replaces only placeholder ids, by the title known for the binding', () => {
@@ -27,5 +27,16 @@ describe('bind-kv', () => {
       {},
     )
     expect(missing).toEqual(['UNKNOWN'])
+  })
+
+  it('drops only the bindings still on a placeholder when they cannot be resolved', () => {
+    const { config, dropped } = dropUnboundNamespaces({
+      kv_namespaces: [
+        { binding: 'PUBLIC_ORDER_SESSIONS', id: 'replace-with-the-public-order-sessions-namespace-id' },
+        { binding: 'OTHER', id: 'already-real' },
+      ],
+    })
+    expect(config.kv_namespaces).toEqual([{ binding: 'OTHER', id: 'already-real' }])
+    expect(dropped).toEqual(['PUBLIC_ORDER_SESSIONS'])
   })
 })

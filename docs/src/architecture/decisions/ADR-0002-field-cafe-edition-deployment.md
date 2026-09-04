@@ -124,7 +124,10 @@ custom domain を付ける」になる。Cloud App が存在しないと後ろ�
   決定8 のドメインを保つため、Cloud App 名を `fieldcafe-api` / `fieldcafe` にした。
 - **`rust_server` のランナーは build command の `--bin` 名を
   `<target>/aarch64-unknown-linux-gnu/release/` から拾う。** パッケージ名ではなく
-  バイナリ名（`field-cafe-api`）を指し、`--target aarch64-unknown-linux-gnu` を明示する。
+  バイナリ名（`field-cafe-api`）を指す。ランナーは x86_64 で aarch64 のクロスリンカを
+  持たないので、`cargo build --target aarch64-unknown-linux-gnu` は `ring` の C コードで
+  止まる。tachyonfield と同じくビルダーイメージの `cargo lambda build --arm64`（内部で
+  zig）を使う。出力は通常の `target/aarch64-unknown-linux-gnu/release/` に落ちる。
 - **install/build は `rootDirectory` で実行される。** Worker の lockfile は npm workspace
   の根（`web/`）にあるので `npm --prefix ../.. ci` にした。`vite build` が
   `.wrangler/deploy/config.json` を書き、ランナーの `wrangler deploy` はそれ経由で
@@ -139,3 +142,9 @@ custom domain を付ける」になる。Cloud App が存在しないと後ろ�
   が `vite build` の直後に、配備と同じ `CLOUDFLARE_API_TOKEN` で namespace を**タイトルで引き
   （無ければ一度だけ作り）**、`wrangler deploy` が読む `dist/server/wrangler.json` に id を
   書く。committed なファイルに環境ごとの id を置く据わりの悪さも、これで消えた。
+- ただし初回の配備では、配備用の `CLOUDFLARE_API_TOKEN` に KV の読み取り権限が無く
+  （`wrangler kv namespace list` が `Authentication error [code: 10000]`）、id を引けなかった。
+  `bind-kv.mjs` はその場合、警告を出して binding を外した config で配備を通す。Worker は
+  事前受付（`/r/*`）を配信し、注文画面は「注文サービスが準備中です」を返す。**公開注文を
+  動かすには、プラットフォーム側で配備トークンに KV の read/write を付けるか、配備先
+  アカウントの namespace id を渡す手段が要る**（tachyon-apps への依頼事項）。
