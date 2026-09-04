@@ -10,7 +10,7 @@
 //! このアプリが MySQL へ保存する。ただし来場したお客さま本体は保存せず、
 //! Field の顧客台帳を参照する。
 //!
-//! 認証を要求しないのは `/healthz` と `/v1/public/*` だけである。後者は
+//! 認証を要求しないのは `/healthz`（と同じ中身の `/health`）と `/v1/public/*` だけである。後者は
 //! スマートフォンからの事前受付（ADR-0004）で、URL のテナントが実在するかを
 //! Field に確かめるだけで、Field の台帳にも自前の `receptions` にも書かない。
 
@@ -86,6 +86,8 @@ pub fn app(state: AppState) -> Router {
 pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -> Router {
     Router::new()
         .route("/healthz", get(health))
+        // Tachyon の配備は既定で `/health` を疎通確認に叩く（ADR-0002 追記）。中身は同じ。
+        .route("/health", get(health))
         // 中身は静的だが、他のスタッフ経路と同じ検証を通す（ADR-0003）。
         .route("/v1/reception-form", get(reception_form))
         .route(
