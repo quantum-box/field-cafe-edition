@@ -11,7 +11,10 @@ spec:
     # 受付・顧客・ダッシュボード・メニュー管理・注文キューを出す。desktop
     # (Tauri) の接続先。`framework: rust_server` は Lambda Web Adapter の
     # 後ろで素の axum をそのまま動かすので、Lambda 用のコードは要らない。
-    - name: field-cafe-api
+    # 本番 URL は Cloud App 名から `https://<name>.txcloud.app` で決まる（txcloud.app
+    # はカスタムドメインとして付けられない）。ADR-0002 決定8 のドメインに合わせて
+    # 名前を fieldcafe-api / fieldcafe にしてある。
+    - name: fieldcafe-api
       repository:
         url: https://github.com/quantum-box/field-cafe-edition
         owner: quantum-box
@@ -28,9 +31,11 @@ spec:
         - tachyon.yml
       build:
         runnerBackend: kubernetes_kata
-        command: cargo build --release
+        # ランナーは `--bin` の名前を aarch64 の release ディレクトリから拾って
+        # Lambda に詰める。パッケージ名（field-cafe-edition）ではなくバイナリ名。
+        command: cargo build --release --bin field-cafe-api --target aarch64-unknown-linux-gnu
         package: field-cafe-edition
-        binary: field-cafe-edition
+        binary: field-cafe-api
       # 愛犬と来場受付だけを持つ。お客さま本体は Field の顧客台帳にある。
       provisionedDatabase:
         provider: tidb
@@ -59,7 +64,7 @@ spec:
     # ── 公開注文アプリ（QR・キオスク）───────────────────────────────────
     # TanStack Start の SSR Worker。ブラウザの __Host- cookie を終端し、
     # Field の session token をサーバ側に持つ BFF（ADR-0001）。
-    - name: field-cafe-public-order
+    - name: fieldcafe
       repository:
         url: https://github.com/quantum-box/field-cafe-edition
         owner: quantum-box
@@ -74,9 +79,13 @@ spec:
         - tachyon.yml
       build:
         runnerBackend: kubernetes_kata
-        installCommand: npm --prefix web ci
-        command: npm --prefix web run build
-        outputDirectory: web/apps/public-order/dist/server/wrangler.json
+        # コマンドは rootDirectory（web/apps/public-order）で実行される。lockfile は
+        # npm workspace の根（web/）にあるので、そこを --prefix で指す。
+        installCommand: npm --prefix ../.. ci
+        # `vite build` が .wrangler/deploy/config.json を書き、ランナーの
+        # `wrangler deploy` はそれ経由で dist/server/wrangler.json を読む。
+        command: npm --prefix ../.. run build
+        outputDirectory: dist/server
         nodeVersion: "24"
       envVars:
         # 初回の配備からこちらを使う。旧実装へ戻すための店舗トークンは

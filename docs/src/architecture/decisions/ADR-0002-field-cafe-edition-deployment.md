@@ -116,3 +116,26 @@ KV namespace の払い出しが要らなくなる。ブラウザは暗号文し�
 
 配備の順序は「Cloud App を作る → KV を払い出す → `wrangler.jsonc` に id を入れる →
 custom domain を付ける」になる。Cloud App が存在しないと後ろの3つはどれも実行できない。
+
+## 追記（2026-09-04）: 初回配備で分かったこと
+
+- **`*.txcloud.app` はカスタムドメインとして付けられない**（`txcloud.app domains are
+  reserved`）。本番 URL は Cloud App 名から `https://<name>.txcloud.app` で決まる。
+  決定8 のドメインを保つため、Cloud App 名を `fieldcafe-api` / `fieldcafe` にした。
+- **`rust_server` のランナーは build command の `--bin` 名を
+  `<target>/aarch64-unknown-linux-gnu/release/` から拾う。** パッケージ名ではなく
+  バイナリ名（`field-cafe-api`）を指し、`--target aarch64-unknown-linux-gnu` を明示する。
+- **install/build は `rootDirectory` で実行される。** Worker の lockfile は npm workspace
+  の根（`web/`）にあるので `npm --prefix ../.. ci` にした。`vite build` が
+  `.wrangler/deploy/config.json` を書き、ランナーの `wrangler deploy` はそれ経由で
+  `dist/server/wrangler.json` を読む。
+- **GitHub 接続の許可リポジトリ**にこのリポジトリを足す必要があった
+  （`tachyon iac connections set-allowed-repositories`）。
+- KV namespace は `POST /v1/apps/{app_id}/kv` で払い出せる
+  （`kv_01m1nfze2npx14edan0mmek39w`、binding `PUBLIC_ORDER_SESSIONS`）。ただし API が
+  返すのは Tachyon 側の id で、`wrangler.jsonc` に要る **Cloudflare 側の namespace id は
+  返さない**うえ、配備先のアカウント（Quantum Box）にその namespace は見当たらなかった。
+  そこで決定6 の「配備後に手で id を入れる」はやめ、`web/apps/public-order/scripts/bind-kv.mjs`
+  が `vite build` の直後に、配備と同じ `CLOUDFLARE_API_TOKEN` で namespace を**タイトルで引き
+  （無ければ一度だけ作り）**、`wrangler deploy` が読む `dist/server/wrangler.json` に id を
+  書く。committed なファイルに環境ごとの id を置く据わりの悪さも、これで消えた。
