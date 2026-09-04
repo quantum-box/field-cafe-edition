@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "field-cafe-public-order",
+  "name": "fieldcafe",
   "compatibility_date": "2026-08-26",
   "compatibility_flags": ["nodejs_compat"],
   "main": "@tanstack/react-start/server-entry",
@@ -24,10 +24,12 @@
   // Holds the Field session token behind the browser's __Host- cookie, so the
   // token itself never reaches the browser. Only read by the "field" backend.
   //
-  // 払い出しは Tachyon 側で行う。Cloud App を作ったあとに
-  //   POST /v1/apps/{app_id}/kv  {"name": "...", "binding_name": "PUBLIC_ORDER_SESSIONS"}
-  // を叩き、返る id で下の placeholder を置き換える。CloudApps manifest では
-  // 宣言できない（binding は d1Databases と r2Buckets のみ）。ADR-0002 を参照。
+  // The id here is a placeholder on purpose. It differs per Cloudflare account,
+  // and the platform's KV provisioning API answers with its own id rather than
+  // Cloudflare's, so `scripts/bind-kv.mjs` runs after `vite build` and writes
+  // the real id (looked up — or created once — by title with the deploy
+  // credentials) into dist/server/wrangler.json, which is what `wrangler
+  // deploy` reads. See ADR-0002 の追記 (2026-09-04).
   "kv_namespaces": [
     {
       "binding": "PUBLIC_ORDER_SESSIONS",
