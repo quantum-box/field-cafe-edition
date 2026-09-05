@@ -142,7 +142,9 @@ spec:
         # コマンドは rootDirectory（desktop）で実行される。lockfile もそこにある。
         installCommand: npm ci
         command: npm run build
-        outputDirectory: dist
+        # `wrangler pages deploy` に渡る出力先は、rootDirectory ではなく
+        # リポジトリの根から見た位置で書く（tachyon-apps の platform-ui と同じ）。
+        outputDirectory: desktop/dist
         nodeVersion: "24"
       envVars:
         # Vite の VITE_ 変数はビルド時に埋め込まれる。実行時の差し替えはできない。
