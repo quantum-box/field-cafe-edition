@@ -261,3 +261,38 @@ KV の binding が本番で通り（tachyon-apps PLT-4202）、「Field Cafe 検
 
 検証: `cargo fmt --check`、`cargo clippy --all-targets -D warnings`、`cargo test`、
 Worker の `npm run cf-typegen` / `test` / `typecheck` / `build`。
+
+## スタッフ端末の注文が本番で通らない（2026-09-06）
+
+配備後の本番確認で、管理コンソール（`fieldcafe-console.txcloud.app`）の注文系画面が
+メニューを読めないことが分かった。画面には Field からの応答がそのまま出る。
+
+```
+PermissionDenied: Route is unavailable until its authorization policy is configured
+```
+
+原因は Field 側にある。`apps/api/src/route_authorization.rs` で `/v1/storekit/` 配下は
+`reviewed_storekit_action` に載った path だけが `Policy(action)` になり、残りは catch-all で
+`Quarantined` に落ちる。その一覧に商品カタログとカートが無いため、次の4つが誰からも
+呼べない。PLT-3424「Enforce fail-closed route authorization」(tachyonfield#1037,
+2026-08-14) で入った分類漏れである。
+
+| method | path | このアプリでの用途 |
+| --- | --- | --- |
+| GET | `/v1/storekit/products` | `GET /v1/menu`（注文画面のメニュー） |
+| GET | `/v1/storekit/categories` | 同上 |
+| GET | `/v1/storekit/products/{id}/selections` | 選択肢シート |
+| POST | `/v1/storekit/carts`、`/v1/storekit/checkout_sessions` | スタッフ代理入力の注文確定 |
+
+動いている画面との差もこれで説明がつく。メニュー管理は ERP の `/v1/order/products`、
+注文状況は `storekit/orders`、顧客管理は `storekit/customers` で、いずれも action がある。
+公開注文（QR・キオスク）は `/v1/public/storefront/…` の public cohort なので影響しない。
+
+**アプリ側では回避しない。** public cohort に同じ内容の読み取りはあるが、そちらの
+checkout は `POST /v1/public/order-sessions` が前提で、注文エントリーポイントの公開
+トークンを持たないスタッフ端末は通せない。無理に寄せるとスタッフの注文がゲストの注文と
+区別できなくなり、`order_entry_mode` の意味が消える。
+
+- [tachyonfield#1320](https://github.com/quantum-box/tachyonfield/issues/1320)
+  storekit の商品・カテゴリ・カート・チェックアウトが fail-closed 隔離のままで、
+  スタッフ端末から注文できない。
