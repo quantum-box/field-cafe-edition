@@ -744,9 +744,9 @@ async fn adding_a_menu_item_sends_fields_two_storefront_switches() {
     assert_eq!(call.body["status"], "ACTIVE");
     assert_eq!(call.body["publicationStatus"], "PUBLIC");
     assert_eq!(call.body["listPrice"], 480);
-    assert_eq!(call.body["billingCycle"], "ONE_TIME");
-    // Field は publishable な kind でなければ PUBLIC を受け付けない。
+    // Field は publishable な形でなければ PUBLIC を受け付けない。
     assert_eq!(call.body["kind"], "PRODUCT");
+    assert_eq!(call.body["billingCycle"], "ONCE");
 }
 
 /// ブラウザから使うコンソール（ADR-0005）は、どの店舗として操作するかを
