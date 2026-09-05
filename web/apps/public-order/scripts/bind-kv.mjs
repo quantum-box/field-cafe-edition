@@ -2,22 +2,22 @@
 /**
  * Fill in the KV namespace id the Worker is deployed with.
  *
- * `wrangler.jsonc` cannot carry a real id: it differs per Cloudflare account,
- * and the platform API that provisions a namespace answers with its own id,
- * not Cloudflare's (ADR-0002 追記). The build and the deploy run with the same
- * `CLOUDFLARE_API_TOKEN`, so after `vite build` this script asks Cloudflare for
- * the namespace by title and writes its id into the generated
- * `dist/server/wrangler.json` — the file `wrangler deploy` actually reads.
- * A namespace that does not exist yet is created once, under that title.
+ * `wrangler.jsonc` cannot carry a real id: it differs per Cloudflare account
+ * (ADR-0002 追記). The build and the deploy run with the same
+ * `CLOUDFLARE_API_TOKEN`, which the platform grants the Workers KV Storage
+ * scopes, so after `vite build` this script asks Cloudflare for the namespace
+ * by title and writes its id into the generated `dist/server/wrangler.json` —
+ * the file `wrangler deploy` actually reads. A namespace that does not exist
+ * yet is created once, under that title.
  *
  * Without a token (a local build, CI's dry run) nothing is touched: the
  * placeholder stays and `wrangler deploy --dry-run` does not mind it.
  *
- * When the token cannot even list namespaces (the platform's deploy token has
- * no KV read scope today), the binding is dropped from the deploy config with
- * a loud warning rather than failing the build: a Worker without the session
- * store still serves the dog run pre-reception, and answers the order screens
- * with 「注文サービスが準備中です」 until KV is wired (ADR-0002 追記).
+ * When the token cannot even list namespaces (a deploy token without the KV
+ * scopes), the binding is dropped from the deploy config with a loud warning
+ * rather than failing the build: a Worker without the session store still
+ * serves the dog run pre-reception, and answers the order screens with
+ * 「注文サービスが準備中です」 until KV is wired (ADR-0002 追記).
  */
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -31,16 +31,54 @@ const TITLES = {
   PUBLIC_ORDER_SESSIONS: 'field-cafe-public-order-sessions',
 }
 
+/**
+ * Pure: the first complete JSON value in wrangler's output, ignoring the
+ * banner before it and any prose after it. `wrangler kv namespace list`
+ * prints bare JSON, but `create` follows its JSON with "add this to your
+ * config" instructions, which `JSON.parse` on the whole tail rejects.
+ */
+export function firstJsonValue(output) {
+  const start = [output.indexOf('['), output.indexOf('{')].filter((i) => i !== -1)
+  if (start.length === 0) return undefined
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = Math.min(...start); i < output.length; i++) {
+    const ch = output[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === '[' || ch === '{') depth++
+    else if (ch === ']' || ch === '}') {
+      depth--
+      if (depth === 0) return JSON.parse(output.slice(Math.min(...start), i + 1))
+    }
+  }
+  return undefined
+}
+
 function wrangler(args) {
   const output = execFileSync('npx', ['--yes', 'wrangler', ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'inherit'],
   })
-  const start = output.indexOf('[')
-  const objectStart = output.indexOf('{')
-  const first = start === -1 ? objectStart : objectStart === -1 ? start : Math.min(start, objectStart)
-  if (first === -1) throw new Error(`wrangler ${args.join(' ')} printed no JSON`)
-  return JSON.parse(output.slice(first))
+  const value = firstJsonValue(output)
+  if (value === undefined) throw new Error(`wrangler ${args.join(' ')} printed no JSON`)
+  return value
+}
+
+/** Pure: the ids by title from a `wrangler kv namespace list` result. */
+export function idsByTitle(listed) {
+  if (!Array.isArray(listed)) return {}
+  return Object.fromEntries(
+    listed
+      .filter((entry) => typeof entry?.title === 'string' && typeof entry?.id === 'string')
+      .map((entry) => [entry.title, entry.id]),
+  )
 }
 
 /** Pure: the config with every placeholder id replaced from `ids` by title. */
@@ -61,17 +99,17 @@ export function bindNamespaces(config, ids) {
 }
 
 function resolveIds() {
-  const listed = wrangler(['kv', 'namespace', 'list'])
-  const ids = Object.fromEntries(listed.map((entry) => [entry.title, entry.id]))
-  for (const title of Object.values(TITLES)) {
-    if (ids[title]) continue
+  let ids = idsByTitle(wrangler(['kv', 'namespace', 'list']))
+  const missing = Object.values(TITLES).filter((title) => !ids[title])
+  for (const title of missing) {
     console.log(`bind-kv: creating KV namespace "${title}"`)
-    const created = wrangler(['kv', 'namespace', 'create', title])
-    const id = created?.id ?? created?.namespace_id ?? created?.result?.id
-    if (typeof id !== 'string' || id === '') {
-      throw new Error(`bind-kv: could not read the id of the created namespace "${title}"`)
-    }
-    ids[title] = id
+    // The create output's shape has changed across wrangler versions, so the
+    // id is taken from a fresh list rather than from the create output.
+    wrangler(['kv', 'namespace', 'create', title])
+  }
+  if (missing.length > 0) ids = idsByTitle(wrangler(['kv', 'namespace', 'list']))
+  for (const title of missing) {
+    if (!ids[title]) throw new Error(`bind-kv: namespace "${title}" was created but is not listed`)
   }
   return ids
 }

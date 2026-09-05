@@ -25,11 +25,12 @@
   // token itself never reaches the browser. Only read by the "field" backend.
   //
   // The id here is a placeholder on purpose. It differs per Cloudflare account,
-  // and the platform's KV provisioning API answers with its own id rather than
-  // Cloudflare's, so `scripts/bind-kv.mjs` runs after `vite build` and writes
-  // the real id (looked up — or created once — by title with the deploy
-  // credentials) into dist/server/wrangler.json, which is what `wrangler
-  // deploy` reads. See ADR-0002 の追記 (2026-09-04).
+  // so `scripts/bind-kv.mjs` runs after `vite build` and writes the real id
+  // (looked up — or created once — by title with the deploy credentials) into
+  // dist/server/wrangler.json, which is what `wrangler deploy` reads. The deploy
+  // token carries the Workers KV Storage scopes for this (tachyon-apps
+  // cluster/n1-aws/cloudflare_tokens.tf). See ADR-0002 の追記 (2026-09-04 /
+  // 2026-09-05).
   "kv_namespaces": [
     {
       "binding": "PUBLIC_ORDER_SESSIONS",

@@ -153,3 +153,43 @@ custom domain を付ける」になる。Cloud App が存在しないと後ろ�
   事前受付（`/r/*`）を配信し、注文画面は「注文サービスが準備中です」を返す。**公開注文を
   動かすには、プラットフォーム側で配備トークンに KV の read/write を付けるか、配備先
   アカウントの namespace id を渡す手段が要る**（tachyon-apps への依頼事項）。
+
+## 追記（2026-09-05）: KV の払い出しがプラットフォーム側で本物になる
+
+tachyon-apps 側の調査で、上の「namespace が配備先アカウントに見当たらない」の理由が
+分かった。`POST /v1/apps/{app_id}/kv` の実装（`KvProvider`）が本番でもモックのままで、
+Cloudflare にはどこにも namespace を作っていなかった。`kv_01m1nfze2npx14edan0mmek39w`
+は Tachyon 側の記録だけで、実体は無い。
+
+tachyon-apps の対応（taskdoc `cloud-app-kv-cloudflare-provider`）:
+
+- 配備用トークン（`cloudflare_account_token.pages`）に `Workers KV Storage Read/Write`
+  を足す。これで `bind-kv.mjs` の `wrangler kv namespace list` / `create` がそのまま通り、
+  タイトル `field-cafe-public-order-sessions` の namespace が配備先アカウントに作られて
+  binding に入る。**この配備には、トークン反映後の再ビルドが要る**
+  （`tachyon compute builds trigger`）。
+- `KvProvider` を Cloudflare 実装に置き換え、配備と同じ資格情報で namespace を作る。
+  `GET/POST /v1/apps/{app_id}/kv` の応答に Cloudflare 側の id
+  `provider_namespace_id` が入る。tachyon-api の本番デプロイ後に使えるようになる。
+
+同日、トークン反映後に本番を 2 回再ビルドした。1 回目（`bld_01m1qraahzxbdqgchd49z2pmy3`）
+は `wrangler kv namespace create` 自体は通って `field-cafe-public-order-sessions`
+（`f272bfa838714398af08f3e7c545f89b`）が作られたが、wrangler 4.100 の `create` は JSON の
+後ろに設定例の説明文を続けて出すため、`bind-kv.mjs` が JSON として読めず binding 無しで
+配備された。2 回目（`bld_01m1qrgwqn1dr79jv1cjsjd0pq`）は `list`（純粋な JSON）で id を引き、
+`env.PUBLIC_ORDER_SESSIONS (KV Namespace)` 付きで配備された。`bind-kv.mjs` は出力の最初の
+JSON 値だけを読み、`create` の後は `list` を引き直すように直した。配備後、Field の
+「Field Cafe 検証」テナントの QR エントリーポイントで `https://fieldcafe.txcloud.app/o/<token>`
+を開き、メニューが表示される（KV のセッション経由で Field API を呼べている）ことを確認した。
+
+このリポジトリ側の扱い:
+
+- namespace の正本は**タイトル**（`bind-kv.mjs` の `TITLES`）。トークン反映前にビルドが
+  走っても、従来どおり binding を外して配備を通す（ログに `bind-kv: WARNING` が出る）。
+- プラットフォーム API で払い出すのは必須ではなくなった。Tachyon 側にも記録を残したい
+  場合は、本番デプロイ後に `POST /v1/apps/{app_id}/kv` を `name:
+  field-cafe-public-order-sessions` / `binding_name: PUBLIC_ORDER_SESSIONS` で呼ぶ。
+  Cloudflare はアカウント内でタイトルの重複を許さないので、`bind-kv.mjs` が先に作って
+  いれば API 側が失敗する。その場合は API 経由の記録を諦めてよい。
+- 配備時に binding 名で `kv_namespaces[].id` をランナーが注入する仕組み（D1 相当）は
+  まだ無い。入ったら `bind-kv.mjs` は不要になる。
