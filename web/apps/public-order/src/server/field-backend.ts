@@ -86,8 +86,6 @@ export function fieldOrderingBackend(): OrderingBackend {
   }
 
   return {
-    name: 'field',
-
     async entryPoint(publicToken: string): Promise<OrderEntryPoint> {
       return normalizeEntry(
         await call(`/v1/public/order-entry-points/${encodeURIComponent(publicToken)}`),

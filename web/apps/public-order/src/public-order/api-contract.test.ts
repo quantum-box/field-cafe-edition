@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  normalizeEntry,
-  normalizeMenu,
-  sanitizeSessionSetCookie,
-} from './api-contract'
+import { normalizeEntry, normalizeMenu } from './api-contract'
 
 describe('public order API contract normalization', () => {
   it('keeps only display-safe entry point fields', () => {
@@ -40,23 +36,5 @@ describe('public order API contract normalization', () => {
       categories: [{ id: 'drink', name: 'ドリンク' }],
       items: [{ id: 'pd_latte', name: 'ラテ', description: null, price: 560, categoryId: 'drink' }],
     })
-  })
-})
-
-describe('session cookie forwarding', () => {
-  it('forwards only the host-scoped session cookie and enforces safe attributes', () => {
-    expect(
-      sanitizeSessionSetCookie(
-        '__Host-field_order_session=opaque; Path=/; Secure; HttpOnly; SameSite=Lax; Domain=evil.example',
-      ),
-    ).toBeNull()
-
-    expect(
-      sanitizeSessionSetCookie('__Host-field_order_session=opaque; Path=/; HttpOnly'),
-    ).toBe('__Host-field_order_session=opaque; Path=/; HttpOnly; Secure; SameSite=Lax')
-  })
-
-  it('does not reflect unrelated upstream cookies', () => {
-    expect(sanitizeSessionSetCookie('tracking=1; Path=/')).toBeNull()
   })
 })

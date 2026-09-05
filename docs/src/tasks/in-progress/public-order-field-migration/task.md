@@ -240,3 +240,24 @@ Field 側の不足 5 件（#1135〜#1139）はすべて完了していたが、C
 - Worker: Vitest 32 件、`tsc --noEmit`、production build。
 - desktop: Vitest 64 件（選択シート、差分併合、選択肢エディタを追加）、`tsc -b`、production build。
 - 実 Field API での通し確認は未実施。配備後にテスト店舗で行う。
+
+## cafe backend を畳む（2026-09-05）
+
+KV の binding が本番で通り（tachyon-apps PLT-4202）、「Field Cafe 検証」テナントの QR で
+注文確定・注文状況の再表示まで通ったのを受けて、戻し先として残していたものを外した。
+
+- Worker の `cafe-backend.ts`、切替変数 `FIELD_CAFE_ORDER_BACKEND`、`parseOrderBackend`、
+  Cafe API の cookie を転送するための `sanitizeSessionSetCookie` を削除。`orderingBackend()`
+  は常に Field 実装を返す。Cafe API 側の `/v1/public/order-*` は先に消えていたので、
+  `cafe` を選んでも動かない状態だった。
+- `tachyon.yml` / `wrangler.jsonc` / `.dev.vars.example` / README から切替変数と店舗
+  トークンの記述を外した。`FIELD_CAFE_API_BASE_URL` は事前受付（`/r/*`）が使うので残る。
+- `sales_channel_detail` の書き込みは**経路名だけ**にし、テーブル番号は Field の
+  `table_number` 列（tachyonfield#1138）へ送るようにした。完全に止められないのは、
+  storekit の checkout がスタッフの bearer に `order_entry_mode` を付けられない
+  （`order_entry: None` 固定）ため。読み取りは列を優先し、経路は detail、テーブル番号は
+  2026-09-05 より前の `staff/table:12` 形式からも読める。Field 側で staff の entry mode を
+  受けられるようになったら detail の書き込みも止める。
+
+検証: `cargo fmt --check`、`cargo clippy --all-targets -D warnings`、`cargo test`、
+Worker の `npm run cf-typegen` / `test` / `typecheck` / `build`。

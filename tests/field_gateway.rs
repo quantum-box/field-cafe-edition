@@ -468,7 +468,10 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
     // pickup lifecycle is what the kitchen works through.
     assert_eq!(checkout.body["payment_method"], "in_store");
     assert_eq!(checkout.body["fulfillment_method"], "pickup");
-    assert_eq!(checkout.body["sales_channel_detail"], "self/table:12");
+    // The route rides in the detail; the seat goes to Field's own column
+    // (tachyonfield#1138) instead of being folded in as `self/table:12`.
+    assert_eq!(checkout.body["sales_channel_detail"], "self");
+    assert_eq!(checkout.body["table_number"], "12");
 }
 
 /// The caller's own bearer is what Field sees. There is no store token behind

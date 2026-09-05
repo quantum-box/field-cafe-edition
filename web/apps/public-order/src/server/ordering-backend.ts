@@ -1,21 +1,19 @@
 /**
  * The port the public order screens are written against.
  *
- * There are two implementations. `cafe` is the original: the Field Cafe Axum
- * API owns the entry points, the guest session and the idempotency record, and
- * reaches Field with the store's own bearer. `field` is where this is going:
- * the Field API owns all three, this Worker holds the session token it hands
- * back, and no store bearer exists to be stolen.
+ * One implementation is left: the Field API owns the entry points, the guest
+ * session and the idempotency record, this Worker holds the session token it
+ * hands back, and no store bearer exists to be stolen. The original `cafe`
+ * backend — the Field Cafe Axum API reaching Field with the store's own
+ * bearer — was retired on 2026-09-05 once the Field path had carried live
+ * orders; the Cafe API no longer serves `/v1/public/order-*` at all.
  *
- * Both throw `PublicOrderApiError` and let the server functions decide what a
- * status means for the screen, so a 404 on a retired QR looks the same to the
- * router no matter which backend answered. That is what makes the switch in
- * `orderingBackend` safe to flip and, for a while, to flip back.
+ * The port stays because the server functions are written against it: they
+ * decide what a status means for the screen, so a 404 on a retired QR looks
+ * the same to the router whatever answered.
  *
  * See `docs/src/tasks/in-progress/public-order-field-migration/design.md`.
  */
-import { env } from 'cloudflare:workers'
-
 import type {
   Menu,
   Order,
@@ -23,8 +21,6 @@ import type {
   PlaceOrderInput,
   ProductSelections,
 } from '../public-order/api-contract'
-import { parseOrderBackend, type OrderBackendName } from '../public-order/field-contract'
-import { cafeOrderingBackend } from './cafe-backend'
 import { fieldOrderingBackend } from './field-backend'
 
 export interface StartedSession {
@@ -34,7 +30,6 @@ export interface StartedSession {
 }
 
 export interface OrderingBackend {
-  readonly name: OrderBackendName
   /** Display values for a printed token. Never returns an identifier. */
   entryPoint(publicToken: string): Promise<OrderEntryPoint>
   /** Starts a guest session and puts the browser cookie on the response. */
@@ -59,7 +54,5 @@ export interface OrderingBackend {
  * it.
  */
 export function orderingBackend(): OrderingBackend {
-  return parseOrderBackend(env.FIELD_CAFE_ORDER_BACKEND) === 'field'
-    ? fieldOrderingBackend()
-    : cafeOrderingBackend()
+  return fieldOrderingBackend()
 }

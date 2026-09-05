@@ -52,8 +52,9 @@ mise run setup
 ## 設定
 
 `.env.example` と `desktop/.env.example` をそれぞれ `.env` へ複写して埋めます。
-API 側は接続先の Field、テナント (`FIELD_CAFE_OPERATOR_ID`)、お客さまの注文に使う
-店舗トークン (`FIELD_CAFE_STORE_TOKEN`) を指定します。未設定のままでも起動しますが、
+API 側は接続先の Field とテナント (`FIELD_CAFE_OPERATOR_ID`) を指定します。店舗
+トークンは持ちません。スタッフの操作は本人の Tachyon 資格情報で、お客さまの注文は
+Field が発行する session token で Field へ届きます。未設定のままでも起動しますが、
 メニュー・注文・顧客の画面は「TACHYON Field に接続できません」と表示します。
 
 受付の保存先は `FIELD_CAFE_DATABASE_URL`（無ければ `DATABASE_URL`）から読みます。
@@ -93,9 +94,11 @@ mise run check
 個別には `api:test`、`desktop:test`、`desktop:build`、`public-order:test`、
 `public-order:build`、`tauri:check` を利用できます。
 
-公開注文のローカルURLは `http://127.0.0.1:5174/o/<publicToken>` です。API側の
-`FIELD_CAFE_ORDER_ENTRY_POINTS` と、Worker側の
-`web/apps/public-order/.dev.vars`（`FIELD_CAFE_API_BASE_URL`）を設定してください。
+公開注文のローカルURLは `http://127.0.0.1:5174/o/<publicToken>` です。`<publicToken>`
+は Field の注文エントリーポイント（`tachyon-field-api` の `/v1/field/order-entry-points`）
+が発行する QR トークンで、Worker は Field の公開注文 API を直接呼びます。接続先は
+`web/apps/public-order/.dev.vars`（`TACHYON_FIELD_API_BASE_URL`。事前受付用に
+`FIELD_CAFE_API_BASE_URL`）で設定してください。
 
 API の統合テストは実際の MySQL を使います。`FIELD_CAFE_TEST_DATABASE_URL` が
 未設定のときはスキップするため、`mise run api:test` から実行するか、

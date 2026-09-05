@@ -189,6 +189,7 @@ impl FieldClient {
             "fulfillment_method": "pickup",
             "sales_channel": "physical_store",
             "sales_channel_detail": input.sales_channel_detail,
+            "table_number": input.table_number,
             "customer_name": input.customer_name,
         });
         self.request(Method::POST, CHECKOUT_PATH, credentials, Some(body))
@@ -563,10 +564,14 @@ impl OrderTransition {
 pub struct CheckoutInput<'a> {
     pub cart_id: &'a str,
     pub customer_name: Option<&'a str>,
-    /// Where the order was taken. Field has no dine-in fulfillment and no table
-    /// field, so the table number rides here as `table:12`; the staff queue
-    /// reads it back out. See the design note for the Field-side issue.
+    /// Which route took the order: `self`, `staff` or `kiosk`. The storekit
+    /// checkout has no way to state an entry mode for a staff bearer (Field
+    /// resolves `order_entry_mode` only behind a public entry point), so the
+    /// route still rides here until it does. The seat no longer does.
     pub sales_channel_detail: Option<&'a str>,
+    /// Seat a dine-in order is served to (tachyonfield#1138). A column of its
+    /// own on Field's side; this app used to fold it into the detail above.
+    pub table_number: Option<&'a str>,
 }
 
 /// One cart line as the guest chose it: ids and a note, never a price.

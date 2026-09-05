@@ -193,3 +193,5 @@ JSON 値だけを読み、`create` の後は `list` を引き直すように直�
   いれば API 側が失敗する。その場合は API 経由の記録を諦めてよい。
 - 配備時に binding 名で `kv_namespaces[].id` をランナーが注入する仕組み（D1 相当）は
   まだ無い。入ったら `bind-kv.mjs` は不要になる。
+- 同日、決定4 の切替変数 `FIELD_CAFE_ORDER_BACKEND` と `cafe` backend を撤去した。
+  公開注文は Field 直呼びだけになり、`tachyon.yml` の envVars からも外した。

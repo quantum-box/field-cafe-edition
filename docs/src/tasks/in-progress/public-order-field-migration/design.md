@@ -13,6 +13,9 @@
 既定は `cafe`。Worker 変数 `FIELD_CAFE_ORDER_BACKEND` に `field` と明記したときだけ
 切り替わる。誤記・未設定はすべて `cafe` に落ちる。
 
+> **2026-09-05 追記**: `cafe` backend と切替変数は撤去した。本番は初回配備から `field`
+> で、戻し先の Cafe API 側 `/v1/public/order-*` も既に無い。以降この節は経緯の記録。
+
 Rust 側に port を置かなかったのは、置けなかったからである。Field の session token を
 cookie と対応づけて保持する場所が必要になり、それは Cafe の DB になる。つまり
 「Cafe の暫定3テーブルを消す」という移行の目的が、port の置き場所そのものによって

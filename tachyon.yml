@@ -102,15 +102,12 @@ spec:
         outputDirectory: dist/server
         nodeVersion: "24"
       envVars:
-        # 初回の配備からこちらを使う。旧実装へ戻すための店舗トークンは
-        # そもそも本番に存在しないので、既定の cafe は選べない。
-        - name: FIELD_CAFE_ORDER_BACKEND
-          value: field
+        # 注文画面が直接呼ぶ Field の公開注文 API。店舗トークンは持たず、Field が
+        # 発行する session token を KV に置いて使う（ADR-0001）。
         - name: TACHYON_FIELD_API_BASE_URL
           value: https://tachyon-field-api.txcloud.app
-        # スタッフ API（ADR-0002 決定8）。cafe backend の注文経路と、どちらの
-        # backend でも使うドッグラン事前受付（/r/{tenant_id}、ADR-0004）が
-        # ここへ届く。
+        # スタッフ API（ADR-0002 決定8）。ドッグラン事前受付（/r/{tenant_id}、
+        # ADR-0004）がここへ届く。注文経路は 2026-09-05 に Field 直呼びへ一本化した。
         - name: FIELD_CAFE_API_BASE_URL
           value: https://fieldcafe-api.txcloud.app
       # NOTE: PUBLIC_ORDER_SESSIONS の KV namespace はこのマニフェストでは
