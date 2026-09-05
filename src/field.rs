@@ -781,12 +781,17 @@ pub struct OptionInput {
     pub price_delta: i64,
 }
 
-/// Field が店頭へ出せる `kind`。`PLAN` / `PRODUCT` / `OPTION` / `SOFTWARE` /
-/// `API_SERVICE` のどれかでないと `publicationStatus: PUBLIC` を受け付けない
-/// （`kind must be one of … to publish this product`）。カフェの一品は
-/// `PRODUCT` である。在庫の持ち方を表す `STOCK` を送っていたので、公開に
-/// したメニューは1件も登録できなかった。
+// Field が店頭へ出せる商品の形。`publicationStatus: PUBLIC` を受け付ける
+// 組み合わせは決まっていて、外れると `… must be one of … to publish this
+// product` で断られる。カフェの一品は、その場で買い切る `PRODUCT` である。
+//
+// もともと `STOCK` と `ONE_TIME`——在庫と課金の言葉としては自然だが、どちらも
+// publishable の一覧に無い値——を送っていたので、公開にしたメニューは1件も
+// 登録できなかった。
+/// `PLAN` / `PRODUCT` / `OPTION` / `SOFTWARE` / `API_SERVICE` のどれか。
 const MENU_ITEM_KIND: &str = "PRODUCT";
+/// `MONTHLY` / `YEARLY` / `WEEKLY` / `DAILY` / `ONCE` / `USAGE_BASED` のどれか。
+const MENU_ITEM_BILLING_CYCLE: &str = "ONCE";
 
 fn create_menu_item_body(input: &MenuItemInput) -> Value {
     let mut body = json!({
@@ -794,7 +799,7 @@ fn create_menu_item_body(input: &MenuItemInput) -> Value {
         "description": input.description,
         "status": "ACTIVE",
         "kind": MENU_ITEM_KIND,
-        "billingCycle": "ONE_TIME",
+        "billingCycle": MENU_ITEM_BILLING_CYCLE,
         "listPrice": input.price,
         "category": input.category,
         "publicationStatus": publication_status(input.published),
@@ -811,13 +816,15 @@ fn update_menu_item_body(input: &MenuItemInput) -> Value {
         "category": input.category,
         "publicationStatus": publication_status(input.published),
     });
-    // 直せない行を残さないための一手。非公開でなら `STOCK` のままでも作れて
-    // しまうので、この修正より前に登録された行は「公開する」を押しても同じ
-    // 理由で断られ、画面からは直しようがない。公開するときだけ `kind` を
-    // 添えて、その場で publishable な形にする——非公開に戻すだけの保存では
-    // 触らない。
+    // 直せない行を残さないための一手。非公開でなら publishable でない値のまま
+    // でも作れてしまうので、この修正より前に登録された行は「公開する」を押して
+    // も同じ理由で断られ、画面からは直しようがない。公開するときだけ添えて、
+    // その場で publishable な形にする——非公開に戻すだけの保存では触らない
+    // （同じテナントの `/v1/order/products` に他のアプリが持つ行を、この画面が
+    // 勝手に作り変えないため）。
     if input.published {
         body["kind"] = Value::String(MENU_ITEM_KIND.to_owned());
+        body["billingCycle"] = Value::String(MENU_ITEM_BILLING_CYCLE.to_owned());
     }
     attach_option_groups(&mut body, input);
     body
@@ -900,9 +907,10 @@ mod tests {
         assert_eq!(body["status"], "ACTIVE");
         assert_eq!(body["publicationStatus"], "PUBLIC");
         assert_eq!(body["listPrice"], 480);
-        // `STOCK` は publishable ではない。公開したメニューが1件も登録
-        // できなかった理由がこれである。
+        // `STOCK` も `ONE_TIME` も publishable の一覧に無い。公開したメニューが
+        // 1件も登録できなかった理由がこれである。
         assert_eq!(body["kind"], "PRODUCT");
+        assert_eq!(body["billingCycle"], "ONCE");
     }
 
     fn plain_input(option_groups: Option<Vec<OptionGroupInput>>) -> MenuItemInput {
@@ -1028,14 +1036,15 @@ mod tests {
         assert_eq!(body["publicationStatus"], "PRIVATE");
         // An update must not resurrect an archived item by re-sending status.
         assert!(body.get("status").is_none());
-        // 非公開にするだけなら kind は Field の判断に任せる。
+        // 非公開にするだけなら、商品の形は Field の判断に任せる。
         assert!(body.get("kind").is_none());
+        assert!(body.get("billingCycle").is_none());
     }
 
-    /// この修正より前に `STOCK` で登録された行を、画面から公開できるように
-    /// する。添えないと Field は同じ理由で断り、直す手立てが無くなる。
+    /// この修正より前に publishable でない値で登録された行を、画面から公開
+    /// できるようにする。添えないと Field は同じ理由で断り、直す手立てが無くなる。
     #[test]
-    fn publishing_an_older_row_repairs_its_kind() {
+    fn publishing_an_older_row_repairs_its_shape() {
         let body = update_menu_item_body(&MenuItemInput {
             name: "季節のタルト".to_owned(),
             description: None,
@@ -1047,6 +1056,7 @@ mod tests {
 
         assert_eq!(body["publicationStatus"], "PUBLIC");
         assert_eq!(body["kind"], "PRODUCT");
+        assert_eq!(body["billingCycle"], "ONCE");
     }
 
     #[test]
