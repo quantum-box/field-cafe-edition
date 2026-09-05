@@ -257,7 +257,9 @@ KV の binding が本番で通り（tachyon-apps PLT-4202）、「Field Cafe 検
   storekit の checkout がスタッフの bearer に `order_entry_mode` を付けられない
   （`order_entry: None` 固定）ため。読み取りは列を優先し、経路は detail、テーブル番号は
   2026-09-05 より前の `staff/table:12` 形式からも読める。Field 側で staff の entry mode を
-  受けられるようになったら detail の書き込みも止める。
+  受けられるようになったら detail の書き込みも止める。これは
+  [tachyonfield#1321](https://github.com/quantum-box/tachyonfield/issues/1321)
+  として起票した。
 
 検証: `cargo fmt --check`、`cargo clippy --all-targets -D warnings`、`cargo test`、
 Worker の `npm run cf-typegen` / `test` / `typecheck` / `build`。
@@ -296,3 +298,7 @@ checkout は `POST /v1/public/order-sessions` が前提で、注文エントリ�
 - [tachyonfield#1320](https://github.com/quantum-box/tachyonfield/issues/1320)
   storekit の商品・カテゴリ・カート・チェックアウトが fail-closed 隔離のままで、
   スタッフ端末から注文できない。
+- [tachyonfield#1321](https://github.com/quantum-box/tachyonfield/issues/1321)
+  storekit の checkout がスタッフ経路の `order_entry_mode` を受け取れず、注文の
+  出所を列で区別できない。#1320 が解けた後に残る穴で、`sales_channel_detail` への
+  書き込みを止められない理由でもある。
