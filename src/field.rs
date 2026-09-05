@@ -781,12 +781,19 @@ pub struct OptionInput {
     pub price_delta: i64,
 }
 
+/// Field が店頭へ出せる `kind`。`PLAN` / `PRODUCT` / `OPTION` / `SOFTWARE` /
+/// `API_SERVICE` のどれかでないと `publicationStatus: PUBLIC` を受け付けない
+/// （`kind must be one of … to publish this product`）。カフェの一品は
+/// `PRODUCT` である。在庫の持ち方を表す `STOCK` を送っていたので、公開に
+/// したメニューは1件も登録できなかった。
+const MENU_ITEM_KIND: &str = "PRODUCT";
+
 fn create_menu_item_body(input: &MenuItemInput) -> Value {
     let mut body = json!({
         "name": input.name,
         "description": input.description,
         "status": "ACTIVE",
-        "kind": "STOCK",
+        "kind": MENU_ITEM_KIND,
         "billingCycle": "ONE_TIME",
         "listPrice": input.price,
         "category": input.category,
@@ -804,6 +811,14 @@ fn update_menu_item_body(input: &MenuItemInput) -> Value {
         "category": input.category,
         "publicationStatus": publication_status(input.published),
     });
+    // 直せない行を残さないための一手。非公開でなら `STOCK` のままでも作れて
+    // しまうので、この修正より前に登録された行は「公開する」を押しても同じ
+    // 理由で断られ、画面からは直しようがない。公開するときだけ `kind` を
+    // 添えて、その場で publishable な形にする——非公開に戻すだけの保存では
+    // 触らない。
+    if input.published {
+        body["kind"] = Value::String(MENU_ITEM_KIND.to_owned());
+    }
     attach_option_groups(&mut body, input);
     body
 }
@@ -885,6 +900,9 @@ mod tests {
         assert_eq!(body["status"], "ACTIVE");
         assert_eq!(body["publicationStatus"], "PUBLIC");
         assert_eq!(body["listPrice"], 480);
+        // `STOCK` は publishable ではない。公開したメニューが1件も登録
+        // できなかった理由がこれである。
+        assert_eq!(body["kind"], "PRODUCT");
     }
 
     fn plain_input(option_groups: Option<Vec<OptionGroupInput>>) -> MenuItemInput {
@@ -1010,6 +1028,25 @@ mod tests {
         assert_eq!(body["publicationStatus"], "PRIVATE");
         // An update must not resurrect an archived item by re-sending status.
         assert!(body.get("status").is_none());
+        // 非公開にするだけなら kind は Field の判断に任せる。
+        assert!(body.get("kind").is_none());
+    }
+
+    /// この修正より前に `STOCK` で登録された行を、画面から公開できるように
+    /// する。添えないと Field は同じ理由で断り、直す手立てが無くなる。
+    #[test]
+    fn publishing_an_older_row_repairs_its_kind() {
+        let body = update_menu_item_body(&MenuItemInput {
+            name: "季節のタルト".to_owned(),
+            description: None,
+            price: 620,
+            category: None,
+            published: true,
+            option_groups: None,
+        });
+
+        assert_eq!(body["publicationStatus"], "PUBLIC");
+        assert_eq!(body["kind"], "PRODUCT");
     }
 
     #[test]
