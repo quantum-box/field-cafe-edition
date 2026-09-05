@@ -24,19 +24,6 @@ const NANODOLLARS_PER_JPY = 1_000_000
 /** Workers KV refuses a shorter expiry, so nothing may be stored for less. */
 export const MIN_SESSION_TTL_SECS = 60
 
-export type OrderBackendName = 'cafe' | 'field'
-
-/**
- * Which ordering backend this deployment talks to.
- *
- * Unset, misspelled, or anything but `field` means the Cafe API: the switch
- * has to be turned on deliberately, and a typo in a Worker variable must not
- * silently move a store's live orders onto an untried path.
- */
-export function parseOrderBackend(value: string | undefined | null): OrderBackendName {
-  return value?.trim().toLowerCase() === 'field' ? 'field' : 'cafe'
-}
-
 type JsonObject = Record<string, unknown>
 
 function objectValue(value: unknown): JsonObject {

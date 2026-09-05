@@ -2,8 +2,8 @@
 //!
 //! Both entry points — a guest's phone and a staff member's phone — produce the
 //! same Field consumer order: a cart, its items, then a checkout session paid
-//! at the counter. The only difference is who the bearer belongs to and what
-//! goes into `sales_channel_detail`.
+//! at the counter. The only difference is who the bearer belongs to and which
+//! route goes into `sales_channel_detail`.
 
 use axum::{
     extract::{Path, Query, State},
@@ -177,7 +177,11 @@ pub async fn place_order(
         state.field.add_cart_item(field, &cart.id, &line).await?;
     }
 
-    let channel_detail = encode_channel_detail(request.channel, request.table_number.as_deref());
+    let table_number = request
+        .table_number
+        .as_deref()
+        .map(str::trim)
+        .filter(|table| !table.is_empty());
     let order = state
         .field
         .checkout(
@@ -185,7 +189,10 @@ pub async fn place_order(
             &CheckoutInput {
                 cart_id: &cart.id,
                 customer_name: request.customer_name.as_deref(),
-                sales_channel_detail: Some(&channel_detail),
+                // The route alone. The seat has its own column on Field now,
+                // so it is no longer folded in as `staff/table:12`.
+                sales_channel_detail: Some(request.channel.as_str()),
+                table_number,
             },
         )
         .await?;
@@ -316,20 +323,13 @@ fn is_closed(status: &str) -> bool {
     CLOSED_STATUSES.contains(&status)
 }
 
-/// Field's consumer order has no dine-in fulfillment and no table field, so
-/// both facts ride in `sales_channel_detail` as `staff/table:12`. Keeping the
-/// encoding in one pair of functions is what makes it removable once Field
-/// carries the table itself.
-pub(crate) fn encode_channel_detail(channel: OrderChannel, table_number: Option<&str>) -> String {
-    match table_number
-        .map(str::trim)
-        .filter(|table| !table.is_empty())
-    {
-        Some(table) => format!("{}/table:{table}", channel.as_str()),
-        None => channel.as_str().to_owned(),
-    }
-}
-
+/// Reads the detail this app writes, and the one it used to write.
+///
+/// Until 2026-09-05 Field had no table column, so both the route and the seat
+/// rode in `sales_channel_detail` as `staff/table:12`. Orders from before
+/// then still carry that form, which is why the decoder keeps understanding
+/// it; new orders carry the route alone (`staff`) and the seat in Field's own
+/// `table_number` column.
 fn decode_channel_detail(detail: Option<&str>) -> (Option<String>, Option<String>) {
     let Some(detail) = detail else {
         return (None, None);
@@ -348,10 +348,10 @@ fn decode_channel_detail(detail: Option<&str>) -> (Option<String>, Option<String
 
 pub(crate) fn into_order_response(order: Order) -> OrderResponse {
     // Field carries the route and the seat as columns of their own now
-    // (PLT-3972). Prefer them; fall back to the encoding for rows written
-    // before that, and for a Field deployment that predates it. The write side
-    // is untouched here — old rows still need the encoding to be readable, so
-    // it stops being written only after this read has been live for a while.
+    // (PLT-3972). Prefer them; fall back to the detail for rows written
+    // before that. The route still has to be read out of the detail for
+    // staff orders, because the storekit checkout cannot state an entry mode
+    // for a staff bearer yet; the seat only for orders older than 2026-09-05.
     let (legacy_channel, legacy_table) =
         decode_channel_detail(order.sales_channel_detail.as_deref());
     let channel = order
@@ -465,22 +465,19 @@ mod tests {
         assert!(validate_cursor("2026-09-04T01:02:03Z&limit=1").is_err());
     }
 
+    /// Orders from before the seat had a column of its own on Field still
+    /// carry it folded into the detail, and must keep reading back.
     #[test]
-    fn a_table_number_survives_the_round_trip_through_field() {
-        let encoded = encode_channel_detail(OrderChannel::Staff, Some("12"));
-        assert_eq!(encoded, "staff/table:12");
-
-        let (channel, table) = decode_channel_detail(Some(&encoded));
+    fn an_older_detail_still_yields_the_table() {
+        let (channel, table) = decode_channel_detail(Some("staff/table:12"));
         assert_eq!(channel.as_deref(), Some("staff"));
         assert_eq!(table.as_deref(), Some("12"));
     }
 
+    /// What this app writes now: the route alone.
     #[test]
-    fn a_takeaway_order_carries_no_table() {
-        let encoded = encode_channel_detail(OrderChannel::SelfOrder, Some("   "));
-        assert_eq!(encoded, "self");
-
-        let (channel, table) = decode_channel_detail(Some(&encoded));
+    fn a_route_alone_decodes_without_a_table() {
+        let (channel, table) = decode_channel_detail(Some("self"));
         assert_eq!(channel.as_deref(), Some("self"));
         assert_eq!(table, None);
     }
@@ -537,8 +534,7 @@ mod tests {
         assert_eq!(staff.table_number, None);
     }
 
-    /// Orders placed before Field carried the columns still have to read back,
-    /// which is why the write side cannot stop yet.
+    /// Orders placed before Field carried the columns still have to read back.
     #[test]
     fn an_older_order_still_reads_out_of_the_encoding() {
         let response = into_order_response(field_order(None, None, Some("staff/table:12")));

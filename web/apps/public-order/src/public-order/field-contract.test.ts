@@ -10,20 +10,8 @@ import {
   normalizeFieldMenu,
   normalizeFieldOrder,
   normalizeFieldSelections,
-  parseOrderBackend,
   sessionTtlSeconds,
 } from './field-contract'
-
-describe('ordering backend selection', () => {
-  it('needs the switch to be thrown deliberately', () => {
-    expect(parseOrderBackend('field')).toBe('field')
-    expect(parseOrderBackend(' FIELD ')).toBe('field')
-    // A typo must not move a store's live orders onto the untried path.
-    expect(parseOrderBackend('feild')).toBe('cafe')
-    expect(parseOrderBackend(undefined)).toBe('cafe')
-    expect(parseOrderBackend('')).toBe('cafe')
-  })
-})
 
 describe("the Field API's entry point response", () => {
   it('reads the snake_case shape the Field API answers with', () => {

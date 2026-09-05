@@ -26,19 +26,16 @@ the governance-managed Cloudflare configuration; no credential is committed here
 
 ## Ordering backend
 
-`FIELD_CAFE_ORDER_BACKEND` selects which upstream owns the public order:
+The order screens talk to the Field API's `/v1/public/order-*` routes directly.
+This Worker terminates the browser's `__Host-` cookie and keeps the Field
+session token in the `PUBLIC_ORDER_SESSIONS` KV namespace, so the token never
+reaches the browser. `TACHYON_FIELD_API_BASE_URL` is the only upstream the
+order screens read; `FIELD_CAFE_API_BASE_URL` serves the dog run pre-reception
+routes (`/r/{tenant_id}`).
 
-- `cafe` (default) — the Field Cafe Axum API, which holds the entry points, the
-  guest session and the idempotency record, and reaches Field with the store's
-  own bearer.
-- `field` — the Field API's `/v1/public/order-*` routes, which hold all three.
-  This Worker terminates the browser's `__Host-` cookie and keeps the Field
-  session token in the `PUBLIC_ORDER_SESSIONS` KV namespace, so the token never
-  reaches the browser. That namespace and
-  `TACHYON_FIELD_API_BASE_URL` must be configured before selecting it.
-
-Anything other than `field` reads as `cafe`, so a typo cannot move live orders
-onto the new path. The migration this switch exists for is
+The original `cafe` backend (the Field Cafe Axum API reaching Field with the
+store's own bearer) and its `FIELD_CAFE_ORDER_BACKEND` switch were retired on
+2026-09-05. The migration is recorded in
 `docs/src/tasks/in-progress/public-order-field-migration`.
 
 ## Checks

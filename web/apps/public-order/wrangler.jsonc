@@ -9,20 +9,15 @@
     "head_sampling_rate": 1
   },
   "vars": {
-    // Which ordering backend this deployment talks to: "cafe" (the Field Cafe
-    // Axum API, the default) or "field" (the Field public ordering API).
-    // Anything else reads as "cafe", so a typo cannot move live orders onto
-    // the new path. See docs/src/tasks/in-progress/public-order-field-migration.
-    "FIELD_CAFE_ORDER_BACKEND": "cafe",
-    // The Field Cafe API (ADR-0002 決定8). Read by the "cafe" ordering backend
-    // and, whichever backend is chosen, by the dog run pre-reception routes
-    // under /r/{tenant_id} (ADR-0004).
+    // The Field Cafe API (ADR-0002 決定8). Read by the dog run pre-reception
+    // routes under /r/{tenant_id} (ADR-0004). The order screens no longer go
+    // through it: the Cafe-side ordering backend was retired on 2026-09-05.
     "FIELD_CAFE_API_BASE_URL": "https://fieldcafe-api.txcloud.app",
-    // Only read when FIELD_CAFE_ORDER_BACKEND is "field".
+    // The Field public ordering API the order screens talk to directly.
     "TACHYON_FIELD_API_BASE_URL": "https://tachyon-field-api.txcloud.app"
   },
   // Holds the Field session token behind the browser's __Host- cookie, so the
-  // token itself never reaches the browser. Only read by the "field" backend.
+  // token itself never reaches the browser.
   //
   // The id here is a placeholder on purpose. It differs per Cloudflare account,
   // so `scripts/bind-kv.mjs` runs after `vite build` and writes the real id
