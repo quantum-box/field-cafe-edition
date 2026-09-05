@@ -8,6 +8,7 @@
 - [ADR-0002: Field Cafe Edition を Tachyon Cloud Apps に載せる](src/architecture/decisions/ADR-0002-field-cafe-edition-deployment.md)
 - [ADR-0003: スタッフ API をマルチテナントにし、認証を TACHYON へ委譲する](src/architecture/decisions/ADR-0003-multi-tenant-staff-api.md)
 - [ADR-0004: ドッグラン受付を、スマートフォンからの事前受付として公開する](src/architecture/decisions/ADR-0004-public-dogrun-pre-reception.md)
+- [ADR-0005: 管理コンソールをブラウザからも使えるように配備する](src/architecture/decisions/ADR-0005-admin-console-on-the-web.md)
 
 # Tasks
 

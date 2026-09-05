@@ -67,9 +67,10 @@ spec:
           value: https://api.n1.tachy.one
         - name: FIELD_CAFE_PLATFORM_ID
           value: tn_01hjjn348rn3t49zz6hvmfq67p
-        # 公開注文アプリのオリジン。desktop は Tauri の2スキームで来る。
+        # 公開注文アプリと管理コンソールのオリジン。desktop は Tauri の2スキームと、
+        # ブラウザで開いたときの fieldcafe-console.txcloud.app の両方から来る。
         - name: FIELD_CAFE_ALLOWED_ORIGINS
-          value: https://fieldcafe.txcloud.app,tauri://localhost,http://tauri.localhost
+          value: https://fieldcafe.txcloud.app,https://fieldcafe-console.txcloud.app,tauri://localhost,http://tauri.localhost
         # FIELD_CAFE_STORE_TOKEN と FIELD_CAFE_ORDER_ENTRY_POINTS は**置かない**。
         # 公開注文は Field API 側に移っており、この配備が初回なので、代理
         # 呼び出しの資格情報も暫定エントリーポイント設定も本番に持ち込まない。
@@ -118,3 +119,60 @@ spec:
       # `POST /v1/apps/{app_id}/kv` に {name, binding_name} を渡して払い出す。
       # 配備後にこれを実行し、binding 名は PUBLIC_ORDER_SESSIONS にする。
       # ADR-0002 を参照。
+
+    # ── 管理コンソール（スタッフ端末の画面）─────────────────────────────
+    # desktop/ の React SPA をそのままブラウザへ配る。Tauri 版と同じ
+    # `desktop/src` を出所とし、Tauri 配布も並行して残す（ADR-0005）。
+    # `@tauri-apps/api` への依存は1つも無いので、ビルドの入口が違うだけである。
+    - name: fieldcafe-console
+      repository:
+        url: https://github.com/quantum-box/field-cafe-edition
+        owner: quantum-box
+        name: field-cafe-edition
+        defaultBranch: main
+      rootDirectory: desktop
+      framework: vite
+      deploymentTarget: cloudflare_pages
+      tier: standard
+      watchPaths:
+        - desktop/**
+        - tachyon.yml
+      build:
+        runnerBackend: kubernetes_kata
+        # コマンドは rootDirectory（desktop）で実行される。lockfile もそこにある。
+        installCommand: npm ci
+        command: npm run build
+        # `wrangler pages deploy` に渡る出力先は、rootDirectory ではなく
+        # リポジトリの根から見た位置で書く（tachyon-apps の platform-ui と同じ）。
+        outputDirectory: desktop/dist
+        nodeVersion: "24"
+      envVars:
+        # Vite の VITE_ 変数はビルド時に埋め込まれる。実行時の差し替えはできない。
+        # 本番ビルドの既定は http://127.0.0.1:8080（Tauri が API を同梱するため）
+        # なので、ブラウザ版では必ずここで上書きする。
+        - name: VITE_FIELD_CAFE_API_BASE_URL
+          value: https://fieldcafe-api.txcloud.app
+        # 顧客管理の「事前受付」タブが、お客さま向けの /r/{店舗ID} を組み立てる。
+        - name: VITE_FIELD_CAFE_PUBLIC_APP_URL
+          value: https://fieldcafe.txcloud.app
+        - name: VITE_FIELD_CAFE_COGNITO_ENDPOINT
+          value: https://cognito-idp.ap-northeast-1.amazonaws.com
+        # サインイン用の app client は、このマニフェストから払い出す。Tachyon の
+        # 共有 user pool（auth-pool.n1.tachy.one）に作られるので、Cafe API が
+        # bearer を api.n1.tachy.one で検証できる（src/auth.rs）。
+        # desktop/src/auth/cognito.ts が USER_PASSWORD_AUTH を、session.ts が
+        # REFRESH_TOKEN_AUTH を使うため、grantTypes はこの2つ。配布物に id が
+        # 載るので clientType は public（secret 付きだと SECRET_HASH を要求される）。
+        - name: VITE_FIELD_CAFE_COGNITO_CLIENT_ID
+          type: credential
+          valueFrom:
+            oauth2ClientRef:
+              name: fieldcafe-console-cognito
+              field: clientId
+              clientType: public
+              redirectUris: []
+              allowedScopes: []
+              grantTypes:
+                - password
+                - refresh_token
+              useTachyonUserPool: true
