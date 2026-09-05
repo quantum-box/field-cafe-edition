@@ -133,9 +133,10 @@ custom domain を付ける」になる。Cloud App が存在しないと後ろ�
   の根（`web/`）にあるので `npm --prefix ../.. ci` にした。`vite build` が
   `.wrangler/deploy/config.json` を書き、ランナーの `wrangler deploy` はそれ経由で
   `dist/server/wrangler.json` を読む。
-- **配備の疎通確認は既定で `/health` を叩く**（`DEFAULT_HEALTH_CHECK_PATH`）。この API の
-  `/healthz` では 404 になり `Lambda candidate serving smoke failed` で配備が失敗したので、
-  同じ中身の `/health` を足した。
+- **Lambda の配備は `readinessProof.path`（未設定なら `/`）を叩いて 2xx を待つ。** この API
+  は `/` を持たず 404 になり `Lambda candidate serving smoke failed` で配備が失敗した。
+  manifest に `readinessProof: { path: /healthz }` を入れた（`/health` の別名も残してある。
+  Cloud Run 系の `DEFAULT_HEALTH_CHECK_PATH` がそちらを見る）。
 - **GitHub 接続の許可リポジトリ**にこのリポジトリを足す必要があった
   （`tachyon iac connections set-allowed-repositories`）。
 - KV namespace は `POST /v1/apps/{app_id}/kv` で払い出せる
