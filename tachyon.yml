@@ -45,6 +45,10 @@ spec:
           "${CARGO_TARGET_DIR:-target}/aarch64-unknown-linux-gnu/release/field-cafe-api"
         package: field-cafe-edition
         binary: field-cafe-api
+      # Lambda の配備は、この path が 2xx を返すまで本番に切り替えない。既定は `/` で、
+      # この API は `/` を持たない（404）ので、疎通確認用の経路を指す。
+      readinessProof:
+        path: /healthz
       # 愛犬と来場受付だけを持つ。お客さま本体は Field の顧客台帳にある。
       provisionedDatabase:
         provider: tidb
