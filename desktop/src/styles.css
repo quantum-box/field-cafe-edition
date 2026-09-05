@@ -969,19 +969,21 @@ button { border-radius: 0; }
   text-transform: uppercase;
 }
 
-.view-group button {
+/* タブは URL へのリンクである（routing.ts）。見た目はボタンのまま。 */
+.view-group a {
   padding: 7px 13px;
   color: rgb(247 245 239 / 78%);
   font-size: 0.72rem;
+  text-decoration: none;
   background: transparent;
   border: 1px solid rgb(247 245 239 / 22%);
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
 }
 
-.view-group button:hover { background: rgb(247 245 239 / 10%); }
+.view-group a:hover { background: rgb(247 245 239 / 10%); }
 
-.view-group button.is-selected {
+.view-group a.is-selected {
   color: #123047;
   font-weight: 700;
   background: #f7f5ef;
