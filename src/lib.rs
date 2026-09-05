@@ -163,6 +163,12 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
                     header::ORIGIN,
                     header::COOKIE,
                     HeaderName::from_static("idempotency-key"),
+                    // どの店舗として操作するかは要求ごとのヘッダで来る
+                    // （ADR-0003）。ここに無いと、ブラウザは preflight の
+                    // 時点で全ての業務経路を落とす——サインインと店舗一覧
+                    // だけがこのヘッダを付けないので、画面は「サインインは
+                    // できるのに何も読めない・保存できない」ように見える。
+                    HeaderName::from_static("x-operator-id"),
                 ]),
         )
         // A reception carries a handful of dogs and a name. Nothing this API
