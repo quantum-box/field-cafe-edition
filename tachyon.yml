@@ -54,6 +54,19 @@ spec:
         provider: tidb
         engine: mysql
         envVar: FIELD_CAFE_DATABASE_URL
+      environments:
+        # PR preview は本番と同じ DB を触らせない。未 merge の migration が
+        # 本番 schema に当たり、PR 同士でも衝突するため（ADR-0049）。この宣言で
+        # (app, PR) ごとに DB と user が払い出され、同じ envVar に PR 専用の
+        # 接続先が入る。PR が閉じたら platform が両方とも捨てる。
+        #
+        # 本番 DB は上の宣言のまま managed で残る。両方を同時に宣言できるのは
+        # PLT-4188 以降で、それ以前の control plane は排他だった。
+        preview:
+          provisionedDatabase:
+            provider: tidb
+            engine: mysql
+            envVar: FIELD_CAFE_DATABASE_URL
       envVars:
         # Lambda Web Adapter は同一コンテナの 8080 を見る。既定の
         # 127.0.0.1 でも届くが、どこを listen しているかは明示しておく。
