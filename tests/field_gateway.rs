@@ -746,3 +746,56 @@ async fn adding_a_menu_item_sends_fields_two_storefront_switches() {
     assert_eq!(call.body["listPrice"], 480);
     assert_eq!(call.body["billingCycle"], "ONE_TIME");
 }
+
+/// ブラウザから使うコンソール（ADR-0005）は、どの店舗として操作するかを
+/// `x-operator-id` で送る。preflight がこのヘッダを許さないと、業務経路が
+/// 1本も通らない——サインインと店舗一覧だけはこのヘッダを付けないので、
+/// 「サインインはできるのにメニューが追加できない」という形で現れる。
+#[tokio::test]
+async fn the_console_may_name_its_store_on_a_cross_origin_request() {
+    let (field, _seen) = start_field_stub().await;
+    let auth = start_auth_stub().await;
+    let state = AppState::new(
+        RuntimeConfig::for_upstreams(format!("http://{field}"), format!("http://{auth}")),
+        FieldClient::new(format!("http://{field}")).expect("client should build"),
+        TachyonAuth::new(format!("http://{auth}")).expect("auth client should build"),
+        db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the app should bind");
+    let app_address = listener.local_addr().expect("port");
+    tokio::spawn(async move {
+        axum::serve(listener, app(state)).await.expect("app served");
+    });
+
+    let response = reqwest::Client::new()
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("http://{app_address}/v1/menu/items"),
+        )
+        .header("origin", "http://127.0.0.1:5173")
+        .header("access-control-request-method", "POST")
+        .header(
+            "access-control-request-headers",
+            "authorization,content-type,x-operator-id",
+        )
+        .send()
+        .await
+        .expect("the app should answer the preflight");
+
+    assert_eq!(response.status().as_u16(), 200);
+    let allowed = response
+        .headers()
+        .get("access-control-allow-headers")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    assert!(
+        allowed
+            .split(',')
+            .any(|name| name.trim() == "x-operator-id"),
+        "preflight should allow x-operator-id, got {allowed}"
+    );
+}

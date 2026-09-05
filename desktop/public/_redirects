@@ -1,0 +1,3 @@
+# 画面ごとに URL を持つ SPA なので（desktop/src/routing.ts）、静的資産に
+# 無い経路は index.html を返す。返さないと /menu の再読み込みが 404 になる。
+/*  /index.html  200
