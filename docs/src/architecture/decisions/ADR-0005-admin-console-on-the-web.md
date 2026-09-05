@@ -83,6 +83,10 @@ Tachyon の共有 user pool に client を払い出せる。`tachyon-apps` の `
 - **Tauri 版とブラウザ版で API の宛先が違う。** 前者は同梱 API、後者は
   `fieldcafe-api.txcloud.app`。同じ画面が別の API を見るので、不具合の再現時には
   どちらの経路かを先に確かめる必要がある。
+- **プレビュー配備からは API を呼べない。** `FIELD_CAFE_ALLOWED_ORIGINS` は完全一致の
+  リストで（`src/config.rs`）、PR ごとに変わる `pr<番号>--fieldcafe-console.txcloud.app`
+  は載せられない。プレビューで確かめられるのは画面とサインインまでで、その先を触るには
+  ローカル（Vite の `/api` プロキシで同一オリジンになる）か本番を使う。
 - ADR-0002 の「desktop は配備物ではない」は、この ADR で置き換わる。
 
 ## Alternatives Considered
