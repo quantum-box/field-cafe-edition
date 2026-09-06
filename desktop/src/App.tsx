@@ -1,33 +1,59 @@
 import type { MouseEvent } from 'react'
 import CustomerAdmin from './CustomerAdmin'
+import Home from './Home'
 import MenuAdmin from './MenuAdmin'
 import OrderPad from './OrderPad'
 import OrderQueue from './OrderQueue'
 import Reception from './Reception'
 import { useCurrentStore } from './auth/useCurrentStore'
-import { useView, VIEW_PATHS, VIEW_TITLES, type View } from './routing'
+import {
+  GUEST_VIEWS,
+  isGuestView,
+  STAFF_VIEWS,
+  useView,
+  VIEW_PATHS,
+  VIEW_TITLES,
+  type View,
+} from './routing'
 
 /**
  * One terminal, several jobs.
  *
- * The guest-facing views come first because the tablet spends most of its day
- * facing the room; the staff views sit behind their own tab. The tabs are a way
- * of switching screens, not a permission boundary: `AuthGate` has already
- * settled who is signed in and which store they act as before any of this
- * renders, and the API checks that claim on every request (ADR-0003).
+ * スタッフの画面はヘッダーのタブで行き来する。お客さま向けの画面はそこへ
+ * 混ぜない。端末を渡している間に、タブ1つで売上や顧客台帳を開けてしまうし、
+ * 屋号の隣に「スタッフ」と並んでいること自体が、触ってよさそうに見える。
+ *
+ * お客さま画面は新しいタブで開き、ヘッダーを描かない。新しいタブは履歴が
+ * 空なので、戻るボタンでも管理画面へは戻れない。管理画面へ戻す操作は
+ * 「スタッフがそのタブを閉じる」だけである。
+ *
+ * これはブラウザ版の仕組みである（ADR-0005）。Tauri 版はウィンドウが1つで
+ * `target="_blank"` を開けないので、お客さま画面はブラウザ版で使う。
+ *
+ * タブは権限の境界ではない。誰がサインインしていてどの店舗として操作するかは
+ * `AuthGate` がここより前に決めていて、API は要求ごとにその主張を確かめる
+ * （ADR-0003）。ここでやっているのは、渡した端末で何が目に入るかの管理である。
  *
  * どの画面かは URL が持つ（`routing.ts`）。タブはその URL へのリンクなので、
  * 再読み込みでも戻るボタンでも同じ画面に居られるし、「メニュー管理を開いて」を
- * URL 1本で渡せる。
+ * URL 1本で渡せる。`/` は行き先を選ぶためのホーム（`Home.tsx`）である。
  */
-const GUEST_VIEWS: View[] = ['order', 'reception']
-
-const STAFF_VIEWS: View[] = ['staff-order', 'queue', 'menu', 'customers']
-
 export default function App() {
   const [view, go] = useView()
   // 1つの配備が複数の店舗を捌くので、屋号は固定できない（ADR-0003）。
   const store = useCurrentStore()
+
+  // お客さまへ渡す画面。ヘッダーも屋号も出さず、この画面だけを描く。
+  if (isGuestView(view)) {
+    return (
+      <div className="app-shell is-guest">
+        <main className="app-main">
+          {view === 'order' && <OrderPad channel="self" />}
+          {view === 'reception' && <Reception />}
+        </main>
+      </div>
+    )
+  }
 
   /**
    * 素のリンクとして残しておきたいので、履歴を触るのは普通のクリックだけに
@@ -41,7 +67,7 @@ export default function App() {
     go(next)
   }
 
-  const tab = (entry: View) => (
+  const staffTab = (entry: View) => (
     <a
       key={entry}
       href={VIEW_PATHS[entry]}
@@ -50,6 +76,24 @@ export default function App() {
       onClick={follow(entry)}
     >
       {VIEW_TITLES[entry]}
+    </a>
+  )
+
+  /**
+   * お客さま画面へのリンクは素のままにしておく。`onClick` で履歴を触らないので、
+   * ブラウザがそのまま新しいタブを開く——押した側の管理画面はそこに残り、
+   * 開いた側の履歴は空になる。
+   */
+  const guestTab = (entry: View) => (
+    <a
+      key={entry}
+      href={VIEW_PATHS[entry]}
+      target="_blank"
+      rel="noopener"
+      title="新しいタブで開きます"
+    >
+      {VIEW_TITLES[entry]}
+      <span aria-hidden="true"> ↗</span>
     </a>
   )
 
@@ -67,22 +111,21 @@ export default function App() {
         </div>
         <nav className="view-switch" aria-label="画面の切り替え">
           <p className="view-group">
-            <span>お客さま</span>
-            {GUEST_VIEWS.map(tab)}
+            <span>スタッフ</span>
+            {STAFF_VIEWS.map(staffTab)}
           </p>
           <p className="view-group">
-            <span>スタッフ</span>
-            {STAFF_VIEWS.map(tab)}
+            <span>お客さまへ渡す</span>
+            {GUEST_VIEWS.map(guestTab)}
           </p>
         </nav>
       </header>
 
       <main className="app-main">
-        {view === 'order' && <OrderPad channel="self" />}
+        {view === 'home' && <Home onOpen={go} />}
         {view === 'staff-order' && <OrderPad channel="staff" />}
         {view === 'queue' && <OrderQueue />}
         {view === 'menu' && <MenuAdmin />}
-        {view === 'reception' && <Reception />}
         {view === 'customers' && <CustomerAdmin />}
       </main>
     </div>

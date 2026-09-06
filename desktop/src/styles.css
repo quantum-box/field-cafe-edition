@@ -950,6 +950,8 @@ button { border-radius: 0; }
 .view-switch {
   display: flex;
   flex-wrap: wrap;
+  /* grid の 1fr は中身の最小幅で押し広げられる。0 にしないと折り返さず溢れる。 */
+  min-width: 0;
   gap: 8px 18px;
   justify-content: flex-end;
   margin: 0;
@@ -957,6 +959,7 @@ button { border-radius: 0; }
 
 .view-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin: 0;
@@ -984,6 +987,9 @@ button { border-radius: 0; }
 
 .view-group a:hover { background: rgb(247 245 239 / 10%); }
 
+/* お客さま画面は新しいタブで開く（App.tsx）。矢印がその合図。 */
+.view-group a span { opacity: 0.55; }
+
 .view-group a.is-selected {
   color: #123047;
   font-weight: 700;
@@ -995,6 +1001,55 @@ button { border-radius: 0; }
 
 .app-main .reception-app { min-height: 0; background: none; }
 
+/* ── Console home ─────────────────────────────────────────────────────── */
+
+.home-group { display: flex; flex-direction: column; gap: 12px; }
+
+.home-group h2 {
+  margin: 0;
+  color: #607276;
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.home-note {
+  max-width: 36rem;
+  margin: 0;
+  color: #607276;
+  font-size: 0.78rem;
+  line-height: 1.7;
+}
+
+.home-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-links a {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: 100%;
+  padding: 16px 18px;
+  color: inherit;
+  text-decoration: none;
+  background: #f7f5ef;
+  border: 1px solid rgb(23 43 52 / 14%);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.home-links a:hover { background: #fff; border-color: #172b34; }
+
+.home-links strong { font-size: 0.94rem; }
+.home-links strong span { opacity: 0.55; }
+.home-links a > span { color: #607276; font-size: 0.76rem; line-height: 1.6; }
+
 .screen-header {
   display: flex;
   align-items: center;
@@ -1005,7 +1060,7 @@ button { border-radius: 0; }
 
 .screen-header .self-service-label { color: #123047; }
 
-.order-pad, .order-queue, .menu-admin {
+.home, .order-pad, .order-queue, .menu-admin {
   display: flex;
   flex-direction: column;
   gap: 22px;
