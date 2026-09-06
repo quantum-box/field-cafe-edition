@@ -195,3 +195,41 @@ JSON 値だけを読み、`create` の後は `list` を引き直すように直�
   まだ無い。入ったら `bind-kv.mjs` は不要になる。
 - 同日、決定4 の切替変数 `FIELD_CAFE_ORDER_BACKEND` と `cafe` backend を撤去した。
   公開注文は Field 直呼びだけになり、`tachyon.yml` の envVars からも外した。
+
+## 追記（2026-09-06）: wrangler 設定と KV binding をプラットフォームへ移した
+
+前節が「入ったら `bind-kv.mjs` は不要になる」と書いた仕組みが入った。
+tachyon-apps PLT-4203 で、control plane が manifest から wrangler 設定を生成し、
+builder が app directory へ書くようになった。あわせて manifest に
+`kvNamespaces` を宣言できるようになり、namespace の id は配備時に注入される。
+
+このリポジトリからは次を削除した。
+
+- `web/apps/public-order/wrangler.jsonc`
+- `web/apps/public-order/scripts/bind-kv.mjs` とそのテスト
+- `package.json` の build から `node scripts/bind-kv.mjs`
+
+`tachyon.yml` の `fieldcafe` は `worker.generateConfig: true` と
+`kvNamespaces` を宣言する。`main` / `compatibilityDate` /
+`compatibilityFlags` / `observability` は wrangler.jsonc から manifest へ移した。
+`vars` は移していない。manifest の `envVars` が `wrangler deploy --var` として
+届く経路が既にあり、二重に持つ必要が無いためである。
+
+### 既存 namespace を失わないための前提
+
+素朴に宣言すると壊れる。`f272bfa838714398af08f3e7c545f89b` は
+`bind-kv.mjs` が配備用トークンで直接作ったもので、プラットフォームには記録が無い
+（`GET /v1/apps/{app_id}/kv` は `{"namespaces":[]}` を返していた）。
+一方 `provision_kv_bindings` は記録がある場合しか再利用せず、それ以外は必ず
+`create_namespace` を呼んでいた。つまり、
+
+- 同じタイトルを宣言 → Cloudflare が重複を拒否してビルド失敗
+- 別のタイトルを宣言 → 空の namespace に結び付き、稼働中の
+  `__Host-` cookie セッションが全て失われる
+
+そのため tachyon-apps 側に、作成の前にタイトルで引き当てて adopt する経路を
+先に入れた（PLT-4203）。この manifest の `title` は既存 namespace と同じ
+`field-cafe-public-order-sessions` を指しており、id はそのまま引き継がれる。
+
+**この PR は、その adopt 対応が本番へ反映された後でなければ merge できない。**
+順序を逆にすると上のどちらかを踏む。

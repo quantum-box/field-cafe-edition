@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev --host 127.0.0.1",
-    "build": "vite build && tsc --noEmit && node scripts/bind-kv.mjs",
+    "build": "vite build && tsc --noEmit",
     "preview": "vite preview --host 127.0.0.1",
     "typecheck": "vite build && tsc --noEmit",
     "test": "vitest run",
