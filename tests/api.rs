@@ -23,7 +23,7 @@ use axum::{
     body::Body,
     extract::{Path, Query, State},
     http::{header, HeaderValue, Request, StatusCode},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use field_cafe_edition::{
@@ -44,6 +44,9 @@ const OTHER_OPERATOR_ID: &str = "tn_01other0store000000000000";
 #[derive(Clone, Default)]
 struct FieldStub {
     customers: Arc<Mutex<Vec<Value>>>,
+    registrations: Arc<Mutex<Vec<Value>>>,
+    subjects: Arc<Mutex<std::collections::HashMap<String, Vec<Value>>>>,
+    fail_membership: Arc<Mutex<bool>>,
     /// 台帳への書き込みを 500 で落とす。上流の不調を再現するときに立てる。
     fail_writes: Arc<Mutex<bool>>,
 }
@@ -119,6 +122,7 @@ async fn stub_create(
     let customer = json!({
         "id": format!("cus_{}", customers.len() + 1),
         "name": body["name"],
+        "address": body.get("address").cloned().unwrap_or(Value::Null),
         "name_kana": body.get("name_kana").cloned().unwrap_or(Value::Null),
         "phone": body.get("phone").cloned().unwrap_or(Value::Null),
         // Field は未登録のメールを空文字で返す。
@@ -171,9 +175,88 @@ async fn stub_store_profile(Path(tenant_id): Path<String>) -> Result<Json<Value>
     }
 }
 
+async fn stub_membership_consents() -> Json<Value> {
+    Json(json!({"items": []}))
+}
+
+async fn stub_membership_view(
+    State(stub): State<FieldStub>,
+    Path(customer_id): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    let customer = stub
+        .all()
+        .into_iter()
+        .find(|customer| customer["id"] == customer_id)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let subjects = stub
+        .subjects
+        .lock()
+        .unwrap()
+        .get(&customer_id)
+        .cloned()
+        .unwrap_or_default();
+    Ok(Json(json!({"customer": customer, "subjects": subjects})))
+}
+
+async fn stub_register_membership(
+    State(stub): State<FieldStub>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    if stub.failing() || *stub.fail_membership.lock().unwrap() {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let customer = if let Some(id) = body["customerId"].as_str() {
+        stub.all()
+            .into_iter()
+            .find(|customer| customer["id"] == id)
+            .ok_or(StatusCode::NOT_FOUND)?
+    } else {
+        let input = &body["customer"];
+        let address = if input["address"].is_object() {
+            json!({
+                "postal_code": input["address"]["postalCode"], "state": input["address"]["state"],
+                "city": input["address"]["city"], "address1": input["address"]["address1"], "address2": input["address"]["address2"],
+            })
+        } else {
+            Value::Null
+        };
+        stub_create(
+            State(stub.clone()),
+            Json(
+                json!({"name": input["name"], "name_kana": input["nameKana"],
+            "phone": input["phone"], "email": input["email"], "address": address}),
+            ),
+        )
+        .await?
+        .0
+    };
+    let id = customer["id"].as_str().unwrap().to_owned();
+    let mut stored = stub.subjects.lock().unwrap();
+    let subjects = stored.entry(id).or_default();
+    for subject in body["subjects"].as_array().unwrap() {
+        let mut subject = subject.clone();
+        subject["archived"] = json!(false);
+        subjects.push(subject);
+    }
+    stub.registrations.lock().unwrap().push(body);
+    Ok(Json(json!({"customer": customer, "subjects": subjects})))
+}
+
 async fn start_field_stub() -> (SocketAddr, FieldStub) {
     let stub = FieldStub::default();
     let router = Router::new()
+        .route(
+            "/v1/erp/membership/consent-items",
+            get(stub_membership_consents),
+        )
+        .route(
+            "/v1/erp/membership/customers/{customer_id}",
+            get(stub_membership_view),
+        )
+        .route(
+            "/v1/erp/membership/registrations",
+            post(stub_register_membership),
+        )
         .route("/v1/storekit/customers", get(stub_list).post(stub_create))
         .route(
             "/v1/storekit/customers/{customer_id}",
@@ -507,6 +590,53 @@ async fn accepts_one_dog_and_issues_the_first_number_of_the_day() {
     assert_eq!(body["totalAmount"], 1_600);
     assert_eq!(body["customer"]["name"], "山田 花子");
     assert_eq!(body["dogs"][0]["name"], "モカ0");
+}
+
+#[tokio::test]
+async fn saves_updates_and_preserves_the_reception_address() {
+    let app = test_app!("reception_address");
+    let mut request = reception("090-1111-0099", 1);
+    request["owner"]["address"] = json!({"postalCode": "100-0001", "state": "東京都", "city": "千代田区", "address1": "千代田1-1", "address2": "テスト101"});
+    let (status, _) = app.post_reception(&request).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(app.field.all()[0]["address"]["postal_code"], "1000001");
+    request["owner"]["address"]["address2"] = json!("テスト202");
+    let (status, _) = app.post_reception(&request).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(app.field.count(), 1);
+    assert_eq!(app.field.all()[0]["address"]["address2"], "テスト202");
+    request["owner"].as_object_mut().unwrap().remove("address");
+    let (status, _) = app.post_reception(&request).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(app.field.all()[0]["address"]["address2"], "テスト202");
+    db::migrate(&app.pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn field_membership_registration_is_required_before_issuing_a_reception() {
+    let app = test_app!("membership_failure");
+    *app.field.fail_membership.lock().unwrap() = true;
+    let (status, _) = app.post_reception(&reception("090-1111-0098", 1)).await;
+    assert!(status.is_server_error());
+    assert_eq!(app.field.count(), 0);
+    let (_, body) = app.get("/v1/receptions").await;
+    assert!(body["receptions"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn repeated_visits_register_with_field_without_duplicating_the_dog() {
+    let app = test_app!("membership_revisit");
+    for _ in 0..2 {
+        let (status, body) = app.post_reception(&reception("090-1111-0097", 1)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let registrations = app.field.registrations.lock().unwrap();
+    assert_eq!(registrations.len(), 2);
+    assert_eq!(registrations[0]["customer"]["name"], "山田 花子");
+    assert_eq!(registrations[0]["subjects"][0]["subjectType"], "dog");
+    assert_eq!(registrations[1]["customerId"], "cus_1");
+    assert_eq!(registrations[1]["subjects"], json!([]));
+    assert_eq!(app.field.subjects.lock().unwrap()["cus_1"].len(), 1);
 }
 
 #[tokio::test]
@@ -1040,9 +1170,9 @@ async fn the_phone_gets_the_same_japanese_validation_as_the_terminal() {
 #[tokio::test]
 async fn entering_the_code_at_the_terminal_completes_the_reception() {
     let app = test_app!("pre_reception_confirm");
-    let code = app
-        .pre_register(OPERATOR_ID, &reception("090-7000-0002", 1))
-        .await;
+    let mut request = reception("090-7000-0002", 1);
+    request["owner"]["address"] = json!({"postalCode": "100-0001", "state": "東京都", "city": "千代田区", "address1": "千代田1-1", "address2": "テスト101"});
+    let code = app.pre_register(OPERATOR_ID, &request).await;
 
     // 受付する前に内容を見られる。
     let (status, preview) = app.get(&format!("/v1/pre-receptions/{code}")).await;
@@ -1050,6 +1180,8 @@ async fn entering_the_code_at_the_terminal_completes_the_reception() {
     assert_eq!(preview["status"], "pending");
     assert_eq!(preview["owner"]["name"], "山田 花子");
     assert_eq!(preview["owner"]["phone"], "090-7000-0002");
+    assert_eq!(preview["owner"]["address"]["postalCode"], "1000001");
+    assert_eq!(preview["owner"]["address"]["address2"], "テスト101");
     assert_eq!(preview["dogs"][0]["name"], "モカ0");
     assert_eq!(preview["totalAmount"], 1_600);
     assert_eq!(app.field.count(), 0);
@@ -1065,6 +1197,8 @@ async fn entering_the_code_at_the_terminal_completes_the_reception() {
     assert_eq!(body["dogs"][0]["name"], "モカ0");
     assert_eq!(app.field.count(), 1, "Field に1件だけ登録される");
     assert_eq!(body["customer"]["customerId"], app.field.all()[0]["id"]);
+    assert_eq!(app.field.all()[0]["address"]["postal_code"], "1000001");
+    assert_eq!(app.field.all()[0]["address"]["address2"], "テスト101");
 
     let (_, listed) = app.get("/v1/receptions").await;
     assert_eq!(listed["receptions"].as_array().unwrap().len(), 1);

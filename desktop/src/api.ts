@@ -31,7 +31,25 @@ export interface Limits {
   phoneDigits: Range
 }
 
+export interface FieldConsentItem {
+  consentKey: string
+  label: string
+  body: string | null
+  required: boolean
+  termsVersion: string
+  active: boolean
+}
+
+export interface FieldConsentAnswer {
+  consentKey: string
+  label: string
+  body: string | null
+  termsVersion: string
+  accepted: boolean
+}
+
 export interface ReceptionForm {
+  fieldConsentItems?: FieldConsentItem[]
   courses: Course[]
   rules: Rule[]
   limits: Limits
@@ -39,14 +57,16 @@ export interface ReceptionForm {
 
 export type DogSex = 'male' | 'female'
 
-/**
- * 受付で聞く連絡先。
- *
- * 住所は含まない。お客さまは TACHYON Field の顧客台帳に載るが、Field の
- * `CustomerResponse` は住所を返さないため、書けても顧客管理へ出せない。
- * 出せない項目は受付でも聞かない。
- */
+export interface ReceptionAddress {
+  postalCode: string
+  state: string
+  city: string
+  address1: string
+  address2?: string
+}
+
 export interface ReceptionOwnerInput {
+  address?: ReceptionAddress
   name: string
   nameKana: string
   phone: string
@@ -61,6 +81,7 @@ export interface ReceptionDogInput {
 }
 
 export interface CreateReceptionInput {
+  fieldConsents?: FieldConsentAnswer[]
   owner: ReceptionOwnerInput
   dogs: ReceptionDogInput[]
   confirmedRules: string[]
@@ -150,6 +171,7 @@ export interface PreReceptionSummary {
     nameKana: string
     phone: string
     email: string | null
+    address?: ReceptionAddress
   }
   dogs: PreReceptionDog[]
   dogCount: number
@@ -286,9 +308,10 @@ export function fetchPreReception(code: string, signal?: AbortSignal): Promise<P
  * 受付コードを受付にする。このときに Field の台帳への登録と受付番号の採番が
  * 起きる。応答は `createReception` と同じ形。
  */
-export function confirmPreReception(code: string): Promise<CreateReceptionResponse> {
+export function confirmPreReception(code: string, fieldConsents: FieldConsentAnswer[] = []): Promise<CreateReceptionResponse> {
   return request<CreateReceptionResponse>(`/v1/pre-receptions/${encodeURIComponent(code)}/confirm`, {
     method: 'POST',
+    body: JSON.stringify({ fieldConsents }),
   })
 }
 

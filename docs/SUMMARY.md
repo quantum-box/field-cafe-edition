@@ -21,6 +21,12 @@
 
 # Completed
 
+- [v0.5.1]()
+  - [受付の住所入力](src/tasks/completed/v0.5.1/reception-address/task.md)
+    - [設計](src/tasks/completed/v0.5.1/reception-address/design.md)
+  - [Field会員受付APIへの接続](src/tasks/completed/v0.5.1/field-membership-reception/task.md)
+    - [設計](src/tasks/completed/v0.5.1/field-membership-reception/design.md)
+
 - [v0.1.1]()
   - [ドッグラン・セルフ受付](src/tasks/completed/v0.1.1/dog-run-reception/task.md)
 - [v0.4.0]()

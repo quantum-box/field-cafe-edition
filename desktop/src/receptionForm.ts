@@ -42,6 +42,13 @@ export function validateOwner(owner: ReceptionOwnerInput, limits: Limits): strin
   const email = owner.email?.trim()
   if (email && !isEmailLike(email)) return 'メールアドレスの形式をご確認ください。'
 
+  const address = owner.address
+  if (address && Object.values(address).some((value) => value?.trim())) {
+    if (!/^([0-9]{7}|[0-9]{3}-[0-9]{4})$/.test(address.postalCode.trim())) return '郵便番号は7桁の数字で入力してください。'
+    if (!address.state.trim()) return '都道府県を入力してください。'
+    if (!address.city.trim()) return '市区町村を入力してください。'
+    if (!address.address1.trim()) return '番地を入力してください。'
+  }
   return null
 }
 
@@ -89,5 +96,12 @@ export function toOwnerInput(owner: ReceptionOwnerInput): ReceptionOwnerInput {
     nameKana: owner.nameKana.trim(),
     phone: owner.phone.trim(),
     email: owner.email?.trim() || undefined,
+    address: owner.address && Object.values(owner.address).some((value) => value?.trim()) ? {
+      postalCode: owner.address.postalCode.trim().replace('-', ''),
+      state: owner.address.state.trim(),
+      city: owner.address.city.trim(),
+      address1: owner.address.address1.trim(),
+      address2: owner.address.address2?.trim() || undefined,
+    } : undefined,
   }
 }

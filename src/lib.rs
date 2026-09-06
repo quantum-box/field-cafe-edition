@@ -69,6 +69,7 @@ pub struct HealthResponse {
 pub struct ReceptionFormResponse {
     pub courses: &'static [Course],
     pub rules: &'static [Rule],
+    pub field_consent_items: Vec<field::MembershipConsentItem>,
     pub limits: Limits,
 }
 
@@ -88,7 +89,7 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route("/healthz", get(health))
         // Tachyon の配備は既定で `/health` を疎通確認に叩く（ADR-0002 追記）。中身は同じ。
         .route("/health", get(health))
-        // 中身は静的だが、他のスタッフ経路と同じ検証を通す（ADR-0003）。
+        // Field consent definitions require the same staff credentials as registration.
         .route("/v1/reception-form", get(reception_form))
         .route(
             "/v1/receptions",
@@ -230,21 +231,22 @@ async fn health(State(state): State<AppState>) -> Response {
     }
 }
 
-/// 受付画面が描くコースと確認事項。
-///
-/// 返すのは静的な定義で、いまはどの店舗でも同じ中身になる。それでも他のスタッフ
-/// 経路と同じ検証を通す。desktop は `AuthGate` の内側からしか呼ばないので要求側の
-/// 都合は無く、匿名で読める経路を1つ残しておくほうが高い——料金や確認事項が店舗
-/// ごとに変わった日に、ここだけ素通しだったことに気づくのが遅れる（ADR-0003）。
+/// Cafe course guidance and current Field consent definitions for the acting store.
+/// Field failures are propagated rather than rendering an incomplete consent form.
 async fn reception_form(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<ReceptionFormResponse>, ApiError> {
-    resolve_credentials(&state, &headers).await?;
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let field_consent_items = state
+        .field
+        .membership_consent_items(credentials.as_field())
+        .await?;
 
     Ok(Json(ReceptionFormResponse {
         courses: &pricing::COURSES,
         rules: &rules::RULES,
+        field_consent_items,
         limits: LIMITS,
     }))
 }

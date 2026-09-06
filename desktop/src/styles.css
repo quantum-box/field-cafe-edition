@@ -323,6 +323,7 @@ button { border-radius: 0; }
 
 .field-grid { display: grid; gap: 20px 16px; }
 .owner-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.address-guidance { grid-column: 1 / -1; margin: 0; color: #596d69; font-size: 0.8rem; line-height: 1.6; }
 .dog-grid { grid-template-columns: minmax(150px, 1fr) minmax(150px, 1fr) 105px 110px; }
 
 .field { display: grid; gap: 8px; min-width: 0; }
@@ -1454,3 +1455,7 @@ button { border-radius: 0; }
 .option-rows .input-suffix input { border: 0; }
 .option-rows .back-button { padding: 0 6px; font-size: 0.78rem; }
 .option-add-group { justify-self: start; margin: 0; }
+
+.field-consents { margin-top: 24px; }
+.field-consents legend { margin-bottom: 12px; font-size: 0.85rem; font-weight: 600; }
+.field-consents small { white-space: pre-wrap; }

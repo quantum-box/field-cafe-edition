@@ -310,7 +310,7 @@ impl FieldClient {
 
     /// Field は候補を返すだけで、決して名寄せしない。同じ電話番号を共有する
     /// 世帯が別の記録として残る前提なので、どれが同じお客さまかの判断は
-    /// 呼び出し側で行う（`receptions::resolve_customer`）。
+    /// 呼び出し側で行う（`receptions::find_customer`）。
     pub async fn list_customers(
         &self,
         credentials: FieldCredentials<'_>,
@@ -355,6 +355,53 @@ impl FieldClient {
         let path = format!("{CUSTOMERS_PATH}/{customer_id}");
         self.request(Method::POST, &path, credentials, Some(input.to_body()))
             .await
+    }
+
+    pub async fn membership_consent_items(
+        &self,
+        credentials: FieldCredentials<'_>,
+    ) -> Result<Vec<MembershipConsentItem>, FieldError> {
+        let response: MembershipConsentItems = self
+            .request(
+                Method::GET,
+                "/v1/erp/membership/consent-items",
+                credentials,
+                None,
+            )
+            .await?;
+        Ok(response
+            .items
+            .into_iter()
+            .filter(|item| item.active)
+            .collect())
+    }
+
+    pub async fn customer_membership(
+        &self,
+        credentials: FieldCredentials<'_>,
+        customer_id: &str,
+    ) -> Result<CustomerMembership, FieldError> {
+        self.request(
+            Method::GET,
+            &format!("/v1/erp/membership/customers/{customer_id}"),
+            credentials,
+            None,
+        )
+        .await
+    }
+
+    pub async fn register_membership(
+        &self,
+        credentials: FieldCredentials<'_>,
+        input: Value,
+    ) -> Result<CustomerMembership, FieldError> {
+        self.request(
+            Method::POST,
+            "/v1/erp/membership/registrations",
+            credentials,
+            Some(input),
+        )
+        .await
     }
 
     /// 店舗の公開プロフィール。認証を要らないので、事前受付の URL が指す店舗が
@@ -429,11 +476,38 @@ pub struct StoreProfile {
     pub display_name: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MembershipConsentItem {
+    pub consent_key: String,
+    pub label: String,
+    pub body: Option<String>,
+    pub required: bool,
+    pub terms_version: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct MembershipConsentItems {
+    items: Vec<MembershipConsentItem>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CustomerMembership {
+    pub customer: Customer,
+    pub subjects: Vec<MembershipSubject>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MembershipSubject {
+    pub subject_type: String,
+    pub name: String,
+    pub archived: bool,
+}
+
 /// TACHYON Field の顧客台帳の1件。
 ///
-/// `address` は `CreateCustomerRequest` にはあるが `CustomerResponse` には
-/// 含まれないため、書けても読み戻せない。表示できない項目を受付で集めないよう、
-/// この画面では住所を扱わない。
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Customer {
     pub id: String,
@@ -469,6 +543,7 @@ pub struct CustomerInput<'a> {
     pub name_kana: Option<&'a str>,
     pub phone: Option<&'a str>,
     pub email: Option<&'a str>,
+    pub address: Option<&'a crate::receptions::OwnerAddress>,
 }
 
 impl CustomerInput<'_> {
@@ -486,6 +561,18 @@ impl CustomerInput<'_> {
             if let Some(value) = value {
                 body.insert(key.to_owned(), json!(value));
             }
+        }
+        if let Some(address) = self.address {
+            body.insert(
+                "address".to_owned(),
+                json!({
+                    "postal_code": address.postal_code,
+                    "state": address.state,
+                    "city": address.city,
+                    "address1": address.address1,
+                    "address2": address.address2,
+                }),
+            );
         }
         Value::Object(body)
     }
@@ -1091,5 +1178,31 @@ mod tests {
         );
         assert_eq!(OrderTransition::parse("serve"), None);
         assert_eq!(OrderTransition::Prepare.as_path_segment(), "prepare");
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    #[test]
+    fn serializes_address_in_field_format_and_omits_absent_address() {
+        let address = crate::receptions::OwnerAddress {
+            postal_code: "1000001".into(),
+            state: "東京都".into(),
+            city: "千代田区".into(),
+            address1: "千代田1-1".into(),
+            address2: None,
+        };
+        let body = CustomerInput {
+            name: "テスト",
+            address: Some(&address),
+            ..Default::default()
+        }
+        .to_body();
+        assert_eq!(body["address"]["postal_code"], "1000001");
+        assert_eq!(body["address"]["address1"], "千代田1-1");
+        assert!(body["address"].get("postalCode").is_none());
+        assert!(CustomerInput::default().to_body().get("address").is_none());
     }
 }

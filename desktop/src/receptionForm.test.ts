@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { emptyDog, validateDog, validateOwner, toDogInput, type DogForm } from './receptionForm'
+import { emptyDog, validateDog, validateOwner, toDogInput, toOwnerInput, type DogForm } from './receptionForm'
 import type { Limits, ReceptionOwnerInput } from './api'
 
 const limits: Limits = { dogAgeYears: { min: 0, max: 30 }, phoneDigits: { min: 10, max: 11 } }
@@ -71,4 +71,17 @@ test('trims values before sending them to the API', () => {
     ageYears: 4,
     sex: 'female',
   })
+})
+
+const address = { postalCode: '100-0001', state: '東京都', city: '千代田区', address1: '千代田1-1', address2: '' }
+test('omits an entirely blank address to preserve an existing customer address', () => {
+  expect(toOwnerInput(owner({ address: { postalCode: '', state: '', city: '', address1: '', address2: '' } })).address).toBeUndefined()
+})
+test('checks structured address completeness and postal code formatting', () => {
+  expect(validateOwner(owner({ address }), limits)).toBeNull()
+  for (const postalCode of ['123', '12345678', '123--4567', 'abc1234567']) {
+    expect(validateOwner(owner({ address: { ...address, postalCode } }), limits)).toContain('郵便番号')
+  }
+  expect(validateOwner(owner({ address: { ...address, city: ' ' } }), limits)).toContain('市区町村')
+  expect(validateOwner(owner({ address: { ...address, address1: '' } }), limits)).toContain('番地')
 })
