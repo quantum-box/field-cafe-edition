@@ -7,19 +7,20 @@
  * モバイルオーダーへ戻り、戻るボタンはアプリを閉じてしまう。
  *
  * ここでやっているのは、`App` が持っていた `useState<View>` を履歴 API に
- * 置き換えることだけである。ルータは入れていない。画面は6つで、入れ子も
+ * 置き換えることだけである。ルータは入れていない。画面は7つで、入れ子も
  * パラメータも無いので、経路表は下の1つで足りる。
  *
- * 経路は1階層に保つ。ビルドの `base` は Tauri のために `./` で、
+ * 経路は1階層までに保つ。ビルドの `base` は Tauri のために `./` で、
  * `/menu` なら `./assets/…` は `/assets/…` に解決されるが、2階層目からは
  * ずれる。深い経路が要るようになったら、`base` の見直しが先である。
  */
 import { useEffect, useSyncExternalStore } from 'react'
 
-export type View = 'order' | 'reception' | 'staff-order' | 'queue' | 'menu' | 'customers'
+export type View = 'home' | 'order' | 'reception' | 'staff-order' | 'queue' | 'menu' | 'customers'
 
 /** 画面と URL の対応。この表が唯一の出所で、リンクも復元もここを読む。 */
 export const VIEW_PATHS: Record<View, string> = {
+  home: '/',
   order: '/order',
   reception: '/reception',
   'staff-order': '/staff-order',
@@ -30,6 +31,7 @@ export const VIEW_PATHS: Record<View, string> = {
 
 /** タブに出す名前。画面の見出しではなく、どの画面かを一言で示すもの。 */
 export const VIEW_TITLES: Record<View, string> = {
+  home: 'ホーム',
   order: 'モバイルオーダー',
   reception: 'ドッグラン受付',
   'staff-order': '注文入力',
@@ -38,8 +40,30 @@ export const VIEW_TITLES: Record<View, string> = {
   customers: '顧客管理',
 }
 
-/** 店の端末は一日中この画面を客席へ向けている。`/` はここへ落とす。 */
-export const DEFAULT_VIEW: View = 'order'
+/**
+ * お客さま向けの画面と、スタッフ向けの画面。
+ *
+ * 分けているのは見出しのためではなく、開き方が違うからである。お客さま画面は
+ * ヘッダーを持たない別タブとして開く（`App.tsx`）ので、「どちらの側か」を
+ * 画面の一覧と同じ場所に置いておく。
+ */
+export const GUEST_VIEWS: View[] = ['order', 'reception']
+
+export const STAFF_VIEWS: View[] = ['home', 'staff-order', 'queue', 'menu', 'customers']
+
+export function isGuestView(view: View): boolean {
+  return GUEST_VIEWS.includes(view)
+}
+
+/**
+ * `/` で開いたときの画面。
+ *
+ * お客さま画面はヘッダーを描かないので、ここを `order` にすると開いた人が
+ * どこへも行けなくなる。かといって業務画面のどれかを既定にするのも決め手が
+ * ない——注文入力も注文状況も、その仕事をしに来た人のための画面である。
+ * `/` はどこへでも行ける入口にして、そこから選んでもらう（`Home.tsx`）。
+ */
+export const DEFAULT_VIEW: View = 'home'
 
 const VIEWS = Object.keys(VIEW_PATHS) as View[]
 
