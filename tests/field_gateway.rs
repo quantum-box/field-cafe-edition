@@ -5,7 +5,11 @@
 //! so these cases pin the two things this app can get wrong on its own: the
 //! request it sends upstream, and what it makes of the answer.
 
-use std::{collections::HashMap, net::SocketAddr};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
 
 use axum::{
     extract::{Path, Query, State},
@@ -33,6 +37,7 @@ struct SeenRequest {
 #[derive(Clone)]
 struct StubState {
     seen: mpsc::UnboundedSender<SeenRequest>,
+    orders: Arc<Mutex<HashMap<String, String>>>,
 }
 
 async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>) {
@@ -48,6 +53,11 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
         .route("/v1/storekit/carts/{cart_id}/items", post(stub_add_item))
         .route("/v1/storekit/checkout_sessions", post(stub_checkout))
         .route("/v1/storekit/orders", get(stub_orders))
+        .route("/v1/storekit/orders/{order_id}", get(stub_order))
+        .route(
+            "/v1/storekit/checkout_sessions/{order_id}/{action}",
+            post(stub_advance),
+        )
         .route(
             "/v1/storekit/orders/{order_id}/{action}",
             post(stub_advance),
@@ -57,7 +67,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             get(stub_menu_items).post(stub_create_menu_item),
         )
         .route("/v1/order/products/{product_id}", get(stub_menu_item))
-        .with_state(StubState { seen });
+        .with_state(StubState {
+            seen,
+            orders: Arc::default(),
+        });
 
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -229,14 +242,72 @@ async fn stub_advance(
     State(state): State<StubState>,
     headers: HeaderMap,
     Path((order_id, action)): Path<(String, String)>,
-) -> Json<Value> {
+) -> (StatusCode, Json<Value>) {
+    let resource = if action == "confirm" {
+        "checkout_sessions"
+    } else {
+        "orders"
+    };
     record(
         &state,
         &headers,
-        &format!("/v1/storekit/orders/{order_id}/{action}"),
+        &format!("/v1/storekit/{resource}/{order_id}/{action}"),
         Value::Null,
     );
-    Json(order_json("ready"))
+    if order_id == "co_rejected" {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"message": "not permitted"})),
+        );
+    }
+    let status = match action.as_str() {
+        "confirm" => "confirmed",
+        "prepare" => "preparing",
+        "ready" => "ready",
+        "pickup" => "picked_up",
+        "cancel" => "cancelled",
+        _ => panic!("unexpected action"),
+    };
+    state
+        .orders
+        .lock()
+        .unwrap()
+        .insert(order_id, status.to_owned());
+    // Cancellation's real Field contract is an acknowledgement. Keep an
+    // order-shaped response too, so both lifecycle response shapes are covered.
+    let body = if action == "cancel" {
+        json!({"ok": true})
+    } else {
+        order_json(status)
+    };
+    (StatusCode::OK, Json(body))
+}
+
+async fn stub_order(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(order_id): Path<String>,
+) -> (StatusCode, Json<Value>) {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/storekit/orders/{order_id}"),
+        Value::Null,
+    );
+    if order_id == "co_readback_failure" {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"message": "read unavailable"})),
+        );
+    }
+    let orders = state.orders.lock().unwrap();
+    let mut body = order_json(
+        orders
+            .get(&order_id)
+            .expect("mutation happened before readback"),
+    );
+    body["id"] = json!(order_id);
+    (StatusCode::OK, Json(body))
 }
 
 async fn stub_menu_items(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
@@ -803,4 +874,65 @@ async fn the_console_may_name_its_store_on_a_cross_origin_request() {
             .any(|name| name.trim() == "x-operator-id"),
         "preflight should allow x-operator-id, got {allowed}"
     );
+}
+
+#[tokio::test]
+async fn successful_lifecycle_actions_return_the_canonical_order() {
+    for (action, expected) in [
+        ("confirm", "confirmed"),
+        ("prepare", "preparing"),
+        ("ready", "ready"),
+        ("pickup", "picked_up"),
+        ("cancel", "cancelled"),
+    ] {
+        let (field, mut seen) = start_field_stub().await;
+        let (status, body) =
+            call(field, "POST", &format!("/v1/orders/co_test/{action}"), None).await;
+        assert_eq!(status, 200, "{action}: {body}");
+        assert_eq!(body["orderId"], "co_test");
+        assert_eq!(body["status"], expected);
+        let resource = if action == "confirm" {
+            "checkout_sessions"
+        } else {
+            "orders"
+        };
+        let mutation = seen.recv().await.unwrap();
+        assert_eq!(
+            mutation.path,
+            format!("/v1/storekit/{resource}/co_test/{action}")
+        );
+        let readback = seen.recv().await.unwrap();
+        assert_eq!(readback.path, "/v1/storekit/orders/co_test");
+        assert_eq!(readback.authorization, mutation.authorization);
+        assert_eq!(readback.operator_id, mutation.operator_id);
+        assert!(seen.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn rejected_order_actions_do_not_fetch_or_report_success() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, _) = call(field, "POST", "/v1/orders/co_rejected/cancel", None).await;
+    assert_eq!(status, 403);
+    assert_eq!(
+        seen.recv().await.unwrap().path,
+        "/v1/storekit/orders/co_rejected/cancel"
+    );
+    assert!(seen.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn readback_failure_does_not_replay_a_successful_order_action() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, _) = call(field, "POST", "/v1/orders/co_readback_failure/cancel", None).await;
+    assert_eq!(status, 502);
+    assert_eq!(
+        seen.recv().await.unwrap().path,
+        "/v1/storekit/orders/co_readback_failure/cancel"
+    );
+    assert_eq!(
+        seen.recv().await.unwrap().path,
+        "/v1/storekit/orders/co_readback_failure"
+    );
+    assert!(seen.try_recv().is_err());
 }
