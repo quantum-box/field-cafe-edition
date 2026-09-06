@@ -107,6 +107,7 @@ pub struct PreReceptionOwner {
     pub name_kana: String,
     pub phone: String,
     pub email: Option<String>,
+    pub address: Option<receptions::OwnerAddress>,
 }
 
 /// 事前受付に書かれた愛犬。まだ `dogs` テーブルには居ないので ID を持たない。
@@ -149,6 +150,7 @@ struct PreReceptionRow {
     owner_name_kana: String,
     owner_phone: String,
     owner_email: Option<String>,
+    owner_address: Option<sqlx::types::Json<receptions::OwnerAddress>>,
     dogs: String,
     confirmed_rules: String,
     dog_count: u8,
@@ -175,6 +177,7 @@ impl PreReceptionRow {
                 name_kana: self.owner_name_kana,
                 phone: self.owner_phone,
                 email: self.owner_email,
+                address: self.owner_address.map(|address| address.0),
             },
             dogs,
             dog_count: self.dog_count,
@@ -201,15 +204,17 @@ impl PreReceptionRow {
                 name_kana: self.owner_name_kana,
                 phone: self.owner_phone,
                 email: self.owner_email,
+                address: self.owner_address.map(|address| address.0),
             },
             dogs,
             confirmed_rules: serde_json::from_str(&self.confirmed_rules).unwrap_or_default(),
+            field_consents: Vec::new(),
         }
     }
 }
 
 const PRE_RECEPTION_SELECT: &str = r"SELECT
-        id, code, status, owner_name, owner_name_kana, owner_phone, owner_email,
+        id, code, status, owner_name, owner_name_kana, owner_phone, owner_email, owner_address,
         dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at
     FROM pre_receptions";
 
@@ -383,9 +388,9 @@ pub async fn create_pre_reception(
     for attempt in 1..=MAX_CODE_ATTEMPTS {
         let inserted = sqlx::query(
             r"INSERT INTO pre_receptions
-                (tenant_id, code, status, owner_name, owner_name_kana, owner_phone, owner_email,
+                (tenant_id, code, status, owner_name, owner_name_kana, owner_phone, owner_email, owner_address,
                  dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&tenant_id)
         .bind(&code)
@@ -394,6 +399,7 @@ pub async fn create_pre_reception(
         .bind(&reception.owner.name_kana)
         .bind(&reception.owner.phone)
         .bind(reception.owner.email.as_deref())
+        .bind(reception.owner.address.as_ref().map(sqlx::types::Json))
         .bind(&dogs_json)
         .bind(&confirmed_rules)
         .bind(dog_count)
@@ -477,6 +483,13 @@ pub async fn get_pre_reception(
     Ok(Json(row.into_summary()))
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmPreReceptionRequest {
+    #[serde(default)]
+    pub field_consents: Vec<receptions::FieldConsentAnswer>,
+}
+
 /// `POST /v1/pre-receptions/{code}/confirm` — 事前受付を受付にする。
 ///
 /// ここで初めて Field の顧客台帳に触れる。名乗っている店舗の資格情報で名寄せと
@@ -487,6 +500,7 @@ pub async fn confirm_pre_reception(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(code): Path<String>,
+    payload: Option<Json<ConfirmPreReceptionRequest>>,
 ) -> Result<(StatusCode, Json<CreateReceptionResponse>), ApiError> {
     let credentials = resolve_credentials(&state, &headers).await?;
     let row = load_pending(&state, credentials.tenant_id(), &code).await?;
@@ -509,10 +523,14 @@ pub async fn confirm_pre_reception(
     let outcome = async {
         // 預かったときと同じ検証を通す。確認事項の定義が変わっていれば、ここで
         // 弾かれて端末に日本語で理由が出る。
-        let reception =
-            receptions::validate(row.into_request()).map_err(ApiError::invalid_reception)?;
+        let mut request = row.into_request();
+        request.field_consents = payload
+            .map(|Json(input)| input.field_consents)
+            .unwrap_or_default();
+        let reception = receptions::validate(request).map_err(ApiError::invalid_reception)?;
         let customer =
-            receptions::resolve_customer(&state, credentials.as_field(), &reception.owner).await?;
+            receptions::register_field_reception(&state, credentials.as_field(), &reception)
+                .await?;
         receptions::persist_with_retry(&state.pool, credentials.tenant_id(), &customer, &reception)
             .await
     }

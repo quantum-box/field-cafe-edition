@@ -118,7 +118,7 @@ pub fn lazy(database_url: &str) -> Result<Db> {
     Ok(pool_options().connect_lazy_with(options(database_url)?))
 }
 
-/// 起動時にスキーマを作成する。すべて `IF NOT EXISTS` なので繰り返し実行できる。
+/// Create and upgrade the schema at startup; repeated calls are safe.
 pub async fn migrate(pool: &Db) -> Result<()> {
     for statement in SCHEMA_STATEMENTS {
         sqlx::query(statement)
@@ -127,6 +127,16 @@ pub async fn migrate(pool: &Db) -> Result<()> {
             .with_context(|| format!("スキーマ作成に失敗しました: {statement}"))?;
     }
 
+    // Existing installations need the column too; concurrent startups may race.
+    if let Err(error) = sqlx::query("ALTER TABLE pre_receptions ADD COLUMN owner_address JSON NULL")
+        .execute(pool)
+        .await
+    {
+        if !matches!(&error, sqlx::Error::Database(db) if db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>().is_some_and(|error| error.number() == 1060))
+        {
+            return Err(error.into());
+        }
+    }
     Ok(())
 }
 

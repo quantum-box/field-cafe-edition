@@ -54,6 +54,7 @@ export default function Reception() {
   const [owner, setOwner] = useState<ReceptionOwnerInput>(EMPTY_OWNER)
   const [dogs, setDogs] = useState<DogForm[]>([emptyDog()])
   const [confirmedRules, setConfirmedRules] = useState<string[]>([])
+  const [fieldConsents, setFieldConsents] = useState<Record<string, boolean>>({})
   const [stepError, setStepError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -82,6 +83,7 @@ export default function Reception() {
     setFormError(null)
     try {
       setForm(await fetchReceptionForm(signal))
+      setFieldConsents({})
     } catch (error) {
       if (signal?.aborted) return
       setFormError(error instanceof Error ? error.message : '受付フォームを読み込めませんでした')
@@ -120,6 +122,12 @@ export default function Reception() {
     dogCount !== null &&
     dogs.length === dogCount &&
     validateDogs(dogs, limits!) === null
+  const fieldConsentItems = form?.fieldConsentItems?.filter((item) => item.active) ?? []
+  const fieldConsentsComplete = fieldConsentItems.every((item) => !item.required || fieldConsents[item.consentKey] === true)
+  const fieldConsentAnswers = () => fieldConsentItems.map((item) => ({
+    consentKey: item.consentKey, termsVersion: item.termsVersion,
+    label: item.label, body: item.body, accepted: fieldConsents[item.consentKey] === true,
+  }))
   const allRulesConfirmed = Boolean(
     form && form.rules.length > 0 && form.rules.every((rule) => confirmedRules.includes(rule.id)),
   )
@@ -133,6 +141,17 @@ export default function Reception() {
   const updateOwner = (field: keyof ReceptionOwnerInput, value: string) => {
     setOwner((current) => ({ ...current, [field]: value }))
   }
+
+  const updateAddress = (field: keyof NonNullable<ReceptionOwnerInput['address']>, value: string) => {
+    setOwner((current) => ({ ...current, address: {
+      postalCode: '', state: '', city: '', address1: '', address2: '',
+      ...current.address, [field]: value,
+    } }))
+  }
+
+  const addressSummary = owner.address
+    ? [owner.address.postalCode, owner.address.state, owner.address.city, owner.address.address1, owner.address.address2].filter(Boolean).join(' ')
+    : ''
 
   const updateDog = <Field extends keyof DogForm>(
     index: number,
@@ -185,7 +204,7 @@ export default function Reception() {
     event.preventDefault()
     if (!limits || dogCount === null) return
     const error = validateOwner(owner, limits) ?? validateDogs(dogs, limits)
-    if (error || !allRulesConfirmed) {
+    if (error || !allRulesConfirmed || !fieldConsentsComplete) {
       setStepError(error ?? '未入力の項目があります。受付票を確認してください。')
       return
     }
@@ -202,6 +221,7 @@ export default function Reception() {
           owner: toOwnerInput(owner),
           dogs: dogs.map(toDogInput),
           confirmedRules,
+          ...(fieldConsentItems.length ? { fieldConsents: fieldConsentAnswers() } : {}),
         }),
       )
     } catch (error) {
@@ -217,6 +237,7 @@ export default function Reception() {
     setOwner(EMPTY_OWNER)
     setDogs([emptyDog()])
     setConfirmedRules([])
+    setFieldConsents({})
     setStepError(null)
     setSubmitError(null)
     setReceipt(null)
@@ -228,6 +249,7 @@ export default function Reception() {
   }
 
   const openCodeEntry = () => {
+    setFieldConsents({})
     setCodeEntryOpen(true)
     setCode('')
     setPreview(null)
@@ -246,6 +268,7 @@ export default function Reception() {
     setOwner(EMPTY_OWNER)
     setDogs([emptyDog()])
     setConfirmedRules([])
+    setFieldConsents({})
     focusStep()
   }
 
@@ -267,6 +290,7 @@ export default function Reception() {
         nameKana: found.owner.nameKana,
         phone: found.owner.phone,
         email: found.owner.email ?? '',
+        address: found.owner.address,
       })
       setDogs(
         found.dogs.map((dog) => ({
@@ -286,7 +310,7 @@ export default function Reception() {
   }
 
   const confirmCode = async () => {
-    if (!preview) return
+    if (!preview || !fieldConsentsComplete) return
     if (connection !== 'connected') {
       setCodeError('受付サービスへ接続できません。再接続してからお試しください。')
       return
@@ -294,13 +318,27 @@ export default function Reception() {
     setCodeBusy(true)
     setCodeError(null)
     try {
-      setReceipt(await confirmPreReception(preview.code))
+      setReceipt(await confirmPreReception(preview.code, fieldConsentAnswers()))
     } catch (error) {
       setCodeError(error instanceof Error ? error.message : '受付を登録できませんでした')
     } finally {
       setCodeBusy(false)
     }
   }
+
+  const renderFieldConsents = () => fieldConsentItems.length > 0 && (
+    <fieldset className="rules-list field-consents">
+      <legend>お客さま登録の確認事項</legend>
+      {fieldConsentItems.map((item) => (
+        <label key={item.consentKey} className={fieldConsents[item.consentKey] ? 'is-checked' : ''}>
+          <input type="checkbox" checked={fieldConsents[item.consentKey] === true}
+            onChange={(event) => setFieldConsents((current) => ({ ...current, [item.consentKey]: event.target.checked }))} />
+          <span className="check-box" aria-hidden="true">✓</span>
+          <span><strong>{item.label}（{item.required ? '必須' : '任意'}）</strong>{item.body && <small>{item.body}</small>}</span>
+        </label>
+      ))}
+    </fieldset>
+  )
 
   const renderCodeEntry = () => (
     <section className="checkin-card code-entry" aria-labelledby="step-heading">
@@ -344,6 +382,7 @@ export default function Reception() {
             <dl className="code-review-fields">
               <div><dt>お名前</dt><dd>{preview.owner.name}<small>{preview.owner.nameKana}</small></dd></div>
               <div><dt>電話番号</dt><dd>{preview.owner.phone}</dd></div>
+              {addressSummary && <div><dt>住所</dt><dd>{addressSummary}</dd></div>}
               <div><dt>ご利用コース</dt><dd>愛犬 {preview.dogCount}頭 / {formatYen(preview.totalAmount)}</dd></div>
               <div>
                 <dt>愛犬</dt>
@@ -363,11 +402,12 @@ export default function Reception() {
                 <dd>{preview.confirmedRules.length} / {form?.rules.length ?? 0} 項目 確認済み</dd>
               </div>
             </dl>
+            {renderFieldConsents()}
             <p className="code-review-note">混合ワクチンの接種証明書をご提示ください。</p>
           </div>
         )}
       </div>
-      {codeError && <p className="step-error" role="alert">{codeError}</p>}
+      {codeError && <><p className="step-error" role="alert">{codeError}</p>{preview && <button type="button" className="retry-api" onClick={() => void loadForm()}>確認事項を読み直す</button>}</>}
       {connection === 'error' && (
         <button type="button" className="retry-api" onClick={retry}>受付サービスへ再接続する</button>
       )}
@@ -376,7 +416,7 @@ export default function Reception() {
           {preview ? 'やめる' : 'はじめの画面へ戻る'}
         </button>
         {preview ? (
-          <button type="button" className="primary-button" onClick={() => void confirmCode()} disabled={codeBusy}>
+          <button type="button" className="primary-button" onClick={() => void confirmCode()} disabled={codeBusy || !fieldConsentsComplete}>
             {codeBusy ? '受付票を発行中…' : 'この内容で受付する'}<span aria-hidden="true">→</span>
           </button>
         ) : (
@@ -439,6 +479,20 @@ export default function Reception() {
             <span>メール <em>任意</em></span>
             <input type="email" inputMode="email" autoComplete="email" value={owner.email} onChange={(event) => updateOwner('email', event.target.value)} placeholder="guest@example.com" />
           </label>
+          <p className="address-guidance">住所（任意）: 入力する場合は郵便番号・都道府県・市区町村・番地を入力してください。</p>
+          {([
+            ['postalCode', '郵便番号', 'postal-code', '100-0001', 8],
+            ['state', '都道府県', 'address-level1', '東京都', 100],
+            ['city', '市区町村', 'address-level2', '千代田区', 100],
+            ['address1', '番地', 'address-line1', '千代田1-1', 255],
+            ['address2', '建物名・部屋番号', 'address-line2', 'サンプルハイツ101号室', 255],
+          ] as const).map(([field, label, autoComplete, placeholder, maxLength]) => (
+            <label className="field" key={field}>
+              <span>{label}{field === 'address2' && <em>任意</em>}</span>
+              <input autoComplete={autoComplete} maxLength={maxLength} value={owner.address?.[field] ?? ''}
+                onChange={(event) => updateAddress(field, event.target.value)} placeholder={placeholder} />
+            </label>
+          ))}
         </div>
       )
     }
@@ -491,16 +545,19 @@ export default function Reception() {
     }
 
     return (
-      <fieldset className="rules-list">
-        <legend className="sr-only">ご利用前の確認事項</legend>
-        {form.rules.map((rule) => (
-          <label key={rule.id} className={confirmedRules.includes(rule.id) ? 'is-checked' : ''}>
-            <input type="checkbox" checked={confirmedRules.includes(rule.id)} onChange={() => toggleRule(rule.id)} />
-            <span className="check-box" aria-hidden="true">✓</span>
-            <span><strong>{rule.title}</strong><small>{rule.detail}</small></span>
-          </label>
-        ))}
-      </fieldset>
+      <>
+        <fieldset className="rules-list">
+          <legend className="sr-only">ご利用前の確認事項</legend>
+          {form.rules.map((rule) => (
+            <label key={rule.id} className={confirmedRules.includes(rule.id) ? 'is-checked' : ''}>
+              <input type="checkbox" checked={confirmedRules.includes(rule.id)} onChange={() => toggleRule(rule.id)} />
+              <span className="check-box" aria-hidden="true">✓</span>
+              <span><strong>{rule.title}</strong><small>{rule.detail}</small></span>
+            </label>
+          ))}
+        </fieldset>
+        {renderFieldConsents()}
+      </>
     )
   }
 
@@ -559,7 +616,7 @@ export default function Reception() {
               </header>
               <div className="step-body">{renderCurrentStep()}</div>
               {stepError && <p className="step-error" role="alert">{stepError}</p>}
-              {submitError && <p className="step-error" role="alert">{submitError}</p>}
+              {submitError && <><p className="step-error" role="alert">{submitError}</p><button type="button" className="retry-api" onClick={() => void loadForm()}>確認事項を読み直す</button></>}
               {connection === 'error' && currentStep === STEPS.length - 1 && (
                 <button type="button" className="retry-api" onClick={retry}>受付サービスへ再接続する</button>
               )}
@@ -568,7 +625,7 @@ export default function Reception() {
                 {currentStep < STEPS.length - 1 ? (
                   <button type="button" className="primary-button" onClick={continueToNextStep}>次へ進む <span aria-hidden="true">→</span></button>
                 ) : (
-                  <button type="submit" className="primary-button" disabled={submitting || !allRulesConfirmed}>
+                  <button type="submit" className="primary-button" disabled={submitting || !allRulesConfirmed || !fieldConsentsComplete}>
                     {submitting ? '受付票を発行中…' : 'この内容で受付する'}<span aria-hidden="true">→</span>
                   </button>
                 )}
@@ -604,7 +661,7 @@ export default function Reception() {
                 </div>
                 <div className={`receipt-entry ${ownerComplete ? 'is-filled' : ''}`}>
                   <span className="receipt-entry-number">02</span>
-                  <div><small>お客さま</small><strong>{owner.name.trim() || '入力待ち'}</strong><em>{owner.phone.trim() || '—'}</em></div>
+                  <div><small>お客さま</small><strong>{owner.name.trim() || '入力待ち'}</strong><em>{owner.phone.trim() || '—'}</em>{addressSummary && <em>{addressSummary}</em>}</div>
                   {ownerComplete && currentStep > 1 && !codeEntryOpen && <button type="button" onClick={() => moveToStep(1)}>変更</button>}
                 </div>
                 <div className={`receipt-entry ${dogsComplete ? 'is-filled' : ''}`}>

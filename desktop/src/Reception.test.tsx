@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, test, vi } from 'vitest'
 import Reception from './Reception'
 import { selectStore } from './auth/session'
-import { RECEPTION, defaultRoutes, json, mockApi } from './test/mockApi'
+import { RECEPTION, RECEPTION_FORM, defaultRoutes, json, mockApi } from './test/mockApi'
 
 afterEach(() => {
   cleanup()
@@ -77,13 +77,20 @@ test('rejects a phone number that is too short', async () => {
   expect(screen.getByRole('alert')).toHaveTextContent('10桁または11桁')
 })
 
-/** 住所は TACHYON Field が読み戻せないので、そもそも聞かない。 */
-test('does not ask for an address it could never show back', async () => {
+test('validates a partially entered address and keeps it when navigating back', async () => {
   mockApi(defaultRoutes())
   await renderConnected()
-
   chooseCourse(1)
-  expect(screen.queryByLabelText(/住所/)).not.toBeInTheDocument()
+  fillOwner()
+  fireEvent.change(screen.getByLabelText('郵便番号'), { target: { value: '100-0001' } })
+  next()
+  expect(screen.getByRole('alert')).toHaveTextContent('都道府県を入力してください。')
+  fireEvent.change(screen.getByLabelText('都道府県'), { target: { value: '東京都' } })
+  fireEvent.change(screen.getByLabelText('市区町村'), { target: { value: '千代田区' } })
+  fireEvent.change(screen.getByLabelText('番地'), { target: { value: '千代田1-1' } })
+  next()
+  fireEvent.click(screen.getByRole('button', { name: '戻る' }))
+  expect(screen.getByLabelText('郵便番号')).toHaveValue('100-0001')
 })
 
 test('keeps the age and sex required rather than accepting the defaults', async () => {
@@ -125,6 +132,11 @@ test('sends every entered field and shows the number issued by the API', async (
   chooseCourse(1)
   fillOwner()
   fireEvent.change(screen.getByLabelText(/メール 任意/), { target: { value: 'hanako@example.com' } })
+  fireEvent.change(screen.getByLabelText('郵便番号'), { target: { value: '100-0001' } })
+  fireEvent.change(screen.getByLabelText('都道府県'), { target: { value: '東京都' } })
+  fireEvent.change(screen.getByLabelText('市区町村'), { target: { value: '千代田区' } })
+  fireEvent.change(screen.getByLabelText('番地'), { target: { value: '千代田1-1' } })
+  fireEvent.change(screen.getByLabelText(/建物名・部屋番号/), { target: { value: 'サンプル101' } })
   next()
   fillDog()
   next()
@@ -139,6 +151,7 @@ test('sends every entered field and shows the number issued by the API', async (
         nameKana: 'やまだ はなこ',
         phone: '090-1234-5678',
         email: 'hanako@example.com',
+        address: { postalCode: '1000001', state: '東京都', city: '千代田区', address1: '千代田1-1', address2: 'サンプル101' },
       },
       dogs: [{ name: 'モカ', breed: 'トイプードル', ageYears: 5, sex: 'female' }],
       confirmedRules: ['vaccination', 'health', 'supervision', 'manners'],
@@ -259,4 +272,71 @@ test('explains a code that is not found and lets the guest try again', async () 
   // 戻れば、段階式の受付に何も残らない。
   fireEvent.click(screen.getByRole('button', { name: 'はじめの画面へ戻る' }))
   expect(screen.getByRole('heading', { name: '利用コースを選ぶ' })).toBeInTheDocument()
+})
+
+const fieldConsentItem = {
+  consentKey: 'facility_terms', label: '施設利用規約に同意する', body: 'サンプル施設の利用規約です。',
+  required: true, termsVersion: 'v2', active: true,
+}
+
+test('collects the actual Field consent wording before registering and resets it for the next guest', async () => {
+  let sent: { fieldConsents?: unknown[] } | undefined
+  const routes = defaultRoutes()
+  routes.unshift(
+    [/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, fieldConsentItems: [fieldConsentItem] })],
+    [/\/v1\/receptions$/, (_url, init) => {
+      sent = JSON.parse(String(init?.body))
+      return json({ ...RECEPTION, status: 'accepted' }, 201)
+    }],
+  )
+  mockApi(routes)
+  await renderConnected()
+  chooseCourse(1)
+  fillOwner()
+  next()
+  fillDog()
+  next()
+  for (const rule of RECEPTION_FORM.rules) fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(rule.title) }))
+  expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeDisabled()
+  expect(screen.getByText(fieldConsentItem.body)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('checkbox', { name: /施設利用規約/ }))
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
+  expect(sent?.fieldConsents).toEqual([{
+    consentKey: 'facility_terms', label: fieldConsentItem.label, body: fieldConsentItem.body,
+    termsVersion: 'v2', accepted: true,
+  }])
+  fireEvent.click(screen.getByRole('button', { name: 'はじめの画面へ戻る' }))
+  chooseCourse(1)
+  fillOwner()
+  next()
+  fillDog()
+  next()
+  expect(screen.getByRole('checkbox', { name: /施設利用規約/ })).not.toBeChecked()
+})
+
+test('collects Field consents at the terminal when confirming a pre-reception code', async () => {
+  let sent: unknown
+  const routes = defaultRoutes()
+  routes.unshift(
+    [/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, fieldConsentItems: [fieldConsentItem] })],
+    [/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => {
+      sent = JSON.parse(String(init?.body))
+      return json({ ...RECEPTION, status: 'accepted' }, 201)
+    }],
+  )
+  mockApi(routes)
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  const consent = await screen.findByRole('checkbox', { name: /施設利用規約/ })
+  expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeDisabled()
+  fireEvent.click(consent)
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
+  expect(sent).toEqual({ fieldConsents: [{
+    consentKey: 'facility_terms', label: fieldConsentItem.label, body: fieldConsentItem.body,
+    termsVersion: 'v2', accepted: true,
+  }] })
 })

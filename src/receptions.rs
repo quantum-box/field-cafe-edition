@@ -3,9 +3,11 @@
 //! 画面側のチェックとは独立に、ここだけで受付が成立するかを判断する。
 //! 画面を経由しないリクエストでも、保存される値は同じ条件を満たす。
 //!
+//! Customers, subjects and consent answers are registered through Field membership.
+//! Cafe keeps its dog snapshots and visit records locally.
 //! お客さま本体は TACHYON Field の顧客台帳に置き、こちらは愛犬と来場受付だけを
 //! 持つ。Field は候補を返すだけで名寄せしないため、同じお客さまかどうかの判断は
-//! [`resolve_customer`] が行う。
+//! [`find_customer`] が行う。
 
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
@@ -43,6 +45,19 @@ pub struct ReceptionRequest {
     pub owner: OwnerInput,
     pub dogs: Vec<DogInput>,
     pub confirmed_rules: Vec<String>,
+    #[serde(default)]
+    pub field_consents: Vec<FieldConsentAnswer>,
+}
+
+/// The exact Field wording the guest reviewed, plus their answer.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldConsentAnswer {
+    pub consent_key: String,
+    pub terms_version: String,
+    pub label: String,
+    pub body: Option<String>,
+    pub accepted: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,6 +67,39 @@ pub struct OwnerInput {
     pub name_kana: String,
     pub phone: String,
     pub email: Option<String>,
+    pub address: Option<OwnerAddress>,
+}
+
+/// Structured address accepted by the existing Field customer API.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerAddress {
+    pub postal_code: String,
+    pub state: String,
+    pub city: String,
+    pub address1: String,
+    pub address2: Option<String>,
+}
+
+impl OwnerAddress {
+    fn validate(self) -> Result<Self, String> {
+        let postal_code = required(&self.postal_code, "郵便番号", 8)?;
+        if !postal_code.chars().all(|c| c.is_ascii_digit() || c == '-')
+            || !(postal_code.len() == 7 && postal_code.chars().all(|c| c.is_ascii_digit())
+                || postal_code.len() == 8
+                    && postal_code.as_bytes()[3] == b'-'
+                    && postal_code.chars().filter(char::is_ascii_digit).count() == 7)
+        {
+            return Err("郵便番号は7桁の数字で入力してください。".to_owned());
+        }
+        Ok(Self {
+            postal_code: postal_code.replace('-', ""),
+            state: required(&self.state, "都道府県", 100)?,
+            city: required(&self.city, "市区町村", 100)?,
+            address1: required(&self.address1, "番地", 255)?,
+            address2: optional(self.address2.as_deref(), "建物名・部屋番号", 255)?,
+        })
+    }
 }
 
 /// 年齢は `i64` で受ける。`u8` で受けると範囲外の値が serde の英語エラーになり、
@@ -71,6 +119,7 @@ pub struct ValidOwner {
     pub name_kana: String,
     pub phone: String,
     pub email: Option<String>,
+    pub address: Option<OwnerAddress>,
 }
 
 #[derive(Debug)]
@@ -86,6 +135,7 @@ pub struct ValidReception {
     pub owner: ValidOwner,
     pub dogs: Vec<ValidDog>,
     pub confirmed_rules: Vec<&'static str>,
+    pub field_consents: Vec<FieldConsentAnswer>,
     pub total_amount: u32,
 }
 
@@ -123,7 +173,7 @@ pub async fn create_reception(
 
     let reception = validate(request).map_err(ApiError::invalid_reception)?;
     let credentials = resolve_credentials(&state, &headers).await?;
-    let customer = resolve_customer(&state, credentials.as_field(), &reception.owner).await?;
+    let customer = register_field_reception(&state, credentials.as_field(), &reception).await?;
     let record =
         persist_with_retry(&state.pool, credentials.tenant_id(), &customer, &reception).await?;
 
@@ -199,6 +249,7 @@ pub fn validate(request: ReceptionRequest) -> Result<ValidReception, String> {
         owner,
         dogs,
         confirmed_rules,
+        field_consents: request.field_consents,
         total_amount,
     })
 }
@@ -228,6 +279,7 @@ fn validate_owner(owner: OwnerInput) -> Result<ValidOwner, String> {
         name_kana,
         phone,
         email,
+        address: owner.address.map(OwnerAddress::validate).transpose()?,
     })
 }
 
@@ -308,16 +360,130 @@ fn reception_number(daily_number: u32) -> String {
     format!("RCP-{daily_number:04}")
 }
 
+pub fn validate_field_consents(
+    items: &[crate::field::MembershipConsentItem],
+    answers: &[FieldConsentAnswer],
+) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for answer in answers {
+        let item = items
+            .iter()
+            .find(|item| item.consent_key == answer.consent_key)
+            .ok_or_else(|| {
+                "同意項目が変更されました。受付フォームを読み直してください。".to_owned()
+            })?;
+        if !seen.insert(&answer.consent_key)
+            || item.terms_version != answer.terms_version
+            || item.label != answer.label
+            || item.body != answer.body
+        {
+            return Err("同意項目が変更されました。受付フォームを読み直してください。".to_owned());
+        }
+    }
+    for item in items.iter().filter(|item| item.required) {
+        if !answers
+            .iter()
+            .any(|answer| answer.consent_key == item.consent_key && answer.accepted)
+        {
+            return Err(format!("「{}」をご確認ください。", item.label));
+        }
+    }
+    Ok(())
+}
+
+/// Staff reception and pre-reception confirmation share the Field write path.
+pub(crate) async fn register_field_reception(
+    state: &AppState,
+    credentials: FieldCredentials<'_>,
+    reception: &ValidReception,
+) -> Result<Customer, ApiError> {
+    let items = state.field.membership_consent_items(credentials).await?;
+    validate_field_consents(&items, &reception.field_consents)
+        .map_err(ApiError::invalid_reception)?;
+    let existing_customer = find_customer(state, credentials, &reception.owner).await?;
+    let existing_subjects = match &existing_customer {
+        Some(customer) => {
+            state
+                .field
+                .customer_membership(credentials, &customer.id)
+                .await?
+                .subjects
+        }
+        None => Vec::new(),
+    };
+    let mut input = serde_json::json!({
+        "channel": "kiosk",
+        "subjects": membership_subjects(&reception.dogs, &existing_subjects),
+        "consents": reception.field_consents.iter().map(|answer| serde_json::json!({
+            "consentKey": answer.consent_key, "accepted": answer.accepted,
+        })).collect::<Vec<_>>(),
+    });
+    if let Some(customer) = &existing_customer {
+        input["customerId"] = serde_json::json!(customer.id);
+    } else {
+        // Field validates and commits the customer, subjects and consents together.
+        input["customer"] = serde_json::json!({
+            "name": reception.owner.name, "nameKana": reception.owner.name_kana,
+            "phone": reception.owner.phone, "email": reception.owner.email,
+            "address": reception.owner.address,
+        });
+    }
+    let registered = state.field.register_membership(credentials, input).await?;
+    if let Some(existing) = existing_customer {
+        if registered.customer.id != existing.id {
+            return Err(ApiError::bad_request(
+                "Fieldの受付結果と顧客が一致しません。スタッフへお知らせください。",
+            ));
+        }
+        // Only provided values are updated; omitted address/email preserve the ledger.
+        return Ok(state
+            .field
+            .update_customer(
+                credentials,
+                &existing.id,
+                CustomerInput {
+                    name: &reception.owner.name,
+                    name_kana: Some(&reception.owner.name_kana),
+                    phone: Some(&reception.owner.phone),
+                    email: reception.owner.email.as_deref(),
+                    address: reception.owner.address.as_ref(),
+                },
+            )
+            .await?);
+    }
+    let mut customer = registered.customer;
+    customer.name_kana = Some(reception.owner.name_kana.clone());
+    Ok(customer)
+}
+
+fn membership_subjects(
+    dogs: &[ValidDog],
+    existing: &[crate::field::MembershipSubject],
+) -> Vec<serde_json::Value> {
+    let mut names: std::collections::HashSet<String> = existing
+        .iter()
+        .filter(|subject| subject.subject_type == "dog" && !subject.archived)
+        .map(|subject| name_key(&subject.name))
+        .collect();
+    dogs.iter().filter_map(|dog| {
+        if !names.insert(name_key(&dog.name)) { return None; }
+        Some(serde_json::json!({
+            "subjectType": "dog", "name": dog.name, "sex": dog.sex,
+            "note": format!("犬種: {} / 受付時年齢: {}歳（{}）", dog.breed, dog.age_years, clock::business_date()),
+        }))
+    }).collect()
+}
+
 /// Field の顧客台帳から、この受付のお客さまを決める。
 ///
 /// Field の検索は候補を返すだけで、決して名寄せしない（世帯で電話番号を共有する
 /// 二人が別々の記録として残る前提）。そのため電話番号だけでなく氏名も一致した
 /// 候補にかぎって同じお客さまとみなし、そうでなければ新規に登録する。
-pub(crate) async fn resolve_customer(
+async fn find_customer(
     state: &AppState,
     credentials: FieldCredentials<'_>,
     owner: &ValidOwner,
-) -> Result<Customer, ApiError> {
+) -> Result<Option<Customer>, ApiError> {
     let phone_key = db::phone_key(&owner.phone);
     let owner_name_key = name_key(&owner.name);
 
@@ -341,25 +507,7 @@ pub(crate) async fn resolve_customer(
             && name_key(&candidate.name) == owner_name_key
     });
 
-    // 任意項目は入力があったときだけ送る。空で再送しても台帳の値を消さない。
-    let input = CustomerInput {
-        name: &owner.name,
-        name_kana: Some(&owner.name_kana),
-        phone: Some(&owner.phone),
-        email: owner.email.as_deref(),
-    };
-
-    let customer = match matched {
-        Some(existing) => {
-            state
-                .field
-                .update_customer(credentials, &existing.id, input)
-                .await?
-        }
-        None => state.field.create_customer(credentials, input).await?,
-    };
-
-    Ok(customer)
+    Ok(matched)
 }
 
 /// 受付番号は営業日ごとの連番で採番する。他端末と競合したら採番からやり直す。
@@ -537,5 +685,288 @@ mod tests {
     fn formats_the_daily_number_as_a_reception_number() {
         assert_eq!(reception_number(1), "RCP-0001");
         assert_eq!(reception_number(42), "RCP-0042");
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    fn address() -> OwnerAddress {
+        OwnerAddress {
+            postal_code: "100-0001".into(),
+            state: " 東京都 ".into(),
+            city: "千代田区".into(),
+            address1: "千代田1-1".into(),
+            address2: Some(" ".into()),
+        }
+    }
+
+    #[test]
+    fn validates_and_normalizes_address() {
+        let valid = address().validate().unwrap();
+        assert_eq!(valid.postal_code, "1000001");
+        assert_eq!(valid.state, "東京都");
+        assert!(valid.address2.is_none());
+        for postal_code in ["123", "12345678", "123--4567", "abc1234567"] {
+            assert!(OwnerAddress {
+                postal_code: postal_code.into(),
+                ..address()
+            }
+            .validate()
+            .is_err());
+        }
+        assert!(OwnerAddress {
+            city: " ".into(),
+            ..address()
+        }
+        .validate()
+        .is_err());
+        assert!(OwnerAddress {
+            address1: " ".into(),
+            ..address()
+        }
+        .validate()
+        .is_err());
+    }
+}
+
+#[cfg(test)]
+mod field_reception_tests {
+    use super::*;
+    use axum::{
+        body::{to_bytes, Body},
+        extract::State,
+        http::Request,
+        response::IntoResponse,
+        Json, Router,
+    };
+    use serde_json::{json, Value};
+    use std::sync::{Arc, Mutex};
+
+    fn item() -> crate::field::MembershipConsentItem {
+        crate::field::MembershipConsentItem {
+            consent_key: "terms".into(),
+            label: "施設利用規約".into(),
+            body: Some("テスト規約".into()),
+            required: true,
+            terms_version: "v2".into(),
+            active: true,
+        }
+    }
+
+    fn answer() -> FieldConsentAnswer {
+        FieldConsentAnswer {
+            consent_key: "terms".into(),
+            label: "施設利用規約".into(),
+            body: Some("テスト規約".into()),
+            terms_version: "v2".into(),
+            accepted: true,
+        }
+    }
+
+    fn reception() -> ValidReception {
+        let request: ReceptionRequest = serde_json::from_value(json!({
+            "owner": {"name": "テスト 花子", "nameKana": "てすと はなこ", "phone": "090-1234-5678",
+                "address": {"postalCode": "100-0001", "state": "東京都", "city": "千代田区", "address1": "千代田1-1"}},
+            "dogs": [{"name": "モカ", "breed": "柴犬", "ageYears": 3, "sex": "female"}],
+            "confirmedRules": ["vaccination", "health", "supervision", "manners"],
+            "fieldConsents": [answer()],
+        })).unwrap();
+        validate(request).unwrap()
+    }
+
+    #[test]
+    fn missing_changed_duplicate_and_unknown_field_consents_are_rejected() {
+        assert!(validate_field_consents(&[item()], &[answer()]).is_ok());
+        assert!(validate_field_consents(&[item()], &[]).is_err());
+        for changed in [
+            FieldConsentAnswer {
+                accepted: false,
+                ..answer()
+            },
+            FieldConsentAnswer {
+                terms_version: "v1".into(),
+                ..answer()
+            },
+            FieldConsentAnswer {
+                label: "別の規約".into(),
+                ..answer()
+            },
+            FieldConsentAnswer {
+                body: None,
+                ..answer()
+            },
+            FieldConsentAnswer {
+                consent_key: "unknown".into(),
+                ..answer()
+            },
+        ] {
+            assert!(validate_field_consents(&[item()], &[changed]).is_err());
+        }
+        assert!(validate_field_consents(&[item()], &[answer(), answer()]).is_err());
+        assert!(validate_field_consents(
+            &[crate::field::MembershipConsentItem {
+                required: false,
+                ..item()
+            }],
+            &[]
+        )
+        .is_ok());
+    }
+
+    #[derive(Default)]
+    struct StubData {
+        seen: Vec<(String, Value)>,
+        customer: Option<Value>,
+        subjects: Vec<Value>,
+        fail_registration: bool,
+    }
+    type Stub = Arc<Mutex<StubData>>;
+
+    async fn upstream(
+        State(stub): State<Stub>,
+        request: Request<Body>,
+    ) -> axum::response::Response {
+        assert_eq!(request.headers()["authorization"], "Bearer reception-test");
+        assert_eq!(request.headers()["x-operator-id"], "tn_test");
+        let path = request.uri().path().to_owned();
+        let method = request.method().clone();
+        let bytes = to_bytes(request.into_body(), 64 * 1024).await.unwrap();
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let mut data = stub.lock().unwrap();
+        data.seen.push((path.clone(), body.clone()));
+        let result = match (method.as_str(), path.as_str()) {
+            ("GET", "/v1/erp/membership/consent-items") => json!({"items": [item()]}),
+            ("GET", "/v1/storekit/customers") => {
+                json!({"items": data.customer.iter().collect::<Vec<_>>()})
+            }
+            ("GET", "/v1/erp/membership/customers/cus_test") => {
+                json!({"customer": data.customer, "subjects": data.subjects})
+            }
+            ("POST", "/v1/erp/membership/registrations") => {
+                if data.fail_registration {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({"message": "registration unavailable"})),
+                    )
+                        .into_response();
+                }
+                if body["customer"].is_object() {
+                    data.customer = Some(
+                        json!({"id": "cus_test", "name": body["customer"]["name"], "phone": body["customer"]["phone"], "email": ""}),
+                    );
+                }
+                for subject in body["subjects"].as_array().unwrap() {
+                    let mut subject = subject.clone();
+                    subject["archived"] = json!(false);
+                    data.subjects.push(subject);
+                }
+                json!({"customer": data.customer, "subjects": data.subjects})
+            }
+            ("POST", "/v1/storekit/customers/cus_test") => data.customer.clone().unwrap(),
+            _ => return StatusCode::NOT_FOUND.into_response(),
+        };
+        Json(result).into_response()
+    }
+
+    async fn state() -> (AppState, Stub, tokio::task::JoinHandle<()>) {
+        let stub = Stub::default();
+        let router = Router::new().fallback(upstream).with_state(stub.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let state = AppState::new(
+            crate::config::RuntimeConfig::for_upstreams(url.clone(), url.clone()),
+            crate::field::FieldClient::new(url.clone()).unwrap(),
+            crate::auth::TachyonAuth::new(url).unwrap(),
+            crate::db::lazy("mysql://unused@127.0.0.1/unused").unwrap(),
+        );
+        (state, stub, server)
+    }
+
+    fn credentials() -> FieldCredentials<'static> {
+        FieldCredentials {
+            authorization: "Bearer reception-test",
+            operator_id: "tn_test",
+            platform_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn new_and_returning_guests_use_membership_with_address_subjects_and_consents() {
+        let (state, stub, server) = state().await;
+        let customer = register_field_reception(&state, credentials(), &reception())
+            .await
+            .unwrap();
+        assert_eq!(customer.id, "cus_test");
+        register_field_reception(&state, credentials(), &reception())
+            .await
+            .unwrap();
+        let data = stub.lock().unwrap();
+        let registrations: Vec<_> = data
+            .seen
+            .iter()
+            .filter(|(path, _)| path == "/v1/erp/membership/registrations")
+            .map(|(_, body)| body)
+            .collect();
+        assert_eq!(registrations.len(), 2);
+        assert_eq!(
+            registrations[0]["customer"]["address"]["postalCode"],
+            "1000001"
+        );
+        assert_eq!(registrations[0]["customer"]["nameKana"], "てすと はなこ");
+        assert_eq!(registrations[0]["subjects"][0]["name"], "モカ");
+        assert!(registrations[0]["subjects"][0]["note"]
+            .as_str()
+            .unwrap()
+            .contains("柴犬"));
+        assert_eq!(
+            registrations[0]["consents"],
+            json!([{"consentKey": "terms", "accepted": true}])
+        );
+        assert!(registrations[0].get("customerId").is_none());
+        assert!(registrations[0].get("productId").is_none());
+        assert_eq!(registrations[1]["customerId"], "cus_test");
+        assert_eq!(registrations[1]["subjects"], json!([]));
+        assert!(registrations[1].get("customer").is_none());
+        assert_eq!(data.subjects.len(), 1);
+        assert!(!data
+            .seen
+            .iter()
+            .any(|(path, body)| path == "/v1/storekit/customers" && !body.is_null()));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn invalid_consent_stops_before_any_customer_write() {
+        let (state, stub, server) = state().await;
+        let mut reception = reception();
+        reception.field_consents[0].terms_version = "v1".into();
+        assert!(register_field_reception(&state, credentials(), &reception)
+            .await
+            .is_err());
+        assert_eq!(stub.lock().unwrap().seen.len(), 1);
+        assert!(stub.lock().unwrap().customer.is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn failed_membership_registration_does_not_fall_back_to_customer_creation() {
+        let (state, stub, server) = state().await;
+        stub.lock().unwrap().fail_registration = true;
+        assert!(
+            register_field_reception(&state, credentials(), &reception())
+                .await
+                .is_err()
+        );
+        assert!(stub.lock().unwrap().customer.is_none());
+        server.abort();
     }
 }
