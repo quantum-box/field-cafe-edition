@@ -114,6 +114,25 @@ spec:
         command: npm --prefix ../.. run build
         outputDirectory: dist/server
         nodeVersion: "24"
+      # wrangler 設定は repo に置かず、control plane が生成したものを builder が
+      # install/build の前に app directory へ書く（PLT-4203）。repo が
+      # プレースホルダの id を抱えて後処理で書き換える必要がなくなる。
+      worker:
+        generateConfig: true
+        main: "@tanstack/react-start/server-entry"
+        compatibilityDate: "2026-08-26"
+        compatibilityFlags:
+          - nodejs_compat
+        observability:
+          enabled: true
+      # ブラウザの __Host- cookie の裏に Field の session token を置く。
+      # token 自体はブラウザへ渡らない（ADR-0001）。
+      #
+      # title は既存 namespace のものと同じにする。control plane は作成の前に
+      # title で引き当てて adopt するので、稼働中のセッションは失われない。
+      kvNamespaces:
+        - binding: PUBLIC_ORDER_SESSIONS
+          title: field-cafe-public-order-sessions
       envVars:
         # 注文画面が直接呼ぶ Field の公開注文 API。店舗トークンは持たず、Field が
         # 発行する session token を KV に置いて使う（ADR-0001）。
@@ -123,14 +142,6 @@ spec:
         # ADR-0004）がここへ届く。注文経路は 2026-09-05 に Field 直呼びへ一本化した。
         - name: FIELD_CAFE_API_BASE_URL
           value: https://fieldcafe-api.txcloud.app
-      # NOTE: PUBLIC_ORDER_SESSIONS の KV namespace はこのマニフェストでは
-      # 宣言できない。CloudApps schema が持つ binding は d1Databases と
-      # r2Buckets だけである。namespace はビルド中に
-      # web/apps/public-order/scripts/bind-kv.mjs が配備用トークンで
-      # タイトル field-cafe-public-order-sessions を引き（無ければ作り）、
-      # wrangler deploy が読む config に id を書く。トークンに KV の
-      # スコープが無いと binding を外して配備され、注文画面は 503 を返す。
-      # ADR-0002 の追記（2026-09-04 / 2026-09-05）を参照。
 
     # ── 管理コンソール（スタッフ端末の画面）─────────────────────────────
     # desktop/ の React SPA をそのままブラウザへ配る。Tauri 版と同じ

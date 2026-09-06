@@ -19,3 +19,8 @@ desktop/*.tsbuildinfo
 # Local test artifacts
 .playwright-mcp/
 coverage/
+
+# wrangler 設定は repo に置かない。配備時は control plane が生成したものを
+# builder が書き、手元と CI では scripts/wrangler-config.mjs が
+# tachyon.yml から起こす（ADR-0002 の追記）。
+web/apps/public-order/wrangler.jsonc

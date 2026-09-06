@@ -4,12 +4,13 @@
   "version": "0.4.0",
   "type": "module",
   "scripts": {
-    "dev": "vite dev --host 127.0.0.1",
-    "build": "vite build && tsc --noEmit && node scripts/bind-kv.mjs",
+    "dev": "npm run wrangler-config && vite dev --host 127.0.0.1",
+    "build": "npm run wrangler-config && vite build && tsc --noEmit",
     "preview": "vite preview --host 127.0.0.1",
-    "typecheck": "vite build && tsc --noEmit",
+    "typecheck": "npm run wrangler-config && vite build && tsc --noEmit",
     "test": "vitest run",
-    "cf-typegen": "wrangler types"
+    "cf-typegen": "npm run wrangler-config && wrangler types",
+    "wrangler-config": "node scripts/wrangler-config.mjs"
   },
   "dependencies": {
     "@field-cafe/ordering": "0.4.0",
@@ -26,6 +27,7 @@
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.5",
     "@vitejs/plugin-react": "^6.1.0",
+    "js-yaml": "^4.3.1",
     "jsdom": "^30.0.1",
     "typescript": "^7.0.2",
     "vite": "^8.2.2",
