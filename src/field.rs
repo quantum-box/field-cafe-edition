@@ -241,7 +241,11 @@ impl FieldClient {
             OrderTransition::Confirm => format!("{CHECKOUT_PATH}/{order_id}/confirm"),
             other => format!("{ORDERS_PATH}/{order_id}/{}", other.as_path_segment()),
         };
-        self.request(Method::POST, &path, credentials, None).await
+        // Lifecycle actions may return only `{ "ok": true }`, not an Order.
+        // Read the canonical order after success; never replay the mutation
+        // if fetching the updated representation fails.
+        let _: Value = self.request(Method::POST, &path, credentials, None).await?;
+        self.get_order(credentials, order_id).await
     }
 
     // ── Menu master ──────────────────────────────────────────────────────
