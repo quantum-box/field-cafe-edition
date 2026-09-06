@@ -233,3 +233,25 @@ builder が app directory へ書くようになった。あわせて manifest �
 
 **この PR は、その adopt 対応が本番へ反映された後でなければ merge できない。**
 順序を逆にすると上のどちらかを踏む。
+
+### 手元と CI には、マニフェストから起こした設定を渡す
+
+wrangler 設定を repo から外すと、配備は通るが**手元が止まる**。
+`@cloudflare/vite-plugin` は設定を見つけられないと Cloudflare 環境を用意せず、
+`cloudflare:workers` の import が解決できずに `vite build` が落ちる。
+`wrangler types` と `wrangler deploy --dry-run` も設定を要求する。配備の
+ビルドだけが通るのは、builder が install / build の前に生成した設定を
+app directory へ置いているからである。
+
+`web/apps/public-order/scripts/wrangler-config.mjs` が `tachyon.yml` の
+`fieldcafe` から `wrangler.jsonc` を起こす。`dev` / `build` / `typecheck` /
+`cf-typegen` の頭で走り、生成物は `.gitignore` にある。値の出所はマニフェスト
+だけなので、`bind-kv.mjs` を消した理由——2箇所が食い違う——は戻らない。
+
+書くのは、設定がまだ無いときか、前回この script が書いたもの（先頭行の marker
+で見分ける）を置き換えるときだけである。builder が置いた設定には本物の KV
+namespace id が入っており、上書きすると注文画面が空の namespace を見て 503 を
+返す。配備のビルドでは skip され、その旨がビルドログに残る。
+
+KV の id は生成しない。手元で使う3つのコマンドはいずれも Cloudflare へ
+問い合わせないので、`0` を32個並べたもので足りる。型は binding 名から生まれる。
