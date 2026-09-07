@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
+import { StoreSelectionContext } from './auth/storeSelection'
 import { selectStore } from './auth/session'
 import { defaultRoutes, mockApi } from './test/mockApi'
 
@@ -137,4 +138,25 @@ test('names the store the terminal is signed in as', async () => {
   render(<App />)
 
   expect(await screen.findByText('Smoke Test 0822')).toBeInTheDocument()
+})
+
+
+test('offers store selection from the staff header', async () => {
+  mockEmptyMenu()
+  const chooseStore = vi.fn()
+  render(<StoreSelectionContext.Provider value={chooseStore}><App /></StoreSelectionContext.Provider>)
+  fireEvent.click(screen.getByRole('button', { name: '店舗を切り替え' }))
+  expect(chooseStore).toHaveBeenCalledTimes(1)
+})
+
+
+test('preserves the tenant in header and new-tab links', async () => {
+  mockEmptyMenu()
+  window.history.replaceState(null, '', '/t/tn_test')
+  render(<App />)
+  await screen.findByRole('heading', { name: 'ホーム', level: 1 })
+  expect(tab('メニュー管理')).toHaveAttribute('href', '/t/tn_test/menu')
+  expect(tab('モバイルオーダー')).toHaveAttribute('href', '/t/tn_test/order')
+  fireEvent.click(tab('メニュー管理'))
+  expect(window.location.pathname).toBe('/t/tn_test/menu')
 })

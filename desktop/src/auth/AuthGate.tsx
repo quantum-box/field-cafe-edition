@@ -2,8 +2,7 @@
  * サインインと店舗選択を、業務画面の前に置く。
  *
  * 通す条件は2つある。サインインしていること、そしてどの店舗として操作するかが
- * 決まっていること。1人が複数の店舗に属しうるので、後者は勝手に決められない
- * ——1件しか無いときだけ選ばずに進む。
+ * 決まっていること。店舗はURLが指定し、ルートでは明示的に選んでもらう。
  *
  * 店舗を名乗る資格があるかを判断するのはここではない。Cafe API が要求ごとに
  * プラットフォームへ問い合わせる（ADR-0003）。この画面がしているのは、
@@ -13,10 +12,12 @@
  * 「サインイン済みかどうか」を待つ理由がない。待ってから決めると、再読み込みの
  * たびにサインイン画面が一瞬映る。
  */
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { fetchStores } from '../api'
+import { navigatePath, tenantFromPath, usePathname, viewFromPath, viewPath } from '../routing'
 import { CognitoError, signInWithPassword } from './cognito'
+import { StoreSelectionContext } from './storeSelection'
 import {
   configuredAuth,
   currentStore,
@@ -45,14 +46,19 @@ type Phase =
 function initialPhase(): Phase {
   restore()
   if (!isSignedIn()) return { step: 'signed-out' }
-  return currentStore() ? { step: 'ready' } : { step: 'restoring' }
+  const tenantId = tenantFromPath(window.location.pathname)
+  return tenantId && currentStore()?.id === tenantId ? { step: 'ready' } : { step: 'restoring' }
 }
 
 export default function AuthGate({ children }: { children: ReactNode }) {
   const config = configuredAuth()
+  const pathname = usePathname()
+  const tenantId = tenantFromPath(pathname)
+  const routeScope = tenantId ?? pathname
   const [phase, setPhase] = useState<Phase>(initialPhase)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const requestVersion = useRef(0)
 
   /**
    * 誰として、どの店舗として操作するかを確定させる。
@@ -62,40 +68,61 @@ export default function AuthGate({ children }: { children: ReactNode }) {
    * なら `api.ts` が 401 でサインアウトし、下の購読が画面を戻す。
    */
   const settle = useCallback(async (showing = false) => {
+    const version = ++requestVersion.current
+    const path = window.location.pathname
+    const requestedTenant = tenantFromPath(path)
+    const picker = path === '/' || (!requestedTenant && path.startsWith('/t/'))
     setError(null)
     try {
       const stores = await fetchStores()
-      if (stores.length === 0) {
-        setError('このアカウントが操作できる店舗がありません。管理者にお問い合わせください。')
-        signOut()
-        return
-      }
+      if (version !== requestVersion.current || !isSignedIn()) return
       const saved = currentStore()
-      const restored = saved && stores.some((store) => store.id === saved.id) ? saved : null
-      const only = stores.length === 1 ? stores[0] : null
-      const chosen = restored ?? only
+      const chosen = requestedTenant
+        ? stores.find((store) => store.id === requestedTenant)
+        : picker ? null : stores.find((store) => store.id === saved?.id) ?? (stores.length === 1 ? stores[0] : null)
       if (chosen) {
         selectStore(chosen)
-        setPhase((prev) => (prev.step === 'ready' ? prev : { step: 'ready' }))
+        setPhase((prev) => prev.step === 'ready' ? prev : { step: 'ready' })
+        if (!requestedTenant) navigatePath(viewPath(viewFromPath(path), chosen.id), true)
         return
       }
+      selectStore(null)
+      if (requestedTenant) setError('この店舗を操作する権限がありません。別の店舗を選んでください。')
+      else if (stores.length === 0) setError('このアカウントが操作できる店舗がありません。管理者にお問い合わせください。')
       setPhase({ step: 'choosing', stores })
     } catch (cause) {
+      if (version !== requestVersion.current || !isSignedIn()) return
       if (showing) return
       setError(cause instanceof Error ? cause.message : '店舗を取得できませんでした。')
-      signOut()
+      setPhase({ step: 'choosing', stores: [] })
     }
   }, [])
 
-  useEffect(() => {
-    if (isSignedIn()) void settle(currentStore() !== null)
+  const chooseStore = useCallback(() => {
+    requestVersion.current += 1
+    selectStore(null)
+    setPhase({ step: 'restoring' })
+    if (window.location.pathname === '/') void settle()
+    else navigatePath('/')
   }, [settle])
+
+  useEffect(() => {
+    if (isSignedIn()) {
+      const showing = tenantId !== null && currentStore()?.id === tenantId
+      if (!showing) setPhase({ step: 'restoring' })
+      void settle(showing)
+    }
+    return () => { requestVersion.current += 1 }
+  }, [settle, routeScope, tenantId])
 
   // `api.ts` が 401 でサインアウトしたときに、画面をサインインへ戻す。
   useEffect(
     () =>
       subscribe(() => {
-        if (!isSignedIn()) setPhase({ step: 'signed-out' })
+        if (!isSignedIn()) {
+          requestVersion.current += 1
+          setPhase({ step: 'signed-out' })
+        }
       }),
     [],
   )
@@ -111,11 +138,13 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     )
   }
 
-  if (phase.step === 'ready') return <>{children}</>
+  if (phase.step === 'ready' && tenantId && currentStore()?.id === tenantId) {
+    return <StoreSelectionContext.Provider key={tenantId} value={chooseStore}>{children}</StoreSelectionContext.Provider>
+  }
 
   // サインイン済みだが店舗が決まっていない端末。ここでサインイン画面を出すと、
   // すぐ消える偽の「サインインしてください」を見せることになる。
-  if (phase.step === 'restoring') {
+  if (phase.step === 'restoring' || phase.step === 'ready') {
     return (
       <Frame title="Field Cafe">
         <p role="status">読み込んでいます…</p>
@@ -126,6 +155,12 @@ export default function AuthGate({ children }: { children: ReactNode }) {
   if (phase.step === 'choosing') {
     return (
       <Frame title="店舗を選んでください">
+        {error && (
+          <>
+            <p className="staff-error" role="alert">{error}</p>
+            <button type="button" className="back-button" onClick={() => void settle()}>もう一度読み込む</button>
+          </>
+        )}
         <ul className="store-list">
           {phase.stores.map((store) => (
             <li key={store.id}>
@@ -133,8 +168,10 @@ export default function AuthGate({ children }: { children: ReactNode }) {
                 type="button"
                 className="primary-button"
                 onClick={() => {
+                  requestVersion.current += 1
                   selectStore(store)
                   setPhase({ step: 'ready' })
+                  navigatePath(viewPath(viewFromPath(pathname), store.id))
                 }}
               >
                 {store.name}

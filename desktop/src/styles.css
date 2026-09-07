@@ -1514,3 +1514,7 @@ button { border-radius: 0; }
 .field-consents { margin-top: 24px; }
 .field-consents legend { margin-bottom: 12px; font-size: 0.85rem; font-weight: 600; }
 .field-consents small { white-space: pre-wrap; }
+
+.store-switch { min-height: 44px; padding: 6px 10px; border: 1px solid rgb(247 245 239 / 45%); border-radius: 8px; color: #f7f5ef; background: transparent; font: inherit; font-size: .75rem; cursor: pointer; }
+.store-switch:hover { background: rgb(247 245 239 / 12%); }
+.store-switch:focus-visible { outline: 3px solid #efa55c; outline-offset: 3px; }

@@ -6,12 +6,13 @@ import OrderPad from './OrderPad'
 import OrderQueue from './OrderQueue'
 import Reception from './Reception'
 import { useCurrentStore } from './auth/useCurrentStore'
+import { useChooseStore } from './auth/storeSelection'
 import {
   GUEST_VIEWS,
   isGuestView,
   STAFF_VIEWS,
   useView,
-  VIEW_PATHS,
+  viewPath,
   VIEW_TITLES,
   type View,
 } from './routing'
@@ -42,6 +43,7 @@ export default function App() {
   const [view, go] = useView()
   // 1つの配備が複数の店舗を捌くので、屋号は固定できない（ADR-0003）。
   const store = useCurrentStore()
+  const chooseStore = useChooseStore()
 
   // お客さまへ渡す画面。ヘッダーも屋号も出さず、この画面だけを描く。
   if (isGuestView(view)) {
@@ -70,7 +72,7 @@ export default function App() {
   const staffTab = (entry: View) => (
     <a
       key={entry}
-      href={VIEW_PATHS[entry]}
+      href={viewPath(entry)}
       className={view === entry ? 'is-selected' : ''}
       aria-current={view === entry ? 'page' : undefined}
       onClick={follow(entry)}
@@ -87,7 +89,7 @@ export default function App() {
   const guestTab = (entry: View) => (
     <a
       key={entry}
-      href={VIEW_PATHS[entry]}
+      href={viewPath(entry)}
       target="_blank"
       rel="noopener"
       title="新しいタブで開きます"
@@ -107,6 +109,9 @@ export default function App() {
           <div>
             <strong>Field Cafe Edition</strong>
             <span>{store?.name}</span>
+            <button type="button" className="store-switch" onClick={chooseStore}>
+              店舗を切り替え
+            </button>
           </div>
         </div>
         <nav className="view-switch" aria-label="画面の切り替え">
