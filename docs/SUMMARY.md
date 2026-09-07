@@ -10,7 +10,12 @@
 - [ADR-0004: ドッグラン受付を、スマートフォンからの事前受付として公開する](src/architecture/decisions/ADR-0004-public-dogrun-pre-reception.md)
 - [ADR-0005: 管理コンソールをブラウザからも使えるように配備する](src/architecture/decisions/ADR-0005-admin-console-on-the-web.md)
 
+- [ADR-0006: 複数人注文のBFFを独立したCloud App Workerにする](src/architecture/decisions/ADR-0006-public-order-bff-worker.md)
+
 # Tasks
+
+- [Todo]()
+  - [モバイルオーダーの複数人同時注文とリアルタイム同期](src/tasks/todo/plt-4352-mobile-order-realtime/task.md)
 
 - [In Progress]()
   - [ドッグラン受付の公開（事前受付）](src/tasks/in-progress/public-dogrun-reception/task.md)
