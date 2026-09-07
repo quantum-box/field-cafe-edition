@@ -76,10 +76,14 @@ export const bootstrapPublicOrder = createServerFn({ method: 'GET' })
     try {
       const entry = await backend.entryPoint(data.publicToken)
       // A QR is scanned by one person at one table, so the session can start
-      // with the page.  A kiosk is shared and waits for someone to say they
-      // are there.  A direct status request must inspect the session it
-      // already has rather than replace it with an empty one.
-      if (!data.preserveSession && entry.entryMode === 'qr') {
+      // with the page. Reuse it on reload only for the same printed QR.
+      // A kiosk always waits for an explicit start; status must never
+      // create a replacement session or show an order from another QR.
+      if (data.preserveSession) {
+        if (!await backend.resumeSession(data.publicToken)) {
+          throw new PublicOrderApiError(401, 'no_session', '注文セッションの期限が切れました。QRコードから注文を開始してください。')
+        }
+      } else if (entry.entryMode === 'qr' && !await backend.resumeSession(data.publicToken)) {
         await backend.startSession(data.publicToken)
       }
       return { entry }

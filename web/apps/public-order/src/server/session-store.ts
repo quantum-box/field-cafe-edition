@@ -36,6 +36,13 @@ export interface StoredSession {
   token: string
   /** RFC 3339, as Field reported it. */
   expiresAt: string
+  /** Binds reuse to the exact printed QR, including token rotations. */
+  publicTokenHash?: string
+}
+
+export async function hashPublicToken(publicToken: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(publicToken))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 export function newSessionId(): string {
