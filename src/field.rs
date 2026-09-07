@@ -312,6 +312,23 @@ impl FieldClient {
 
     // ── Customers ────────────────────────────────────────────────────────
 
+    pub async fn postal_code_addresses(
+        &self,
+        credentials: FieldCredentials<'_>,
+        postal_code: &str,
+    ) -> Result<PostalAddressList, FieldError> {
+        let mut url = Url::parse("https://field.invalid").expect("static URL");
+        url.query_pairs_mut().append_pair("postalCode", postal_code);
+        let query = url.query().unwrap_or_default();
+        self.request(
+            Method::GET,
+            &format!("/v1/erp/postal-code-addresses?{query}"),
+            credentials,
+            None,
+        )
+        .await
+    }
+
     /// Field は候補を返すだけで、決して名寄せしない。同じ電話番号を共有する
     /// 世帯が別の記録として残る前提なので、どれが同じお客さまかの判断は
     /// 呼び出し側で行う（`receptions::find_customer`）。
@@ -475,6 +492,20 @@ impl FieldClient {
             FieldError::Transport(format!("Field API returned unreadable JSON: {error}"))
         })
     }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostalAddress {
+    pub postal_code: String,
+    pub state: String,
+    pub city: String,
+    pub address1: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PostalAddressList {
+    pub items: Vec<PostalAddress>,
 }
 
 /// `GET /v1/public/storefront/{tenant_id}/profile` のうち、このアプリが読む項目。

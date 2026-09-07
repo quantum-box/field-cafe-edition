@@ -13,7 +13,6 @@ afterEach(() => {
 
 async function renderConnected() {
   render(<Reception />)
-  await screen.findByText('受付できます')
   await screen.findByRole('heading', { name: '利用コースを選ぶ' })
 }
 
@@ -210,7 +209,8 @@ test('does not report that the service is available when the database is unreach
   ])
   render(<Reception />)
 
-  expect(await screen.findByText('ただいま受付できません')).toBeInTheDocument()
+  expect(await screen.findByText('サーバ側で問題が発生しました。')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '受付サービスへ再接続する' })).toBeInTheDocument()
 })
 
 /// 受付票はお客さまの手元に残る紙なので、他店舗の屋号が載ってはいけない。
@@ -381,4 +381,70 @@ test('uses Field labels, visibility and typed custom answers in the registration
   await screen.findByText('RCP-0007')
   expect(sent.owner).toMatchObject({ nameKana: '', phone: '', customFields: { contact_ok: false } })
   expect(sent.dogs[0]).toMatchObject({ sex: '', ageYears: 0, customFields: { size: '小型' } })
+})
+
+const postalResult = (address1 = '千代田') => ({ postalCode: '1000001', state: '東京都', city: '千代田区', address1 })
+
+test('fills address from a normalized postal code and retains the building', async () => {
+  mockApi([[/\/v1\/postal-code-addresses\?postalCode=/, () => json({ items: [postalResult()] })], ...defaultRoutes()])
+  await renderConnected()
+  chooseCourse(1)
+  fireEvent.change(screen.getByLabelText('建物名・部屋番号任意'), { target: { value: 'サンプル101' } })
+  fireEvent.change(screen.getByLabelText('郵便番号'), { target: { value: '１００－０００１' } })
+  await waitFor(() => expect(screen.getByLabelText('都道府県')).toHaveValue('東京都'))
+  expect(screen.getByLabelText('市区町村')).toHaveValue('千代田区')
+  expect(screen.getByLabelText('番地')).toHaveValue('千代田')
+  expect(screen.getByLabelText('建物名・部屋番号任意')).toHaveValue('サンプル101')
+})
+
+test('allows selection when a postal code has multiple addresses', async () => {
+  mockApi([[/\/v1\/postal-code-addresses\?postalCode=/, () => json({ items: [postalResult(), postalResult('別の町')] })], ...defaultRoutes()])
+  await renderConnected()
+  chooseCourse(1)
+  fireEvent.change(screen.getByLabelText('郵便番号'), { target: { value: '1000001' } })
+  fireEvent.change(await screen.findByLabelText('住所の候補'), { target: { value: '1' } })
+  expect(screen.getByLabelText('番地')).toHaveValue('別の町')
+})
+
+test('keeps manual entry available when postal lookup fails', async () => {
+  mockApi([[/\/v1\/postal-code-addresses\?postalCode=/, () => json({}, 503)], ...defaultRoutes()])
+  await renderConnected()
+  chooseCourse(1)
+  fireEvent.change(screen.getByLabelText('郵便番号'), { target: { value: '1000001' } })
+  await screen.findByText('住所を取得できませんでした。再検索するか、手入力してください。')
+  fireEvent.change(screen.getByLabelText('都道府県'), { target: { value: '東京都' } })
+  expect(screen.getByLabelText('都道府県')).toHaveValue('東京都')
+})
+
+test('ignores a lookup response after the address is manually edited', async () => {
+  let finish!: (response: Response) => void
+  mockApi([[/\/v1\/postal-code-addresses\?postalCode=/, () => new Promise<Response>((resolve) => { finish = resolve })], ...defaultRoutes()])
+  await renderConnected()
+  chooseCourse(1)
+  fireEvent.change(screen.getByLabelText('郵便番号'), { target: { value: '1000001' } })
+  await waitFor(() => expect(finish).toBeTypeOf('function'))
+  fireEvent.change(screen.getByLabelText('番地'), { target: { value: '手入力1-2' } })
+  finish(json({ items: [postalResult()] }))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(screen.getByLabelText('番地')).toHaveValue('手入力1-2')
+  expect(screen.getByLabelText('都道府県')).toHaveValue('')
+})
+
+test('reports a missing postal address without changing the form', async () => {
+  mockApi([[/\/v1\/postal-code-addresses\?postalCode=/, () => json({ items: [] })], ...defaultRoutes()])
+  await renderConnected()
+  chooseCourse(1)
+  fireEvent.change(screen.getByLabelText('郵便番号'), { target: { value: '0000000' } })
+  await screen.findByText('住所が見つかりません。郵便番号を確認するか、手入力してください。')
+  expect(screen.getByLabelText('都道府県')).toHaveValue('')
+})
+
+test('hides postal lookup when Field disables the address field', async () => {
+  mockApi([[/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [
+    { fieldKey: 'customer_address', label: '住所', enabled: false, required: false },
+  ] })], ...defaultRoutes()])
+  await renderConnected()
+  chooseCourse(1)
+  expect(screen.queryByLabelText('郵便番号')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '郵便番号から再検索' })).not.toBeInTheDocument()
 })
