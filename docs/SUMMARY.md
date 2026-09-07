@@ -27,6 +27,9 @@
 - [公開注文Worker v0.4.1]()
   - [公開注文のスマホ操作と注文継続](src/tasks/completed/v0.4.1/public-order-mobile-reliability/task.md)
 
+- [v0.5.3]()
+  - [Field定義によるドッグラン受付](src/tasks/completed/v0.5.3/plt-4343-dynamic-reception/task.md)
+
 - [v0.5.1]()
   - [受付の住所入力](src/tasks/completed/v0.5.1/reception-address/task.md)
     - [設計](src/tasks/completed/v0.5.1/reception-address/design.md)

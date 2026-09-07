@@ -235,6 +235,7 @@ async fn stub_register_membership(
     let subjects = stored.entry(id).or_default();
     for subject in body["subjects"].as_array().unwrap() {
         let mut subject = subject.clone();
+        subject["id"] = json!(format!("csj_test{}", subjects.len()));
         subject["archived"] = json!(false);
         subjects.push(subject);
     }
@@ -245,6 +246,9 @@ async fn stub_register_membership(
 async fn start_field_stub() -> (SocketAddr, FieldStub) {
     let stub = FieldStub::default();
     let router = Router::new()
+        .route("/v1/erp/membership/reception-fields", get(|| async { Json(json!({"items": [{"fieldKey":"subject_name","label":"愛犬名","enabled":true,"required":true},{"fieldKey":"customer_name_kana","label":"ふりがな","enabled":true,"required":true},{"fieldKey":"customer_phone","label":"電話番号","enabled":true,"required":true},{"fieldKey":"subject_sex","label":"性別","enabled":true,"required":true}]})) }))
+        .route("/v1/erp/custom-fields/definitions", get(|| async { Json(json!({"items": []})) }))
+        .route("/v1/erp/membership/subjects/{id}", axum::routing::put(|| async { Json(json!({})) }))
         .route(
             "/v1/erp/membership/consent-items",
             get(stub_membership_consents),
@@ -875,8 +879,16 @@ async fn rejects_incomplete_owner_details_in_japanese() {
 
     let cases = [
         ("name", json!("   "), "お名前を入力してください。"),
-        ("nameKana", json!(""), "ふりがなを入力してください。"),
-        ("phone", json!("  "), "電話番号を入力してください。"),
+        (
+            "nameKana",
+            json!(""),
+            "ふりがなを入力してください。受付設定が変わった場合はフォームを読み直してください。",
+        ),
+        (
+            "phone",
+            json!("  "),
+            "電話番号を入力してください。受付設定が変わった場合はフォームを読み直してください。",
+        ),
         (
             "phone",
             json!("0120"),
@@ -922,7 +934,11 @@ async fn rejects_incomplete_dog_details_in_japanese() {
             "2頭目の年齢は0〜30歳の範囲で入力してください。",
         ),
         ("sex", json!("unknown"), "2頭目の性別を選択してください。"),
-        ("sex", json!(""), "2頭目の性別を選択してください。"),
+        (
+            "sex",
+            json!(""),
+            "性別を入力してください。受付設定が変わった場合はフォームを読み直してください。",
+        ),
     ];
 
     for (field, value, expected) in cases {

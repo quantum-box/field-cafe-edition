@@ -1,3 +1,4 @@
+import { OwnerFields, CustomFields } from './ReceptionFields'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   confirmPreReception,
@@ -12,6 +13,7 @@ import {
 } from './api'
 import { formatSex, formatYen, today } from './format'
 import {
+  fieldSetting,
   EMPTY_OWNER,
   emptyDog,
   toDogInput,
@@ -45,7 +47,7 @@ const PRE_RECEPTION_CODE_LEN = 6
  * 入力する（ADR-0004）。内容を確かめて「受付する」を押した瞬間に、この端末の
  * サインイン済み資格情報で Field への登録と受付番号の採番が起きる。
  */
-export default function Reception() {
+export default function Reception({ initialCode = '' }: { initialCode?: string } = {}) {
   const [connection, setConnection] = useState<ConnectionState>('loading')
   const [form, setForm] = useState<ReceptionForm | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
@@ -60,8 +62,8 @@ export default function Reception() {
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [receipt, setReceipt] = useState<CreateReceptionResponse | null>(null)
   // 事前受付コードの入力。開いている間は段階式のカードの代わりに描く。
-  const [codeEntryOpen, setCodeEntryOpen] = useState(false)
-  const [code, setCode] = useState('')
+  const [codeEntryOpen, setCodeEntryOpen] = useState(Boolean(initialCode))
+  const [code, setCode] = useState(initialCode)
   const [preview, setPreview] = useState<PreReceptionSummary | null>(null)
   const [codeError, setCodeError] = useState<string | null>(null)
   const [codeBusy, setCodeBusy] = useState(false)
@@ -81,6 +83,7 @@ export default function Reception() {
 
   const loadForm = useCallback(async (signal?: AbortSignal) => {
     setFormError(null)
+    setForm(null)
     try {
       setForm(await fetchReceptionForm(signal))
       setFieldConsents({})
@@ -105,7 +108,20 @@ export default function Reception() {
       controller.abort()
       window.clearInterval(timer)
     }
-  }, [checkConnection, loadForm])
+  }, [checkConnection, loadForm, store?.id])
+
+  useEffect(() => {
+    setCurrentStep(0)
+    setDogCount(null)
+    setOwner(EMPTY_OWNER)
+    setDogs([emptyDog()])
+    setConfirmedRules([])
+    setFieldConsents({})
+    setReceipt(null)
+    setPreview(null)
+    setStepError(null)
+    setSubmitError(null)
+  }, [store?.id])
 
   const retry = () => {
     void checkConnection()
@@ -116,12 +132,12 @@ export default function Reception() {
   const limits = form?.limits
   const course = form?.courses.find((entry) => entry.dogCount === dogCount)
   const totalAmount = course?.amount ?? 0
-  const ownerComplete = Boolean(limits) && validateOwner(owner, limits!) === null
+  const ownerComplete = Boolean(limits) && validateOwner(owner, limits!, form ?? undefined) === null
   const dogsComplete =
     Boolean(limits) &&
     dogCount !== null &&
     dogs.length === dogCount &&
-    validateDogs(dogs, limits!) === null
+    validateDogs(dogs, limits!, form ?? undefined) === null
   const fieldConsentItems = form?.fieldConsentItems?.filter((item) => item.active) ?? []
   const fieldConsentsComplete = fieldConsentItems.every((item) => !item.required || fieldConsents[item.consentKey] === true)
   const fieldConsentAnswers = () => fieldConsentItems.map((item) => ({
@@ -136,17 +152,6 @@ export default function Reception() {
     setDogCount(size)
     setDogs((current) => Array.from({ length: size }, (_, index) => current[index] ?? emptyDog()))
     setStepError(null)
-  }
-
-  const updateOwner = (field: keyof ReceptionOwnerInput, value: string) => {
-    setOwner((current) => ({ ...current, [field]: value }))
-  }
-
-  const updateAddress = (field: keyof NonNullable<ReceptionOwnerInput['address']>, value: string) => {
-    setOwner((current) => ({ ...current, address: {
-      postalCode: '', state: '', city: '', address1: '', address2: '',
-      ...current.address, [field]: value,
-    } }))
   }
 
   const addressSummary = owner.address
@@ -184,14 +189,14 @@ export default function Reception() {
       return
     }
     if (currentStep === 1) {
-      const error = validateOwner(owner, limits)
+      const error = validateOwner(owner, limits, form ?? undefined)
       if (error) {
         setStepError(error)
         return
       }
     }
     if (currentStep === 2) {
-      const error = validateDogs(dogs, limits)
+      const error = validateDogs(dogs, limits, form ?? undefined)
       if (error) {
         setStepError(error)
         return
@@ -203,7 +208,7 @@ export default function Reception() {
   const submitReception = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!limits || dogCount === null) return
-    const error = validateOwner(owner, limits) ?? validateDogs(dogs, limits)
+    const error = validateOwner(owner, limits, form ?? undefined) ?? validateDogs(dogs, limits, form ?? undefined)
     if (error || !allRulesConfirmed || !fieldConsentsComplete) {
       setStepError(error ?? '未入力の項目があります。受付票を確認してください。')
       return
@@ -218,8 +223,8 @@ export default function Reception() {
     try {
       setReceipt(
         await createReception({
-          owner: toOwnerInput(owner),
-          dogs: dogs.map(toDogInput),
+          owner: toOwnerInput(owner, form ?? undefined),
+          dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)),
           confirmedRules,
           ...(fieldConsentItems.length ? { fieldConsents: fieldConsentAnswers() } : {}),
         }),
@@ -241,6 +246,7 @@ export default function Reception() {
     setStepError(null)
     setSubmitError(null)
     setReceipt(null)
+    void loadForm()
     setCodeEntryOpen(false)
     setCode('')
     setPreview(null)
@@ -310,7 +316,9 @@ export default function Reception() {
   }
 
   const confirmCode = async () => {
-    if (!preview || !fieldConsentsComplete) return
+    if (!preview || !fieldConsentsComplete || !limits) return
+    const error = validateOwner(owner, limits, form ?? undefined) ?? validateDogs(dogs, limits, form ?? undefined)
+    if (error) { setCodeError(error); return }
     if (connection !== 'connected') {
       setCodeError('受付サービスへ接続できません。再接続してからお試しください。')
       return
@@ -318,7 +326,7 @@ export default function Reception() {
     setCodeBusy(true)
     setCodeError(null)
     try {
-      setReceipt(await confirmPreReception(preview.code, fieldConsentAnswers()))
+      setReceipt(await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers() }))
     } catch (error) {
       setCodeError(error instanceof Error ? error.message : '受付を登録できませんでした')
     } finally {
@@ -402,6 +410,23 @@ export default function Reception() {
                 <dd>{preview.confirmedRules.length} / {form?.rules.length ?? 0} 項目 確認済み</dd>
               </div>
             </dl>
+            {form && <>
+              <h3>お客さま情報の確認・追加入力</h3>
+              <OwnerFields form={form} owner={owner} onChange={setOwner} />
+              {dogs.map((dog, index) => <fieldset className="dog-card" key={index}>
+                <legend>{dog.name}の追加入力</legend>
+                <div className="field-grid">
+                  {(['birthDate', 'note', 'sex'] as const).map((key) => {
+                    const field = fieldSetting(form, key === 'birthDate' ? 'subject_birth_date' : key === 'note' ? 'subject_note' : 'subject_sex', key, key === 'sex')
+                    return field.enabled && <label className="field" key={key}><span>{field.label} {field.required ? <b>必須</b> : <em>任意</em>}</span>
+                      {key === 'sex' ? <select value={dog.sex} onChange={(e) => updateDog(index, 'sex', e.target.value as DogForm['sex'])}><option value="">選択してください</option><option value="male">オス</option><option value="female">メス</option></select>
+                        : <input type={key === 'birthDate' ? 'date' : 'text'} value={dog[key] ?? ''} onChange={(e) => updateDog(index, key, e.target.value)} />}
+                    </label>
+                  })}
+                  <CustomFields definitions={form.customFieldDefinitions} entity="customer_subject" values={dog.customFields} onChange={(values) => updateDog(index, 'customFields', values)} />
+                </div>
+              </fieldset>)}
+            </>}
             {renderFieldConsents()}
             <p className="code-review-note">混合ワクチンの接種証明書をご提示ください。</p>
           </div>
@@ -460,42 +485,7 @@ export default function Reception() {
       )
     }
 
-    if (currentStep === 1) {
-      return (
-        <div className="field-grid owner-grid">
-          <label className="field">
-            <span>お名前 <b>必須</b></span>
-            <input autoComplete="name" value={owner.name} onChange={(event) => updateOwner('name', event.target.value)} placeholder="山田 花子" />
-          </label>
-          <label className="field">
-            <span>ふりがな <b>必須</b></span>
-            <input value={owner.nameKana} onChange={(event) => updateOwner('nameKana', event.target.value)} placeholder="やまだ はなこ" />
-          </label>
-          <label className="field">
-            <span>電話番号 <b>必須</b></span>
-            <input type="tel" inputMode="tel" autoComplete="tel" value={owner.phone} onChange={(event) => updateOwner('phone', event.target.value)} placeholder="090-1234-5678" />
-          </label>
-          <label className="field">
-            <span>メール <em>任意</em></span>
-            <input type="email" inputMode="email" autoComplete="email" value={owner.email} onChange={(event) => updateOwner('email', event.target.value)} placeholder="guest@example.com" />
-          </label>
-          <p className="address-guidance">住所（任意）: 入力する場合は郵便番号・都道府県・市区町村・番地を入力してください。</p>
-          {([
-            ['postalCode', '郵便番号', 'postal-code', '100-0001', 8],
-            ['state', '都道府県', 'address-level1', '東京都', 100],
-            ['city', '市区町村', 'address-level2', '千代田区', 100],
-            ['address1', '番地', 'address-line1', '千代田1-1', 255],
-            ['address2', '建物名・部屋番号', 'address-line2', 'サンプルハイツ101号室', 255],
-          ] as const).map(([field, label, autoComplete, placeholder, maxLength]) => (
-            <label className="field" key={field}>
-              <span>{label}{field === 'address2' && <em>任意</em>}</span>
-              <input autoComplete={autoComplete} maxLength={maxLength} value={owner.address?.[field] ?? ''}
-                onChange={(event) => updateAddress(field, event.target.value)} placeholder={placeholder} />
-            </label>
-          ))}
-        </div>
-      )
-    }
+    if (currentStep === 1) return <OwnerFields form={form} owner={owner} onChange={setOwner} />
 
     if (currentStep === 2) {
       return (
@@ -505,7 +495,7 @@ export default function Reception() {
               <legend><span>Dog</span>{String(index + 1).padStart(2, '0')}</legend>
               <div className="field-grid dog-grid">
                 <label className="field">
-                  <span>愛犬のお名前 <b>必須</b></span>
+                  <span>{fieldSetting(form, 'subject_name', '愛犬のお名前', true).label} <b>必須</b></span>
                   <input value={dog.name} onChange={(event) => updateDog(index, 'name', event.target.value)} placeholder="モカ" />
                 </label>
                 <label className="field">
@@ -526,16 +516,24 @@ export default function Reception() {
                     />歳
                   </span>
                 </label>
-                <label className="field field-compact">
-                  <span>性別 <b>必須</b></span>
+                {fieldSetting(form, 'subject_sex', '性別', true).enabled && <label className="field field-compact">
+                  <span>{fieldSetting(form, 'subject_sex', '性別', true).label} {fieldSetting(form, 'subject_sex', '性別', true).required ? <b>必須</b> : <em>任意</em>}</span>
                   <select value={dog.sex} onChange={(event) => updateDog(index, 'sex', event.target.value as DogForm['sex'])}>
                     <option value="">選択してください</option>
                     <option value="male">オス</option>
                     <option value="female">メス</option>
                   </select>
-                </label>
+                </label>}
+                {(['birthDate', 'note'] as const).map((key) => {
+                  const field = fieldSetting(form, key === 'birthDate' ? 'subject_birth_date' : 'subject_note')
+                  return form.receptionFields && field.enabled && <label className="field" key={key}>
+                    <span>{field.label} {field.required ? <b>必須</b> : <em>任意</em>}</span>
+                    <input type={key === 'birthDate' ? 'date' : 'text'} value={dog[key] ?? ''} maxLength={key === 'note' ? 2000 : undefined} onChange={(e) => updateDog(index, key, e.target.value)} />
+                  </label>
+                })}
+                <CustomFields definitions={form.customFieldDefinitions} entity="customer_subject" values={dog.customFields} onChange={(values) => updateDog(index, 'customFields', values)} />
               </div>
-              {validateDog(index, dog, limits) === null && (
+              {validateDog(index, dog, limits, form) === null && (
                 <p className="dog-card-status" aria-hidden="true">入力できました</p>
               )}
             </fieldset>

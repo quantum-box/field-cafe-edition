@@ -130,6 +130,8 @@ test('lists guests who pre-registered on their phone and checks them in', async 
 
   fireEvent.click(screen.getByRole('button', { name: '受付する' }))
 
+  fireEvent.click(await screen.findByRole('button', { name: /内容を確認する/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /この内容で受付する/ }))
   await waitFor(() => expect(confirmed).toBe(true))
-  expect(await screen.findByRole('status')).toHaveTextContent('RCP-0007')
+  expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
 })

@@ -32,6 +32,15 @@ export function mockApi(routes: [RegExp, Handler][]) {
 export const HEALTH = { status: 'ok', service: 'field-cafe-api', database: 'ok' }
 
 export const RECEPTION_FORM: ReceptionForm = {
+  receptionFields: [
+    { fieldKey: 'customer_name_kana', label: 'ふりがな', enabled: true, required: true },
+    { fieldKey: 'customer_phone', label: '電話番号', enabled: true, required: true },
+    { fieldKey: 'customer_email', label: 'メール', enabled: true, required: false },
+    { fieldKey: 'customer_address', label: '住所', enabled: true, required: false },
+    { fieldKey: 'subject_name', label: '愛犬のお名前', enabled: true, required: true },
+    { fieldKey: 'subject_sex', label: '性別', enabled: true, required: true },
+  ],
+  customFieldDefinitions: [],
   courses: [
     { dogCount: 1, amount: 1_600, title: '愛犬 1頭', note: 'ドッグラン1日利用 + ご飲食利用券' },
     { dogCount: 2, amount: 2_600, title: '愛犬 2頭', note: 'ドッグラン1日利用 + ご飲食利用券' },

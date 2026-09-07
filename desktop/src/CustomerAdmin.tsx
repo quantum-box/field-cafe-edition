@@ -1,6 +1,6 @@
+import Reception from './Reception'
 import { useEffect, useState } from 'react'
 import {
-  confirmPreReception,
   fetchCustomer,
   fetchCustomers,
   fetchDashboard,
@@ -49,7 +49,6 @@ export default function CustomerAdmin() {
   const [receptions, setReceptions] = useState<ReceptionRecord[]>([])
   const [preReceptions, setPreReceptions] = useState<PreReceptionSummary[]>([])
   const [confirmingCode, setConfirmingCode] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const store = useCurrentStore()
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -118,21 +117,7 @@ export default function CustomerAdmin() {
 
   const refresh = () => setRefreshToken((token) => token + 1)
 
-  /** スタッフが店頭で事前受付を受付にする。端末側の受付コード入力と同じ経路。 */
-  const checkIn = async (code: string) => {
-    setConfirmingCode(code)
-    setNotice(null)
-    setError(null)
-    try {
-      const result = await confirmPreReception(code)
-      setNotice(`${result.customer.name} 様を ${result.receptionNumber} で受付しました。`)
-      refresh()
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '受付できませんでした')
-    } finally {
-      setConfirmingCode(null)
-    }
-  }
+  const checkIn = (code: string) => setConfirmingCode(code)
 
   const receptionUrl = store ? publicReceptionUrl(store.id) : null
 
@@ -146,6 +131,11 @@ export default function CustomerAdmin() {
       setCopied(false)
     }
   }
+
+  if (confirmingCode) return <>
+    <button type="button" className="back-button" onClick={() => { setConfirmingCode(null); refresh() }}>顧客管理へ戻る</button>
+    <Reception initialCode={confirmingCode} />
+  </>
 
   return (
     <div className="customer-admin">
@@ -209,9 +199,6 @@ export default function CustomerAdmin() {
           {error}
           <button type="button" className="retry-api" onClick={refresh}>再読み込みする</button>
         </p>
-      )}
-      {notice && (
-        <p className="staff-notice" role="status">{notice}</p>
       )}
 
       {tab === 'pre-receptions' ? (

@@ -192,6 +192,9 @@ impl PreReceptionRow {
             .dogs()
             .into_iter()
             .map(|dog| DogInput {
+                birth_date: None,
+                note: None,
+                custom_fields: Default::default(),
                 name: dog.name,
                 breed: dog.breed,
                 age_years: i64::from(dog.age_years),
@@ -200,6 +203,9 @@ impl PreReceptionRow {
             .collect();
         ReceptionRequest {
             owner: OwnerInput {
+                birth_date: None,
+                sex: None,
+                custom_fields: Default::default(),
                 name: self.owner_name,
                 name_kana: self.owner_name_kana,
                 phone: self.owner_phone,
@@ -486,6 +492,7 @@ pub async fn get_pre_reception(
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfirmPreReceptionRequest {
+    pub reception: Option<ReceptionRequest>,
     #[serde(default)]
     pub field_consents: Vec<receptions::FieldConsentAnswer>,
 }
@@ -524,10 +531,20 @@ pub async fn confirm_pre_reception(
         // 預かったときと同じ検証を通す。確認事項の定義が変わっていれば、ここで
         // 弾かれて端末に日本語で理由が出る。
         let mut request = row.into_request();
-        request.field_consents = payload
-            .map(|Json(input)| input.field_consents)
-            .unwrap_or_default();
-        let reception = receptions::validate(request).map_err(ApiError::invalid_reception)?;
+        if let Some(Json(input)) = payload {
+            if let Some(updated) = input.reception {
+                if updated.dogs.len() != request.dogs.len() {
+                    return Err(ApiError::invalid_reception(
+                        "事前受付の頭数は変更できません。",
+                    ));
+                }
+                request = updated;
+            } else {
+                request.field_consents = input.field_consents;
+            }
+        }
+        let reception =
+            receptions::validate_dynamic(request).map_err(ApiError::invalid_reception)?;
         let customer =
             receptions::register_field_reception(&state, credentials.as_field(), &reception)
                 .await?;
