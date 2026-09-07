@@ -307,6 +307,7 @@ test('collects the actual Field consent wording before registering and resets it
     termsVersion: 'v2', accepted: true,
   }])
   fireEvent.click(screen.getByRole('button', { name: 'はじめの画面へ戻る' }))
+  await screen.findByRole('heading', { name: '利用コースを選ぶ' })
   chooseCourse(1)
   fillOwner()
   next()
@@ -335,8 +336,49 @@ test('collects Field consents at the terminal when confirming a pre-reception co
   fireEvent.click(consent)
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
-  expect(sent).toEqual({ fieldConsents: [{
+  expect(sent).toMatchObject({ fieldConsents: [{
     consentKey: 'facility_terms', label: fieldConsentItem.label, body: fieldConsentItem.body,
     termsVersion: 'v2', accepted: true,
   }] })
+})
+
+test('uses Field labels, visibility and typed custom answers in the registration payload', async () => {
+  let sent: any
+  const definitions = [
+    { fieldKey: 'contact_ok', entityType: 'consumer', fieldType: 'boolean', label: '連絡可否', required: true, active: true, options: null, placeholder: null, sortOrder: 0 },
+    { fieldKey: 'size', entityType: 'customer_subject', fieldType: 'select', label: '愛犬のサイズ', required: true, active: true, options: ['小型', '大型'], placeholder: null, sortOrder: 0 },
+  ]
+  const routes = defaultRoutes()
+  routes.unshift(
+    [/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [
+      { fieldKey: 'subject_name', label: 'わんちゃんのお名前', enabled: true, required: true },
+      { fieldKey: 'customer_phone', label: 'ご連絡先', enabled: true, required: false },
+      { fieldKey: 'customer_name_kana', label: '読みがな', enabled: false, required: true },
+      { fieldKey: 'subject_sex', label: '性別', enabled: false, required: true },
+    ], customFieldDefinitions: definitions })],
+    [/\/v1\/receptions$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }],
+  )
+  mockApi(routes)
+  await renderConnected()
+  chooseCourse(1)
+  expect(screen.queryByLabelText(/読みがな/)).not.toBeInTheDocument()
+  expect(screen.getByLabelText(/ご連絡先 任意/)).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText(/お名前 必須/), { target: { value: 'サンプル 太郎' } })
+  next()
+  expect(screen.getByRole('alert')).toHaveTextContent('連絡可否')
+  fireEvent.change(screen.getByLabelText(/連絡可否 必須/), { target: { value: 'false' } })
+  next()
+  fireEvent.change(screen.getByLabelText(/わんちゃんのお名前/), { target: { value: 'モカ' } })
+  fireEvent.change(screen.getByLabelText(/犬種 必須/), { target: { value: '柴犬' } })
+  fireEvent.change(screen.getByLabelText(/年齢 必須/), { target: { value: '0' } })
+  expect(screen.queryByLabelText(/性別/)).not.toBeInTheDocument()
+  next()
+  expect(screen.getByRole('alert')).toHaveTextContent('愛犬のサイズ')
+  fireEvent.change(screen.getByLabelText(/愛犬のサイズ/), { target: { value: '小型' } })
+  next()
+  for (const rule of RECEPTION_FORM.rules) fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(rule.title) }))
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(sent.owner).toMatchObject({ nameKana: '', phone: '', customFields: { contact_ok: false } })
+  expect(sent.dogs[0]).toMatchObject({ sex: '', ageYears: 0, customFields: { size: '小型' } })
 })

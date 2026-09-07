@@ -63,8 +63,16 @@ pub struct FieldConsentAnswer {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnerInput {
+    #[serde(default)]
+    pub birth_date: Option<String>,
+    #[serde(default)]
+    pub sex: Option<String>,
+    #[serde(default)]
+    pub custom_fields: crate::reception_definition::Values,
     pub name: String,
+    #[serde(default)]
     pub name_kana: String,
+    #[serde(default)]
     pub phone: String,
     pub email: Option<String>,
     pub address: Option<OwnerAddress>,
@@ -107,14 +115,24 @@ impl OwnerAddress {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DogInput {
+    #[serde(default)]
+    pub birth_date: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub custom_fields: crate::reception_definition::Values,
     pub name: String,
     pub breed: String,
     pub age_years: i64,
+    #[serde(default)]
     pub sex: String,
 }
 
 #[derive(Debug)]
 pub struct ValidOwner {
+    pub birth_date: Option<String>,
+    pub sex: Option<String>,
+    pub custom_fields: crate::reception_definition::Values,
     pub name: String,
     pub name_kana: String,
     pub phone: String,
@@ -124,6 +142,9 @@ pub struct ValidOwner {
 
 #[derive(Debug)]
 pub struct ValidDog {
+    pub birth_date: Option<String>,
+    pub note: Option<String>,
+    pub custom_fields: crate::reception_definition::Values,
     pub name: String,
     pub breed: String,
     pub age_years: u8,
@@ -171,7 +192,7 @@ pub async fn create_reception(
             .with_source(anyhow::Error::new(rejection))
     })?;
 
-    let reception = validate(request).map_err(ApiError::invalid_reception)?;
+    let reception = validate_dynamic(request).map_err(ApiError::invalid_reception)?;
     let credentials = resolve_credentials(&state, &headers).await?;
     let customer = register_field_reception(&state, credentials.as_field(), &reception).await?;
     let record =
@@ -229,6 +250,14 @@ pub fn list_limit(requested: Option<u32>) -> Result<u32, ApiError> {
 
 /// 受付内容の検証。エラーはそのまま来場者へ表示できる日本語にする。
 pub fn validate(request: ReceptionRequest) -> Result<ValidReception, String> {
+    validate_inner(request, true)
+}
+
+pub fn validate_dynamic(request: ReceptionRequest) -> Result<ValidReception, String> {
+    validate_inner(request, false)
+}
+
+fn validate_inner(request: ReceptionRequest, legacy: bool) -> Result<ValidReception, String> {
     let Some(total_amount) = pricing::amount_for(request.dogs.len()) else {
         return Err(format!(
             "ご利用いただけるのは愛犬{}頭です。頭数を選び直してください。",
@@ -236,12 +265,12 @@ pub fn validate(request: ReceptionRequest) -> Result<ValidReception, String> {
         ));
     };
 
-    let owner = validate_owner(request.owner)?;
+    let owner = validate_owner(request.owner, legacy)?;
     let dogs = request
         .dogs
         .into_iter()
         .enumerate()
-        .map(|(index, dog)| validate_dog(index, dog))
+        .map(|(index, dog)| validate_dog(index, dog, legacy))
         .collect::<Result<Vec<_>, _>>()?;
     let confirmed_rules = rules::validate(&request.confirmed_rules)?;
 
@@ -254,13 +283,21 @@ pub fn validate(request: ReceptionRequest) -> Result<ValidReception, String> {
     })
 }
 
-fn validate_owner(owner: OwnerInput) -> Result<ValidOwner, String> {
+fn validate_owner(owner: OwnerInput, legacy: bool) -> Result<ValidOwner, String> {
     let name = required(&owner.name, "お名前", MAX_NAME_LEN)?;
-    let name_kana = required(&owner.name_kana, "ふりがな", MAX_NAME_LEN)?;
-    let phone = required(&owner.phone, "電話番号", 20)?;
+    let name_kana = if legacy {
+        required(&owner.name_kana, "ふりがな", MAX_NAME_LEN)?
+    } else {
+        optional(Some(&owner.name_kana), "ふりがな", MAX_NAME_LEN)?.unwrap_or_default()
+    };
+    let phone = if legacy {
+        required(&owner.phone, "電話番号", 20)?
+    } else {
+        optional(Some(&owner.phone), "電話番号", 20)?.unwrap_or_default()
+    };
 
     let digits = i64::try_from(db::phone_key(&phone).len()).unwrap_or(i64::MAX);
-    if !LIMITS.phone_digits.contains(digits) {
+    if !phone.is_empty() && !LIMITS.phone_digits.contains(digits) {
         return Err(format!(
             "電話番号は市外局番からの{}桁または{}桁を、数字とハイフンで入力してください。",
             LIMITS.phone_digits.min, LIMITS.phone_digits.max
@@ -274,7 +311,11 @@ fn validate_owner(owner: OwnerInput) -> Result<ValidOwner, String> {
         }
     }
 
+    crate::reception_definition::validate_date(owner.birth_date.as_deref())?;
     Ok(ValidOwner {
+        birth_date: optional(owner.birth_date.as_deref(), "生年月日", 10)?,
+        sex: optional(owner.sex.as_deref(), "性別", 16)?,
+        custom_fields: normalize_custom(owner.custom_fields),
         name,
         name_kana,
         phone,
@@ -283,7 +324,7 @@ fn validate_owner(owner: OwnerInput) -> Result<ValidOwner, String> {
     })
 }
 
-fn validate_dog(index: usize, dog: DogInput) -> Result<ValidDog, String> {
+fn validate_dog(index: usize, dog: DogInput, legacy: bool) -> Result<ValidDog, String> {
     let position = index + 1;
     let name = required(
         &dog.name,
@@ -306,16 +347,31 @@ fn validate_dog(index: usize, dog: DogInput) -> Result<ValidDog, String> {
         .map_err(|_| format!("{position}頭目の年齢をご確認ください。"))?;
 
     let sex = dog.sex.trim().to_owned();
-    if !SEXES.contains(&sex.as_str()) {
+    if (legacy || !sex.is_empty()) && !SEXES.contains(&sex.as_str()) {
         return Err(format!("{position}頭目の性別を選択してください。"));
     }
 
+    crate::reception_definition::validate_date(dog.birth_date.as_deref())?;
     Ok(ValidDog {
+        birth_date: optional(dog.birth_date.as_deref(), "誕生日", 10)?,
+        note: optional(dog.note.as_deref(), "備考", 2000)?,
+        custom_fields: normalize_custom(dog.custom_fields),
         name,
         breed,
         age_years,
         sex,
     })
+}
+
+fn normalize_custom(
+    values: crate::reception_definition::Values,
+) -> crate::reception_definition::Values {
+    values
+        .into_iter()
+        .filter(|(_, value)| {
+            !value.is_null() && !value.as_str().is_some_and(|v| v.trim().is_empty())
+        })
+        .collect()
 }
 
 fn required(value: &str, label: &str, max_len: usize) -> Result<String, String> {
@@ -352,7 +408,7 @@ fn is_email_like(value: &str) -> bool {
 }
 
 /// 氏名の比較キー。空白の入れ方だけが違う入力を同じ名前として扱う。
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     name.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
@@ -400,6 +456,10 @@ pub(crate) async fn register_field_reception(
     let items = state.field.membership_consent_items(credentials).await?;
     validate_field_consents(&items, &reception.field_consents)
         .map_err(ApiError::invalid_reception)?;
+    let definition = crate::reception_definition::load(&state.field, credentials).await?;
+    definition
+        .validate(reception)
+        .map_err(ApiError::invalid_reception)?;
     let existing_customer = find_customer(state, credentials, &reception.owner).await?;
     let existing_subjects = match &existing_customer {
         Some(customer) => {
@@ -426,9 +486,22 @@ pub(crate) async fn register_field_reception(
             "name": reception.owner.name, "nameKana": reception.owner.name_kana,
             "phone": reception.owner.phone, "email": reception.owner.email,
             "address": reception.owner.address,
+            "birthDate": reception.owner.birth_date, "sex": reception.owner.sex,
         });
     }
+    if existing_customer.is_none() {
+        input["customerCustomFields"] = serde_json::json!(reception.owner.custom_fields);
+    }
     let registered = state.field.register_membership(credentials, input).await?;
+    crate::reception_definition::save_existing_answers(
+        state,
+        credentials,
+        reception,
+        existing_customer.as_ref(),
+        &existing_subjects,
+        &definition.custom_field_definitions,
+    )
+    .await?;
     if let Some(existing) = existing_customer {
         if registered.customer.id != existing.id {
             return Err(ApiError::bad_request(
@@ -443,8 +516,8 @@ pub(crate) async fn register_field_reception(
                 &existing.id,
                 CustomerInput {
                     name: &reception.owner.name,
-                    name_kana: Some(&reception.owner.name_kana),
-                    phone: Some(&reception.owner.phone),
+                    name_kana: Some(reception.owner.name_kana.as_str()).filter(|v| !v.is_empty()),
+                    phone: Some(reception.owner.phone.as_str()).filter(|v| !v.is_empty()),
                     email: reception.owner.email.as_deref(),
                     address: reception.owner.address.as_ref(),
                 },
@@ -468,8 +541,9 @@ fn membership_subjects(
     dogs.iter().filter_map(|dog| {
         if !names.insert(name_key(&dog.name)) { return None; }
         Some(serde_json::json!({
-            "subjectType": "dog", "name": dog.name, "sex": dog.sex,
-            "note": format!("犬種: {} / 受付時年齢: {}歳（{}）", dog.breed, dog.age_years, clock::business_date()),
+            "subjectType": "dog", "name": dog.name, "sex": if dog.sex.is_empty() { None } else { Some(&dog.sex) },
+            "birthDate": dog.birth_date, "customFields": dog.custom_fields,
+            "note": format!("{}\n犬種: {} / 受付時年齢: {}歳（{}）", dog.note.as_deref().unwrap_or_default(), dog.breed, dog.age_years, clock::business_date()),
         }))
     }).collect()
 }
@@ -484,6 +558,9 @@ async fn find_customer(
     credentials: FieldCredentials<'_>,
     owner: &ValidOwner,
 ) -> Result<Option<Customer>, ApiError> {
+    if owner.phone.trim().is_empty() {
+        return Ok(None);
+    }
     let phone_key = db::phone_key(&owner.phone);
     let owner_name_key = name_key(&owner.name);
 
@@ -821,6 +898,8 @@ mod field_reception_tests {
         customer: Option<Value>,
         subjects: Vec<Value>,
         fail_registration: bool,
+        definitions: Vec<Value>,
+        values: std::collections::BTreeMap<String, Value>,
     }
     type Stub = Arc<Mutex<StubData>>;
 
@@ -831,6 +910,13 @@ mod field_reception_tests {
         assert_eq!(request.headers()["authorization"], "Bearer reception-test");
         assert_eq!(request.headers()["x-operator-id"], "tn_test");
         let path = request.uri().path().to_owned();
+        let entity_type = request
+            .uri()
+            .query()
+            .unwrap_or_default()
+            .strip_prefix("entityType=")
+            .unwrap_or_default()
+            .to_owned();
         let method = request.method().clone();
         let bytes = to_bytes(request.into_body(), 64 * 1024).await.unwrap();
         let body = if bytes.is_empty() {
@@ -841,6 +927,12 @@ mod field_reception_tests {
         let mut data = stub.lock().unwrap();
         data.seen.push((path.clone(), body.clone()));
         let result = match (method.as_str(), path.as_str()) {
+            ("GET", "/v1/erp/membership/reception-fields") => {
+                json!({"items": [{"fieldKey":"subject_name","label":"愛犬名","enabled":true,"required":true}]})
+            }
+            ("GET", "/v1/erp/custom-fields/definitions") => {
+                json!({"items": data.definitions.iter().filter(|f| f["entityType"] == entity_type).collect::<Vec<_>>()})
+            }
             ("GET", "/v1/erp/membership/consent-items") => json!({"items": [item()]}),
             ("GET", "/v1/storekit/customers") => {
                 json!({"items": data.customer.iter().collect::<Vec<_>>()})
@@ -863,11 +955,20 @@ mod field_reception_tests {
                 }
                 for subject in body["subjects"].as_array().unwrap() {
                     let mut subject = subject.clone();
+                    subject["id"] = json!(format!("csj_test{}", data.subjects.len()));
                     subject["archived"] = json!(false);
                     data.subjects.push(subject);
                 }
                 json!({"customer": data.customer, "subjects": data.subjects})
             }
+            ("GET", path) if path.starts_with("/v1/erp/custom-fields/values/") => {
+                json!({"values": data.values.get(path).cloned().unwrap_or(json!({}))})
+            }
+            ("PUT", path) if path.starts_with("/v1/erp/custom-fields/values/") => {
+                data.values.insert(path.to_owned(), body["values"].clone());
+                json!({"values": body["values"]})
+            }
+            ("PUT", "/v1/erp/membership/subjects/csj_test0") => json!({}),
             ("POST", "/v1/storekit/customers/cus_test") => data.customer.clone().unwrap(),
             _ => return StatusCode::NOT_FOUND.into_response(),
         };
@@ -966,6 +1067,98 @@ mod field_reception_tests {
                 .await
                 .is_err()
         );
+        assert!(stub.lock().unwrap().customer.is_none());
+        server.abort();
+    }
+    #[tokio::test]
+    async fn custom_answers_are_registered_and_updated_without_erasing_optional_answers() {
+        let (state, stub, server) = state().await;
+        {
+            let mut data = stub.lock().unwrap();
+            for (entity, key, required) in [
+                ("consumer", "contact_ok", true),
+                ("consumer", "previous", false),
+                ("customer_subject", "weight", true),
+            ] {
+                data.definitions.push(json!({"entityType":entity, "fieldKey":key, "fieldType":if key == "contact_ok" {"boolean"} else {"number"}, "label":key, "required":required, "active":true, "options":null, "placeholder":null, "sortOrder":0}));
+            }
+        }
+        let mut reception = reception();
+        reception
+            .owner
+            .custom_fields
+            .insert("contact_ok".into(), json!(false));
+        reception.dogs[0]
+            .custom_fields
+            .insert("weight".into(), json!(0));
+        register_field_reception(&state, credentials(), &reception)
+            .await
+            .unwrap();
+        {
+            let mut data = stub.lock().unwrap();
+            let input = &data
+                .seen
+                .iter()
+                .find(|(path, body)| path.ends_with("/registrations") && body.is_object())
+                .unwrap()
+                .1;
+            assert_eq!(input["customerCustomFields"], json!({"contact_ok":false}));
+            assert_eq!(input["subjects"][0]["customFields"], json!({"weight":0}));
+            data.values.insert(
+                "/v1/erp/custom-fields/values/consumer/cus_test".into(),
+                json!({"contact_ok":false,"previous":42,"retired":100}),
+            );
+            data.values.insert(
+                "/v1/erp/custom-fields/values/customer_subject/csj_test0".into(),
+                json!({"weight":0}),
+            );
+        }
+        reception
+            .owner
+            .custom_fields
+            .insert("contact_ok".into(), json!(true));
+        reception.dogs[0]
+            .custom_fields
+            .insert("weight".into(), json!(4.5));
+        register_field_reception(&state, credentials(), &reception)
+            .await
+            .unwrap();
+        let data = stub.lock().unwrap();
+        assert_eq!(
+            data.values["/v1/erp/custom-fields/values/consumer/cus_test"],
+            json!({"contact_ok":true,"previous":42})
+        );
+        assert_eq!(
+            data.values["/v1/erp/custom-fields/values/customer_subject/csj_test0"],
+            json!({"weight":4.5})
+        );
+        assert_eq!(data.subjects.len(), 1);
+        let input = &data
+            .seen
+            .iter()
+            .rev()
+            .find(|(path, body)| path.ends_with("/registrations") && body.is_object())
+            .unwrap()
+            .1;
+        assert!(input.get("customerCustomFields").is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_required_custom_field_added_since_render_blocks_all_writes() {
+        let (state, stub, server) = state().await;
+        stub.lock().unwrap().definitions.push(json!({"entityType":"consumer", "fieldKey":"required_now", "fieldType":"text", "label":"追加必須項目", "required":true, "active":true, "options":null,"placeholder":null,"sortOrder":0}));
+        assert!(
+            register_field_reception(&state, credentials(), &reception())
+                .await
+                .is_err()
+        );
+        assert!(stub
+            .lock()
+            .unwrap()
+            .seen
+            .iter()
+            .all(|(_, body)| body.is_null()));
         assert!(stub.lock().unwrap().customer.is_none());
         server.abort();
     }

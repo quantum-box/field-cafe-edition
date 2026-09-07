@@ -48,7 +48,30 @@ export interface FieldConsentAnswer {
   accepted: boolean
 }
 
+export interface ReceptionField {
+  fieldKey: string
+  label: string
+  enabled: boolean
+  required: boolean
+}
+
+export type CustomValues = Record<string, string | number | boolean | null>
+
+export interface CustomFieldDefinition {
+  fieldKey: string
+  entityType: 'consumer' | 'customer_subject'
+  fieldType: 'text' | 'email' | 'tel' | 'number' | 'date' | 'select' | 'boolean'
+  label: string
+  required: boolean
+  active: boolean
+  options: string[] | null
+  placeholder: string | null
+  sortOrder: number
+}
+
 export interface ReceptionForm {
+  receptionFields: ReceptionField[]
+  customFieldDefinitions: CustomFieldDefinition[]
   fieldConsentItems?: FieldConsentItem[]
   courses: Course[]
   rules: Rule[]
@@ -66,6 +89,9 @@ export interface ReceptionAddress {
 }
 
 export interface ReceptionOwnerInput {
+  birthDate?: string
+  sex?: string
+  customFields?: CustomValues
   address?: ReceptionAddress
   name: string
   nameKana: string
@@ -74,10 +100,13 @@ export interface ReceptionOwnerInput {
 }
 
 export interface ReceptionDogInput {
+  birthDate?: string
+  note?: string
+  customFields?: CustomValues
   name: string
   breed: string
   ageYears: number
-  sex: DogSex
+  sex: DogSex | ''
 }
 
 export interface CreateReceptionInput {
@@ -92,7 +121,7 @@ export interface DogRecord {
   name: string
   breed: string
   ageYears: number
-  sex: DogSex
+  sex: DogSex | ''
 }
 
 /** 受付時点のお客さま。`customerId` は TACHYON Field の顧客 ID。 */
@@ -251,8 +280,12 @@ export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
   return request<HealthResponse>('/healthz', { signal })
 }
 
-export function fetchReceptionForm(signal?: AbortSignal): Promise<ReceptionForm> {
-  return request<ReceptionForm>('/v1/reception-form', { signal })
+export async function fetchReceptionForm(signal?: AbortSignal): Promise<ReceptionForm> {
+  const form = await request<ReceptionForm>('/v1/reception-form', { signal })
+  if (!Array.isArray(form.receptionFields) || !Array.isArray(form.customFieldDefinitions)) {
+    throw new Error('受付項目を読み込めませんでした。受付サービスを更新してから再接続してください。')
+  }
+  return form
 }
 
 export function createReception(input: CreateReceptionInput): Promise<CreateReceptionResponse> {
@@ -308,10 +341,10 @@ export function fetchPreReception(code: string, signal?: AbortSignal): Promise<P
  * 受付コードを受付にする。このときに Field の台帳への登録と受付番号の採番が
  * 起きる。応答は `createReception` と同じ形。
  */
-export function confirmPreReception(code: string, fieldConsents: FieldConsentAnswer[] = []): Promise<CreateReceptionResponse> {
+export function confirmPreReception(code: string, fieldConsents: FieldConsentAnswer[] = [], reception?: CreateReceptionInput): Promise<CreateReceptionResponse> {
   return request<CreateReceptionResponse>(`/v1/pre-receptions/${encodeURIComponent(code)}/confirm`, {
     method: 'POST',
-    body: JSON.stringify({ fieldConsents }),
+    body: JSON.stringify({ fieldConsents, ...(reception ? { reception } : {}) }),
   })
 }
 

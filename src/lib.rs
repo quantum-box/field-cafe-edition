@@ -27,6 +27,7 @@ pub mod menu;
 pub mod orders;
 pub mod pre_receptions;
 pub mod pricing;
+pub mod reception_definition;
 pub mod receptions;
 pub mod records;
 pub mod rules;
@@ -70,6 +71,8 @@ pub struct ReceptionFormResponse {
     pub courses: &'static [Course],
     pub rules: &'static [Rule],
     pub field_consent_items: Vec<field::MembershipConsentItem>,
+    #[serde(flatten)]
+    pub definition: reception_definition::ReceptionDefinition,
     pub limits: Limits,
 }
 
@@ -243,10 +246,15 @@ async fn reception_form(
         .membership_consent_items(credentials.as_field())
         .await?;
 
+    let definition = reception_definition::load(&state.field, credentials.as_field()).await?;
+    definition
+        .check_supported()
+        .map_err(ApiError::invalid_reception)?;
     Ok(Json(ReceptionFormResponse {
         courses: &pricing::COURSES,
         rules: &rules::RULES,
         field_consent_items,
+        definition,
         limits: LIMITS,
     }))
 }

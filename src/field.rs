@@ -436,7 +436,7 @@ impl FieldClient {
         })
     }
 
-    async fn request<T: for<'de> Deserialize<'de>>(
+    pub(crate) async fn request<T: for<'de> Deserialize<'de>>(
         &self,
         method: Method,
         path: &str,
@@ -449,7 +449,11 @@ impl FieldClient {
             .request(method, &url)
             .timeout(UPSTREAM_TIMEOUT)
             .header(AUTHORIZATION, credentials.authorization)
-            .header("x-operator-id", credentials.operator_id);
+            .header("x-operator-id", credentials.operator_id)
+            .header(
+                "X-Tachyon-Custom-Field-Types",
+                "text,email,tel,number,date,select,boolean",
+            );
         if let Some(platform_id) = credentials.platform_id {
             request = request.header("x-platform-id", platform_id);
         }
@@ -505,6 +509,7 @@ pub struct CustomerMembership {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MembershipSubject {
+    pub id: String,
     pub subject_type: String,
     pub name: String,
     pub archived: bool,
