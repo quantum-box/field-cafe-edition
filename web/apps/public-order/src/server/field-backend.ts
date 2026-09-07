@@ -36,7 +36,7 @@ import {
   sessionTtlSeconds,
 } from '../public-order/field-contract'
 import type { OrderingBackend, StartedSession } from './ordering-backend'
-import { deleteSession, newSessionId, readSession, writeSession } from './session-store'
+import { deleteSession, hashPublicToken, newSessionId, readSession, writeSession } from './session-store'
 import { PublicOrderApiError, requestJson, trimOrigin } from './upstream'
 
 function fieldBaseUrl(): string {
@@ -86,6 +86,15 @@ export function fieldOrderingBackend(): OrderingBackend {
   }
 
   return {
+    async resumeSession(publicToken: string): Promise<boolean> {
+      const sessionId = readSessionCookie(getRequestHeader('Cookie'))
+      if (!sessionId) return false
+      const stored = await readSession(sessionId)
+      if (!stored || !(Date.parse(stored.expiresAt) > Date.now()) ||
+          stored.publicTokenHash !== await hashPublicToken(publicToken)) return false
+      sessionToken = stored.token
+      return true
+    },
     async entryPoint(publicToken: string): Promise<OrderEntryPoint> {
       return normalizeEntry(
         await call(`/v1/public/order-entry-points/${encodeURIComponent(publicToken)}`),
@@ -113,7 +122,7 @@ export function fieldOrderingBackend(): OrderingBackend {
       const ttlSecs = sessionTtlSeconds(expiresAt, entry.sessionTtlSecs)
 
       const sessionId = newSessionId()
-      await writeSession(sessionId, { token, expiresAt }, ttlSecs)
+      await writeSession(sessionId, { token, expiresAt, publicTokenHash: await hashPublicToken(publicToken) }, ttlSecs)
       setResponseHeader('Set-Cookie', buildSessionCookie(sessionId, ttlSecs))
       sessionToken = token
 

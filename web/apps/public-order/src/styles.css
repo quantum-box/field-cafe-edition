@@ -34,7 +34,7 @@ a { color: inherit; }
 
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
-.public-page { width: min(100% - 32px, 920px); min-height: 100vh; margin: 0 auto; padding: 30px 0 100px; }
+.public-page { width: min(100% - 32px, 920px); min-height: 100vh; margin: 0 auto; padding: 30px 0 calc(100px + env(safe-area-inset-bottom, 0px)); overflow-wrap: anywhere; }
 
 .landing-page, .public-error { display: grid; align-content: center; justify-items: start; min-height: 100vh; max-width: 620px; }
 
@@ -342,7 +342,10 @@ a { color: inherit; }
 .choice-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; padding-top: 6px; border-top: 1px solid var(--line); }
 .confirm-list li { flex-wrap: wrap; }
 .confirm-list li .line-title { flex: 1 1 60%; min-width: 0; }
-.confirm-list li .quantity-control { flex: 0 0 auto; grid-template-columns: 40px 32px 40px; }
-.confirm-list li .quantity-control button { min-height: 40px; min-width: 40px; }
+.confirm-list li .quantity-control { flex: 0 0 auto; grid-template-columns: 44px 32px 44px; }
+.confirm-list li .quantity-control button { min-height: 44px; min-width: 44px; }
 .confirm-note { flex: 1 1 100%; margin-top: 4px; }
-.confirm-note textarea { min-height: 44px; font-size: .9rem; }
+.confirm-note textarea { min-height: 44px; font-size: 1rem; }
+
+.order-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); padding-left: max(16px, env(safe-area-inset-left, 0px), calc((100vw - 920px) / 2)); padding-right: max(16px, env(safe-area-inset-right, 0px), calc((100vw - 920px) / 2)); }
+.choice-sheet { padding-bottom: calc(22px + env(safe-area-inset-bottom, 0px)); }

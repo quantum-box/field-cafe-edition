@@ -34,6 +34,8 @@ export interface OrderingBackend {
   entryPoint(publicToken: string): Promise<OrderEntryPoint>
   /** Starts a guest session and puts the browser cookie on the response. */
   startSession(publicToken: string): Promise<StartedSession>
+  /** Reuses only an unexpired session bound to this exact QR. */
+  resumeSession(publicToken: string): Promise<boolean>
   menu(): Promise<Menu>
   /** Sizes and toppings behind one menu item; empty when it has none. */
   productSelections(productId: string): Promise<ProductSelections>

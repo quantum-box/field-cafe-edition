@@ -1,7 +1,9 @@
-import { Link, createFileRoute } from '@tanstack/react-router'
+import { useState } from 'react'
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 
-import { getCurrentPublicOrder } from '../../../server/public-order.functions'
+import { createGuestSession, resetPublicSession, getCurrentPublicOrder } from '../../../server/public-order.functions'
 import { formatYen } from '../../../public-order/api-contract'
+import { useOrderStatus } from '../../../public-order/use-order-status'
 import { Route as PublicOrderRoute } from '../$publicToken'
 
 export const Route = createFileRoute('/o/$publicToken/status')({
@@ -12,7 +14,23 @@ export const Route = createFileRoute('/o/$publicToken/status')({
 function OrderStatusPage() {
   const { publicToken } = Route.useParams()
   const { entry } = PublicOrderRoute.useLoaderData()
-  const order = Route.useLoaderData()
+  const { order, error } = useOrderStatus(Route.useLoaderData(), getCurrentPublicOrder)
+  const navigate = useNavigate()
+  const [busy, setBusy] = useState(false)
+  const [nextError, setNextError] = useState<string | null>(null)
+  const startNextOrder = async () => {
+    setBusy(true)
+    setNextError(null)
+    try {
+      await resetPublicSession()
+      await createGuestSession({ data: { publicToken } })
+      await navigate({ to: '/o/$publicToken', params: { publicToken } })
+    } catch (cause) {
+      setNextError(cause instanceof Error ? cause.message : '次の注文を開始できませんでした。')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <main className="public-page status-page" aria-labelledby="status-title">
@@ -25,6 +43,7 @@ function OrderStatusPage() {
         </div>
         <span className="mode-badge">注文状況</span>
       </header>
+      {(nextError || error) && <p role="alert" className="form-error">{nextError || error}</p>}
       {!order ? (
         <section className="message-card">
           <p className="eyebrow">No active order</p>
@@ -58,9 +77,9 @@ function OrderStatusPage() {
             ))}
           </ul>
           <div className="total-row"><span>合計</span><strong>{formatYen(order.totalAmount)}</strong></div>
-          <Link className="button button-primary" reloadDocument to="/o/$publicToken" params={{ publicToken }}>
-            追加で注文する
-          </Link>
+          <button type="button" className="button button-primary" disabled={busy} onClick={() => void startNextOrder()}>
+            {busy ? '準備しています…' : '追加で注文する'}
+          </button>
         </section>
       )}
     </main>
