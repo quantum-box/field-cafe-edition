@@ -573,18 +573,26 @@ button { border-radius: 0; }
   .step-navigation li:not(:last-child)::after { left: 29px; right: 8px; }
   .step-navigation li > span { width: 23px; height: 23px; }
 
-  .reception-workspace { padding: 26px 16px 60px; }
+  .reception-workspace { padding: 26px 12px 60px; }
   .page-intro h1 { font-size: 3rem; }
   .page-intro > p { font-size: 0.78rem; }
-  .step-heading { grid-template-columns: 1fr; gap: 13px; padding: 21px; }
-  .step-body { min-height: 0; padding: 23px 20px; }
+  .checkin-card { border: 0; background: transparent; box-shadow: none; }
+  .step-heading { grid-template-columns: 1fr; gap: 13px; padding: 18px 0; background: transparent; }
+  .step-body { min-height: 0; padding: 23px 0; }
+  .dog-cards { gap: 28px; }
+  .dog-card { padding: 0; border: 0; background: transparent; }
+  .dog-card legend { padding: 0 0 14px; }
+  .code-entry .dog-card { margin-top: 28px; }
+  .field input, .field select { min-width: 0; font-size: 16px; }
+  .rules-list label { padding: 15px 0; border-width: 0 0 1px; background: transparent; }
+  .rules-list label.is-checked { background: transparent; }
   .course-options, .owner-grid, .dog-grid { grid-template-columns: 1fr; }
   .field-wide { grid-column: auto; }
   .course-option { min-height: 145px; }
-  .step-actions { padding: 14px 20px; }
+  .step-actions { padding: 14px 0; }
   .primary-button { min-width: 170px; }
-  .privacy-note { padding: 0 20px 16px; text-align: left; }
-  .step-error, .retry-api { margin-left: 20px; margin-right: 20px; }
+  .privacy-note { padding: 0 0 16px; text-align: left; }
+  .step-error, .retry-api { margin-left: 0; margin-right: 0; }
   .receipt-paper { padding: 25px 23px; box-shadow: 9px 11px 0 rgb(18 48 71 / 13%); }
 }
 
