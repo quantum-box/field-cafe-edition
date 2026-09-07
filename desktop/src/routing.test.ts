@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest'
 import {
   DEFAULT_VIEW,
+  tenantFromPath,
+  viewPath,
   GUEST_VIEWS,
   isGuestView,
   STAFF_VIEWS,
@@ -54,4 +56,15 @@ test('puts every screen on exactly one side', () => {
   expect([...GUEST_VIEWS, ...STAFF_VIEWS].sort()).toEqual(Object.keys(VIEW_PATHS).sort())
   for (const view of GUEST_VIEWS) expect(isGuestView(view)).toBe(true)
   for (const view of STAFF_VIEWS) expect(isGuestView(view)).toBe(false)
+})
+
+
+test('parses tenant URLs without confusing the tenant and view', () => {
+  expect(tenantFromPath('/t/tn_test/menu')).toBe('tn_test')
+  expect(viewFromPath('/t/tn_test/menu')).toBe('menu')
+  expect(viewFromPath('/t/tn_test')).toBe('home')
+  expect(viewPath('customers', 'tn_test')).toBe('/t/tn_test/customers')
+  expect(viewPath('home', 'tn_test')).toBe('/t/tn_test')
+  expect(tenantFromPath('/t/%2F/menu')).toBeNull()
+  expect(tenantFromPath('/t/%/menu')).toBeNull()
 })

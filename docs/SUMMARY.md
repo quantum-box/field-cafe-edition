@@ -21,6 +21,9 @@
 
 # Completed
 
+- [管理コンソール v0.3.3]()
+  - [管理画面から店舗選択へ戻る](src/tasks/completed/v0.3.3/console-store-switch/task.md)
+
 - [公開注文Worker v0.4.1]()
   - [公開注文のスマホ操作と注文継続](src/tasks/completed/v0.4.1/public-order-mobile-reliability/task.md)
 

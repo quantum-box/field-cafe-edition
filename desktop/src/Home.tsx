@@ -1,10 +1,10 @@
 import type { MouseEvent } from 'react'
-import { GUEST_VIEWS, STAFF_VIEWS, VIEW_PATHS, VIEW_TITLES, type View } from './routing'
+import { GUEST_VIEWS, STAFF_VIEWS, viewPath, VIEW_TITLES, type View } from './routing'
 
 /**
  * 管理画面のトップ。
  *
- * `/` で開いたときの行き先である。業務画面のどれかを既定にすると、その仕事を
+ * `/t/<tenantId>` で開いたときの行き先である。業務画面のどれかを既定にすると、その仕事を
  * しに来たわけではない人——端末を立ち上げた人、URL を打ち間違えた人——にも
  * その画面が出る。ここは何も読み込まず、どこへ行けるかだけを見せる。
  *
@@ -49,7 +49,7 @@ export default function Home({ onOpen }: { onOpen: (view: View) => void }) {
         <ul className="home-links">
           {STAFF_VIEWS.filter((view) => view !== 'home').map((view) => (
             <li key={view}>
-              <a href={VIEW_PATHS[view]} onClick={follow(view)}>
+              <a href={viewPath(view)} onClick={follow(view)}>
                 <strong>{VIEW_TITLES[view]}</strong>
                 <span>{SUMMARIES[view]}</span>
               </a>
@@ -67,7 +67,7 @@ export default function Home({ onOpen }: { onOpen: (view: View) => void }) {
         <ul className="home-links">
           {GUEST_VIEWS.map((view) => (
             <li key={view}>
-              <a href={VIEW_PATHS[view]} target="_blank" rel="noopener">
+              <a href={viewPath(view)} target="_blank" rel="noopener">
                 <strong>
                   {VIEW_TITLES[view]}
                   <span aria-hidden="true"> ↗</span>

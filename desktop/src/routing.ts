@@ -1,19 +1,4 @@
-/**
- * 画面ごとの URL。
- *
- * ADR-0005 は「画面内ルーティングを持たない」ことを前提に、この SPA を
- * Cloudflare Pages へ置いた。実際に店で使うと、その前提は割に合わない——
- * 「メニュー管理を開いて」と伝える手段が口頭しかなく、再読み込みで必ず
- * モバイルオーダーへ戻り、戻るボタンはアプリを閉じてしまう。
- *
- * ここでやっているのは、`App` が持っていた `useState<View>` を履歴 API に
- * 置き換えることだけである。ルータは入れていない。画面は7つで、入れ子も
- * パラメータも無いので、経路表は下の1つで足りる。
- *
- * 経路は1階層までに保つ。ビルドの `base` は Tauri のために `./` で、
- * `/menu` なら `./assets/…` は `/assets/…` に解決されるが、2階層目からは
- * ずれる。深い経路が要るようになったら、`base` の見直しが先である。
- */
+/** Tenant-scoped console routes. The URL owns the active tenant and view. */
 import { useEffect, useSyncExternalStore } from 'react'
 
 export type View = 'home' | 'order' | 'reception' | 'staff-order' | 'queue' | 'menu' | 'customers'
@@ -56,7 +41,7 @@ export function isGuestView(view: View): boolean {
 }
 
 /**
- * `/` で開いたときの画面。
+ * テナントのホーム画面。管理コンソールの `/` 自体は AuthGate が店舗選択に使う。
  *
  * お客さま画面はヘッダーを描かないので、ここを `order` にすると開いた人が
  * どこへも行けなくなる。かといって業務画面のどれかを既定にするのも決め手が
@@ -73,7 +58,8 @@ const VIEWS = Object.keys(VIEW_PATHS) as View[]
  * そのまま操作できる方がよい。
  */
 export function viewFromPath(pathname: string): View {
-  const normalized = `/${pathname.replace(/^\/+/, '').replace(/\/+$/, '')}`
+  const localPath = pathname.replace(/^\/t\/[^/]+(?=\/|$)/, '')
+  const normalized = `/${localPath.replace(/^\/+/, '').replace(/\/+$/, '')}`
   return VIEWS.find((view) => VIEW_PATHS[view] === normalized) ?? DEFAULT_VIEW
 }
 
@@ -88,17 +74,37 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
+export function tenantFromPath(pathname: string): string | null {
+  const match = /^\/t\/([^/]+)(?:\/|$)/.exec(pathname)
+  if (!match) return null
+  try {
+    const id = decodeURIComponent(match[1])
+    return /^[A-Za-z0-9_-]+$/.test(id) ? id : null
+  } catch { return null }
+}
+
+export function viewPath(view: View, tenantId = tenantFromPath(window.location.pathname)): string {
+  return tenantId ? `/t/${encodeURIComponent(tenantId)}${view === 'home' ? '' : VIEW_PATHS[view]}` : VIEW_PATHS[view]
+}
+
+export function navigatePath(path: string, replace = false): void {
+  if (window.location.pathname !== path) {
+    window.history[replace ? 'replaceState' : 'pushState'](null, '', path)
+  }
+  for (const listener of listeners) listener()
+}
+
+export function usePathname(): string {
+  return useSyncExternalStore(subscribe, snapshot, () => '/')
+}
+
 function snapshot(): string {
   return window.location.pathname
 }
 
 /** `pushState` は `popstate` を起こさないので、購読者へは自分で伝える。 */
 export function navigate(view: View): void {
-  const next = VIEW_PATHS[view]
-  if (window.location.pathname !== next) {
-    window.history.pushState(null, '', `${next}${window.location.search}`)
-  }
-  for (const listener of listeners) listener()
+  navigatePath(viewPath(view))
 }
 
 /**
@@ -108,16 +114,16 @@ export function navigate(view: View): void {
  * アドレスバーに出ているものがそのまま人に渡せる URL になる。
  */
 export function useView(): [View, (view: View) => void] {
-  const pathname = useSyncExternalStore(subscribe, snapshot, () => VIEW_PATHS[DEFAULT_VIEW])
+  const pathname = usePathname()
   const view = viewFromPath(pathname)
 
   useEffect(() => {
-    const canonical = VIEW_PATHS[view]
+    const canonical = viewPath(view, tenantFromPath(pathname))
     if (window.location.pathname !== canonical) {
-      window.history.replaceState(null, '', `${canonical}${window.location.search}`)
+      navigatePath(canonical, true)
     }
     document.title = `${VIEW_TITLES[view]} | Field Cafe Edition`
-  }, [view])
+  }, [view, pathname])
 
   return [view, navigate]
 }

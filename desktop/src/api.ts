@@ -206,7 +206,8 @@ async function apiError(response: Response): Promise<Error> {
 //
 // スタッフ経路は匿名では通らない（ADR-0003）。誰として、どの店舗として送るかを
 // ここで1か所だけ付ける。店舗を名乗る資格があるかは API が毎回確かめる。
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, includeStore = true): Promise<T> {
+  const store = includeStore ? currentStore() : null
   const headers = new Headers({ Accept: 'application/json' })
   if (init?.body) headers.set('Content-Type', 'application/json')
   for (const [name, value] of new Headers(init?.headers)) headers.set(name, value)
@@ -215,7 +216,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`)
   }
-  const store = currentStore()
+  if (includeStore && store?.id !== currentStore()?.id) {
+    throw new Error('店舗が切り替わりました。現在の店舗でもう一度操作してください。')
+  }
   if (store && !headers.has('x-operator-id')) {
     headers.set('x-operator-id', store.id)
   }
@@ -234,7 +237,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 /** 誰としてサインインしていて、どの店舗を扱えるか。店舗を選ぶ前に呼ぶ。 */
 export async function fetchStores(): Promise<Store[]> {
-  const { stores } = await request<{ stores: Store[] }>('/v1/session')
+  const { stores } = await request<{ stores: Store[] }>('/v1/session', undefined, false)
   return stores
 }
 
