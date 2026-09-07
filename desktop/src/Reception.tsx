@@ -23,7 +23,8 @@ import {
   validateOwner,
   type DogForm,
 } from './receptionForm'
-import { CONNECTION_LABELS, HEALTH_POLL_INTERVAL_MS, type ConnectionState } from './connection'
+import { HEALTH_POLL_INTERVAL_MS, type ConnectionState } from './connection'
+import { lookupPostalAddress, normalizePostalCode, type PostalAddress } from './postalAddress'
 import { useCurrentStore } from './auth/useCurrentStore'
 
 const STEPS = [
@@ -54,6 +55,11 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   const [currentStep, setCurrentStep] = useState(0)
   const [dogCount, setDogCount] = useState<number | null>(null)
   const [owner, setOwner] = useState<ReceptionOwnerInput>(EMPTY_OWNER)
+  const [postalMessage, setPostalMessage] = useState('')
+  const [postalCandidates, setPostalCandidates] = useState<PostalAddress[]>([])
+  const [postalRetry, setPostalRetry] = useState(0)
+  const addressRevision = useRef(0)
+  const postalCode = owner.address?.postalCode ?? ''
   const [dogs, setDogs] = useState<DogForm[]>([emptyDog()])
   const [confirmedRules, setConfirmedRules] = useState<string[]>([])
   const [fieldConsents, setFieldConsents] = useState<Record<string, boolean>>({})
@@ -94,7 +100,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   }, [])
 
   // 起動時だけでなく一定間隔でも確認する。API やデータベースが途中で落ちたまま
-  // 「受付できます」と表示し続けないため。
+  // 受付の送信時に接続状態を判断できるようにする。
   useEffect(() => {
     const controller = new AbortController()
     void checkConnection(controller.signal)
@@ -153,6 +159,43 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setDogs((current) => Array.from({ length: size }, (_, index) => current[index] ?? emptyDog()))
     setStepError(null)
   }
+
+  useEffect(() => {
+    const normalized = normalizePostalCode(postalCode)
+    setPostalCandidates([])
+    setPostalMessage('')
+    if (!form || !fieldSetting(form, 'customer_address', '住所').enabled || !/^\d{7}$/.test(normalized)) return
+    let active = true
+    const revision = addressRevision.current
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      if (addressRevision.current !== revision) return
+      setPostalMessage('住所を検索しています…')
+      const timeout = window.setTimeout(() => controller.abort(), 8000)
+      try {
+        const addresses = await lookupPostalAddress(normalized, controller.signal)
+        if (!active || controller.signal.aborted || addressRevision.current !== revision) return
+        if (addresses.length === 1) {
+          setOwner((current) => current.address ? { ...current, address: { ...current.address, ...addresses[0] } } : current)
+          setPostalMessage('住所を入力しました。番地・建物名を追記してください。')
+        } else if (addresses.length > 1) {
+          setPostalCandidates(addresses)
+          setPostalMessage('住所の候補を選んでください。')
+        } else {
+          setPostalMessage('住所が見つかりません。郵便番号を確認するか、手入力してください。')
+        }
+      } catch {
+        if (active && addressRevision.current === revision) setPostalMessage('住所を取得できませんでした。再検索するか、手入力してください。')
+      } finally {
+        window.clearTimeout(timeout)
+      }
+    }, 400)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [postalCode, postalRetry, form, store?.id])
 
   const addressSummary = owner.address
     ? [owner.address.postalCode, owner.address.state, owner.address.city, owner.address.address1, owner.address.address2].filter(Boolean).join(' ')
@@ -485,7 +528,33 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
       )
     }
 
-    if (currentStep === 1) return <OwnerFields form={form} owner={owner} onChange={setOwner} />
+    if (currentStep === 1) return <OwnerFields form={form} owner={owner} onChange={(nextOwner) => {
+      if (nextOwner.address !== owner.address) {
+        addressRevision.current += 1
+        setPostalMessage('')
+        setPostalCandidates([])
+      }
+      setOwner(nextOwner)
+    }} addressAssist={
+      <div className="address-guidance">
+        <p role="status">{postalMessage || '郵便番号を7桁入力すると住所を自動入力します。'}</p>
+        {postalCandidates.length > 1 && <label className="field">
+          <span>住所の候補</span>
+          <select defaultValue="" onChange={(event) => {
+            const selected = postalCandidates[Number(event.target.value)]
+            if (!selected) return
+            addressRevision.current += 1
+            setOwner((current) => current.address ? { ...current, address: { ...current.address, ...selected } } : current)
+            setPostalCandidates([])
+            setPostalMessage('住所を入力しました。番地・建物名を追記してください。')
+          }}>
+            <option value="" disabled>住所を選択してください</option>
+            {postalCandidates.map((candidate, index) => <option key={index} value={index}>{candidate.state}{candidate.city}{candidate.address1}</option>)}
+          </select>
+        </label>}
+        <button type="button" className="retry-api" disabled={!/^\d{7}$/.test(normalizePostalCode(postalCode))} onClick={() => setPostalRetry((value) => value + 1)}>郵便番号から再検索</button>
+      </div>
+    } />
 
     if (currentStep === 2) {
       return (
@@ -561,14 +630,6 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
 
   return (
     <div className="reception-app">
-      <header className="screen-header">
-        <span className="self-service-label">セルフ受付</span>
-        <div className={`api-pill api-${connection}`} aria-live="polite">
-          <span aria-hidden="true" />
-          {CONNECTION_LABELS[connection]}
-        </div>
-      </header>
-
       <nav className="step-navigation" aria-label="受付の進み具合">
         <ol>
           {STEPS.map((step, index) => (

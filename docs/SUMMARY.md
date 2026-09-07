@@ -40,3 +40,5 @@
   - [ドッグラン・セルフ受付](src/tasks/completed/v0.1.1/dog-run-reception/task.md)
 - [v0.4.0]()
   - [QR・キオスク対応の注文導線](src/tasks/completed/v0.4.0/qr-kiosk-order-entry/task.md)
+
+- [受付ステップの配置とField郵便番号API連携](src/tasks/completed/v0.5.4/reception-postal-address/task.md)

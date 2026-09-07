@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import type { CustomFieldDefinition, CustomValues, ReceptionForm, ReceptionOwnerInput } from './api'
 import { fieldSetting } from './receptionForm'
 
@@ -23,7 +24,7 @@ export function CustomFields({ definitions, entity, values = {}, onChange }: {
   })}</>
 }
 
-export function OwnerFields({ form, owner, onChange }: { form: ReceptionForm; owner: ReceptionOwnerInput; onChange: (owner: ReceptionOwnerInput) => void }) {
+export function OwnerFields({ form, owner, onChange, addressAssist }: { form: ReceptionForm; owner: ReceptionOwnerInput; addressAssist?: ReactNode; onChange: (owner: ReceptionOwnerInput) => void }) {
   const address = fieldSetting(form, 'customer_address', '住所')
   return <div className="field-grid owner-grid">
     <label className="field"><span>お名前 <b>必須</b></span><input autoComplete="name" value={owner.name} onChange={(e) => onChange({ ...owner, name: e.target.value })} placeholder="山田 花子" /></label>
@@ -47,9 +48,10 @@ export function OwnerFields({ form, owner, onChange }: { form: ReceptionForm; ow
         ['city', '市区町村', 'address-level2', 100], ['address1', '番地', 'address-line1', 255], ['address2', '建物名・部屋番号', 'address-line2', 255],
       ] as const).map(([key, label, autoComplete, maxLength]) => <label className="field" key={key}>
         <span>{label}{key === 'address2' && <em>任意</em>}</span>
-        <input value={owner.address?.[key] ?? ''} autoComplete={autoComplete} maxLength={maxLength}
-          onChange={(e) => onChange({ ...owner, address: { postalCode: '', state: '', city: '', address1: '', ...owner.address, [key]: e.target.value } })} />
+        <input value={owner.address?.[key] ?? ''} autoComplete={autoComplete} maxLength={maxLength} inputMode={key === 'postalCode' ? 'numeric' : undefined}
+          onChange={(e) => onChange({ ...owner, address: { postalCode: '', state: '', city: '', address1: '', ...owner.address, [key]: key === 'postalCode' ? e.target.value.normalize('NFKC') : e.target.value } })} />
       </label>)}
+      {addressAssist}
     </>}
     <CustomFields definitions={form.customFieldDefinitions} entity="consumer" values={owner.customFields} onChange={(customFields) => onChange({ ...owner, customFields })} />
   </div>

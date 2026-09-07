@@ -123,7 +123,7 @@ button { border-radius: 0; }
 
 .step-navigation {
   position: sticky;
-  top: 72px;
+  top: 0;
   z-index: 25;
   padding: 0 clamp(20px, 4vw, 56px);
   border-bottom: 1px solid rgb(23 43 52 / 14%);
@@ -568,7 +568,7 @@ button { border-radius: 0; }
   .api-pill { font-size: 0; }
   .api-pill > span { width: 9px; height: 9px; }
 
-  .step-navigation { top: 66px; padding: 0 15px; }
+  .step-navigation { padding: 0 15px; }
   .step-navigation li { min-height: 52px; gap: 6px; font-size: 0.62rem; }
   .step-navigation li:not(:last-child)::after { left: 29px; right: 8px; }
   .step-navigation li > span { width: 23px; height: 23px; }

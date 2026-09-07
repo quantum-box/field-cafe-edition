@@ -551,3 +551,14 @@ export function updateMenuItem(itemId: string, input: MenuItemInput): Promise<Me
 export function deleteMenuItem(itemId: string): Promise<void> {
   return request<void>(`/v1/menu/items/${itemId}`, { method: 'DELETE' })
 }
+
+export interface PostalAddress {
+  state: string
+  city: string
+  address1: string
+}
+
+export async function fetchPostalAddresses(postalCode: string, signal: AbortSignal): Promise<PostalAddress[]> {
+  const response = await request<{ items: PostalAddress[] }>(withQuery('/v1/postal-code-addresses', { postalCode }), { signal })
+  return response.items.map(({ state, city, address1 }) => ({ state, city, address1 }))
+}
