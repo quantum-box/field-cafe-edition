@@ -8,6 +8,10 @@
  * 店舗を名乗る資格があるかを判断するのはここではない。Cafe API が要求ごとに
  * プラットフォームへ問い合わせる（ADR-0003）。この画面がしているのは、
  * 送る値を決めることだけである。
+ *
+ * どの画面から始めるかは、最初の描画で決める。localStorage は同期に読めるので、
+ * 「サインイン済みかどうか」を待つ理由がない。待ってから決めると、再読み込みの
+ * たびにサインイン画面が一瞬映る。
  */
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
@@ -27,17 +31,37 @@ import {
 
 type Phase =
   | { step: 'signed-out' }
+  | { step: 'restoring' }
   | { step: 'choosing'; stores: Store[] }
   | { step: 'ready' }
 
+/**
+ * 最初の描画で決まるところまで決める。
+ *
+ * 店舗まで復元できた端末は、確認を待たずに業務画面から始める。店舗を名乗って
+ * よいかは API が要求ごとに確かめるので（ADR-0003）、ここで足止めしても
+ * 安全にはならない。確認は裏で走らせ、答えが違ったときだけ画面を戻す。
+ */
+function initialPhase(): Phase {
+  restore()
+  if (!isSignedIn()) return { step: 'signed-out' }
+  return currentStore() ? { step: 'ready' } : { step: 'restoring' }
+}
+
 export default function AuthGate({ children }: { children: ReactNode }) {
   const config = configuredAuth()
-  const [phase, setPhase] = useState<Phase>({ step: 'signed-out' })
+  const [phase, setPhase] = useState<Phase>(initialPhase)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // サインイン済みの端末は、選んだ店舗まで復元して業務画面から始める。
-  const settle = useCallback(async () => {
+  /**
+   * 誰として、どの店舗として操作するかを確定させる。
+   *
+   * `showing` は、復元でもう業務画面を描いている場合である。そのときの通信
+   * 失敗は回線の問題かもしれないので、サインイン画面へは落とさない。期限切れ
+   * なら `api.ts` が 401 でサインアウトし、下の購読が画面を戻す。
+   */
+  const settle = useCallback(async (showing = false) => {
     setError(null)
     try {
       const stores = await fetchStores()
@@ -52,19 +76,19 @@ export default function AuthGate({ children }: { children: ReactNode }) {
       const chosen = restored ?? only
       if (chosen) {
         selectStore(chosen)
-        setPhase({ step: 'ready' })
+        setPhase((prev) => (prev.step === 'ready' ? prev : { step: 'ready' }))
         return
       }
       setPhase({ step: 'choosing', stores })
     } catch (cause) {
+      if (showing) return
       setError(cause instanceof Error ? cause.message : '店舗を取得できませんでした。')
       signOut()
     }
   }, [])
 
   useEffect(() => {
-    restore()
-    if (isSignedIn()) void settle()
+    if (isSignedIn()) void settle(currentStore() !== null)
   }, [settle])
 
   // `api.ts` が 401 でサインアウトしたときに、画面をサインインへ戻す。
@@ -88,6 +112,16 @@ export default function AuthGate({ children }: { children: ReactNode }) {
   }
 
   if (phase.step === 'ready') return <>{children}</>
+
+  // サインイン済みだが店舗が決まっていない端末。ここでサインイン画面を出すと、
+  // すぐ消える偽の「サインインしてください」を見せることになる。
+  if (phase.step === 'restoring') {
+    return (
+      <Frame title="Field Cafe">
+        <p role="status">読み込んでいます…</p>
+      </Frame>
+    )
+  }
 
   if (phase.step === 'choosing') {
     return (
