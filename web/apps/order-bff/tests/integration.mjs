@@ -59,7 +59,11 @@ async function socket(cookie) {
   sockets.push(ws)
   return { ws, messages }
 }
-async function until(predicate) { for (let i = 0; i < 100; i++) { if (predicate()) return; await new Promise(r => setTimeout(r, 50)) } assert.fail('Timed out waiting for broadcast') }
+async function until(predicate, timeoutMs = 5000) {
+  const deadline = performance.now() + timeoutMs
+  while (performance.now() < deadline) { if (predicate()) return; await new Promise(r => setTimeout(r, 50)) }
+  assert.fail(`Timed out waiting for broadcast after ${timeoutMs}ms`)
+}
 const line = { productId: 'test-coffee', variantId: null, optionIds: [], quantity: 1, note: '' }
 const op = (id, revision = 0) => ({ operationId: id, revision, line, delta: 1, note: null })
 try {
@@ -89,7 +93,8 @@ try {
   assert.equal(submissions.length, 1)
   const order = [...orders.values()][0]; order.status = 'ready'
   a.ws.send('snapshot')
-  await until(() => a.messages.some(s => s.order?.status === 'ready'))
+  // Field status polling runs every 5s; allow two intervals plus scheduling/HTTP.
+  await until(() => a.messages.some(s => s.order?.status === 'ready'), 15_000)
   const kv = await mf.getKVNamespace('PUBLIC_ORDER_SESSIONS')
   const mappingKey = 'public-order-session:' + guest.split('=')[1]
   const staleMapping = await kv.get(mappingKey)

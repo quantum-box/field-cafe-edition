@@ -56,7 +56,9 @@ require staff intervention; a replacement order is never submitted automatically
 
 Tachyon must support `worker.durableObjects` and SQLite migrations before applying
 this manifest (PLT-4353 / tachyon-apps #9496). Deploy and verify the BFF first, then
-switch the UI's `ORDER_BFF_BASE_URL`. Both Workers must adopt the same existing
+switch the UI's `ORDER_BFF_BASE_URL` to `https://fieldcafe-order-bff.txcloud.app`.
+The checked-in production value stays empty until that gate passes, so merging
+this PR keeps the existing direct Field ordering backend active. Both Workers must adopt the same existing
 production KV namespace. Keep the old Field backend available for rollback.
 
 Unpaired PR previews disable the new BFF and retain the UI's existing ordering

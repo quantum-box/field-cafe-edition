@@ -15,3 +15,6 @@ Linear: [PLT-4374](https://linear.app/issue/PLT-4374)。
 - [ ] 検証用データを片付け、配備証拠を記録する。
 
 本番データに接続するリアルタイムpreviewは作らない。previewを使う場合は、UI/BFF/Fieldテストデータとbindingを組で分離する。
+
+マージ時点の本番UI `ORDER_BFF_BASE_URL` は空値とし、既存Field直結を継続する。
+BFF未配備の状態でマージだけを理由に接続先を切り替えない。

@@ -140,8 +140,9 @@ spec:
             - name: ORDER_BFF_BASE_URL
               value: ""
       envVars:
+        # BFFの本番配備・Field疎通確認後に https://fieldcafe-order-bff.txcloud.app へ切り替える。
         - name: ORDER_BFF_BASE_URL
-          value: https://fieldcafe-order-bff.txcloud.app
+          value: ""
         # 移行期間の旧経路。ORDER_BFF_BASE_URL 設定時は Rust BFF を利用する。
         # 注文画面が直接呼ぶ Field の公開注文 API。店舗トークンは持たず、Field が
         # 発行する session token を KV に置いて使う（ADR-0001）。
