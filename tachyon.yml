@@ -134,6 +134,7 @@ spec:
         - binding: PUBLIC_ORDER_SESSIONS
           title: field-cafe-public-order-sessions
       environments:
+        production: {}
         preview:
           envVars:
             - name: ORDER_SYNC_SECRET
