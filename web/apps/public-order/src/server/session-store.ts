@@ -38,6 +38,10 @@ export interface StoredSession {
   expiresAt: string
   /** Binds reuse to the exact printed QR, including token rotations. */
   publicTokenHash?: string
+  /** Needed only by the UI Worker to allocate an additional Field order. */
+  publicToken?: string
+  entryMode?: string
+  sync?: { tableId: string; visitId: string }
 }
 
 export async function hashPublicToken(publicToken: string): Promise<string> {

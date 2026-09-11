@@ -157,14 +157,15 @@ export const SESSION_COOKIE_NAME = '__Host-field_order_session'
 /** Read the public ordering session cookie out of a raw `Cookie` header. */
 export function readSessionCookie(raw: string | undefined | null): string | null {
   if (!raw) return null
+  let result: string | null = null
   for (const part of raw.split(';')) {
     const [name, ...valueParts] = part.trim().split('=')
     if (name !== SESSION_COOKIE_NAME) continue
     const value = valueParts.join('=').trim()
-    if (!value || /[;,\s\u0000-\u001f\u007f]/u.test(value)) return null
-    return value
+    if (result !== null || !/^[a-f0-9]{32}$/u.test(value)) return null
+    result = value
   }
-  return null
+  return result
 }
 
 /**

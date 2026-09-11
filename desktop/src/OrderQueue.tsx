@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { advanceOrder, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
 import { isClosed, mergeOrderChanges, nextCursor, type QueueScope } from './queuePolling'
+import TableVisitControl from './TableVisitControl'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
@@ -114,6 +115,7 @@ export default function OrderQueue() {
         <p>お客さまの注文とスタッフ入力の注文が同じ列に並びます。</p>
       </section>
 
+      <TableVisitControl />
       <div className="queue-toolbar">
         <div className="queue-scope" role="group" aria-label="表示する注文">
           <button

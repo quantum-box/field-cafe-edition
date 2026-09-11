@@ -38,7 +38,8 @@ it('stops updates and reconnects after the server ends membership', async () => 
   await act(async () => { await vi.advanceTimersByTimeAsync(0) })
   await act(async () => { Socket.current.onmessage?.({ data: JSON.stringify({ type: 'session-ended' }) }) })
   expect(result.current.snapshot).toBeNull()
-  expect(result.current.error).toContain('期限')
+  expect(result.current.error).toContain('利用が終了')
+  expect(result.current.terminated).toBe(true)
   await act(async () => {
     result.current.changeCart(cart => changeLineQuantity(cart, 'coffee', 1))
     await vi.advanceTimersByTimeAsync(60_000)

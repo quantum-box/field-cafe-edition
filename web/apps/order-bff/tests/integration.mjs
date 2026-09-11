@@ -2,32 +2,15 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { WebSocket } from 'ws'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 
-// Runs the compiled Rust/Wasm in workerd with a deterministic, local Field fixture.
-const publicToken = 'test-qr-token-01234567890123456789'
-const orders = new Map(), submissions = []
-let uncertain = false, sessionLifetime = 3600_000
-const upstream = createServer(async (req, res) => {
-  const token = req.headers.authorization?.replace('OrderSession ', '')
-  const reply = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)) }
-  if (req.url === '/v1/public/order-sessions') return reply(201, { session_token: crypto.randomUUID(), expires_at: new Date(Date.now() + sessionLifetime).toISOString(), entry_point: {} })
-  if (req.url.endsWith('/current/order')) return reply(orders.has(token) ? 200 : 404, orders.get(token) ?? { message: 'No order' })
-  if (req.url.endsWith('/current/orders')) {
-    let body = ''; for await (const chunk of req) body += chunk
-    submissions.push({ key: req.headers['idempotency-key'], body })
-    await new Promise(resolve => setTimeout(resolve, 80))
-    if (!orders.has(token)) orders.set(token, { id: crypto.randomUUID(), status: 'placed', items: JSON.parse(body).items })
-    if (uncertain) { uncertain = false; return reply(503, { message: 'Response lost' }) }
-    return reply(200, orders.get(token))
-  }
-  reply(200, {})
-})
-await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
-const persist = await mkdtemp(join(tmpdir(), 'field-cafe-bff-test-'))
+// Compiled Rust/Wasm, real SQLite and hibernating WebSockets. No Field or KV binding exists.
+const secret = 'fixture-only-sync-secret-01234567890123456789'
+const table = 'a'.repeat(64), otherTable = 'b'.repeat(64)
+const owner = '1'.repeat(64), guest = '2'.repeat(64), stranger = '3'.repeat(64)
+const persist = await mkdtemp(join(tmpdir(), 'field-cafe-sync-test-'))
 const options = convertV4MiniflareOptions({ name: 'order-bff',
   resourcePersistencePath: join(persist, 'shared'), isolatedResourcePersistencePath: join(persist, 'isolated'),
   modules: [
@@ -36,97 +19,105 @@ const options = convertV4MiniflareOptions({ name: 'order-bff',
   ],
   compatibilityDate: '2026-09-01', compatibilityFlags: ['nodejs_compat'],
   durableObjects: { ORDER_GROUPS: { className: 'OrderGroup', useSQLite: true } },
-  kvNamespaces: ['PUBLIC_ORDER_SESSIONS'],
-  bindings: { TACHYON_FIELD_API_BASE_URL: `http://127.0.0.1:${upstream.address().port}`, PUBLIC_ORDER_ORIGINS: 'https://cafe.test' },
+  bindings: { ORDER_SYNC_SECRET: secret },
 })
 let mf = new Miniflare(options)
 const sockets = []
-const request = (path, cookie, body, headers = {}) => mf.dispatchFetch(`https://bff.test/v1${path}`, {
-  method: body === undefined ? 'GET' : 'POST', headers: { Origin: 'https://cafe.test', ...(cookie ? { Cookie: cookie } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
+const request = (action, member = owner, visit = '', body, target = table, extra = {}) => mf.dispatchFetch(`https://bff.test/internal/tables/${target}/${action}`, {
+  method: body === undefined ? 'GET' : 'POST',
+  headers: { Authorization: `Bearer ${secret}`, 'X-Order-Member': member, 'X-Order-Visit': visit,
+    ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extra },
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 })
-async function ok(path, cookie, body) { const r = await request(path, cookie, body); assert.equal(r.status, 200, `${path}: ${await r.clone().text()}`); return r.json() }
-async function session() { const r = await request('/sessions', null, { publicToken }); assert.equal(r.status, 200); const text = await r.text(); assert(!text.includes('session_token')); return r.headers.get('set-cookie').split(';')[0] }
-async function socket(cookie) {
-  const url = new URL('/v1/group/events', await mf.ready); url.protocol = 'ws:'
-  const ws = new WebSocket(url, { headers: { Cookie: cookie, Origin: 'https://cafe.test' } })
+async function ok(...args) {
+  const r = await request(...args)
+  assert.equal(r.status, 200, `${args[0]}: ${await r.clone().text()}`)
+  return r.json()
+}
+async function joinTable(member, target = table, lifetime = 3600_000) {
+  return (await ok('join', member, '', { expiresAt: Date.now() + lifetime }, target)).visitId
+}
+async function socket(member, visit, target = table) {
+  const url = new URL(`/internal/tables/${target}/events`, await mf.ready); url.protocol = 'ws:'
+  const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${secret}`, 'X-Order-Member': member, 'X-Order-Visit': visit } })
   const messages = []
-  ws.on('message', data => {
-    const message = JSON.parse(data.toString()); messages.push(message)
-    if (message.type === 'session-ended') ws.close()
-  })
+  ws.on('message', data => { const message = JSON.parse(data.toString()); messages.push(message); if (message.type === 'session-ended') ws.close() })
   await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
   sockets.push(ws)
   return { ws, messages }
 }
 async function until(predicate, timeoutMs = 5000) {
   const deadline = performance.now() + timeoutMs
-  while (performance.now() < deadline) { if (predicate()) return; await new Promise(r => setTimeout(r, 50)) }
-  assert.fail(`Timed out waiting for broadcast after ${timeoutMs}ms`)
+  while (performance.now() < deadline) { if (predicate()) return; await new Promise(r => setTimeout(r, 30)) }
+  assert.fail(`Timed out after ${timeoutMs}ms`)
 }
 const line = { productId: 'test-coffee', variantId: null, optionIds: [], quantity: 1, note: '' }
 const op = (id, revision = 0) => ({ operationId: id, revision, line, delta: 1, note: null })
 try {
-  const owner = await session(), stranger = await session()
-  await ok('/group', owner)
-  const invite = (await ok('/group/invite', owner, {})).invite
-  assert.equal((await request('/group/join', null, { invite, publicToken: 'different-qr-token-01234567890123456789' })).status, 403)
-  const join = await request('/group/join', null, { invite, publicToken }); assert.equal(join.status, 200)
-  const guest = join.headers.get('set-cookie').split(';')[0]
-  const a = await socket(owner), b = await socket(guest)
-  await Promise.all([ok('/group/cart', owner, op('operation-owner')), ok('/group/cart', guest, op('operation-guest'))])
-  await until(() => a.messages.some(s => s.cart['test-coffee||']?.quantity === 2) && b.messages.some(s => s.cart['test-coffee||']?.quantity === 2))
-  await ok('/group/cart', guest, op('operation-guest'))
-  let snapshot = await ok('/group', owner); assert.equal(snapshot.cart['test-coffee||'].quantity, 2)
-  assert.equal(Object.keys((await ok('/group', stranger)).cart).length, 0)
-  assert.equal((await request('/group/cart', owner, { ...op('operation-guest'), delta: 2 })).status, 409)
-  assert.equal((await request('/group/cart', owner, { ...op('operation-note'), delta: 0, note: 'stale' })).status, 409)
-  assert.equal((await request('/group/cart', owner, op('operation-origin'), { Origin: 'https://evil.test' })).status, 403)
-  assert.equal((await request('/group', `${owner}; ${owner}`)).status, 401)
-  b.ws.close(); const reconnected = await socket(guest)
-  await until(() => reconnected.messages.some(s => s.cart['test-coffee||']?.quantity === 2))
-  const results = await Promise.all([request('/group/checkout', owner, { revision: snapshot.revision }), request('/group/checkout', guest, { revision: snapshot.revision })])
-  assert(results.every(r => [200, 409].includes(r.status)))
-  assert.equal(submissions.length, 1)
-  await until(() => a.messages.some(s => s.order?.id) && reconnected.messages.some(s => s.order?.id))
-  const placed = await ok('/group/checkout', guest, { revision: 0 }); assert(placed.id)
-  assert.equal(submissions.length, 1)
-  const order = [...orders.values()][0]; order.status = 'ready'
-  a.ws.send('snapshot')
-  // Field status polling runs every 5s; allow two intervals plus scheduling/HTTP.
-  await until(() => a.messages.some(s => s.order?.status === 'ready'), 15_000)
-  const kv = await mf.getKVNamespace('PUBLIC_ORDER_SESSIONS')
-  const mappingKey = 'public-order-session:' + guest.split('=')[1]
-  const staleMapping = await kv.get(mappingKey)
-  await ok('/session/reset', guest, {})
-  // Simulate an eventually-consistent KV read after revocation. DO membership is authoritative.
-  await kv.put(mappingKey, staleMapping)
-  assert.equal((await request('/group', guest)).status, 401)
-  assert.equal((await ok('/session?publicToken=' + publicToken, guest)).active, false)
-  assert.equal((await ok('/group', owner)).members, 1)
-  // An uncertain POST can be retried only with the same persisted key and body.
-  const retryClient = await session(); await ok('/group/cart', retryClient, op('operation-retry'))
-  uncertain = true
-  assert.equal((await request('/group/checkout', retryClient, { revision: 1 })).status, 503)
+  assert.equal((await request('join', owner, '', { expiresAt: Date.now() + 1000 }, table, { Authorization: '' })).status, 401)
+  assert.equal((await mf.dispatchFetch('https://bff.test/v1/menu')).status, 401)
+  const [visit, joinedVisit] = await Promise.all([joinTable(owner), joinTable(guest)])
+  assert.equal(joinedVisit, visit, 'Same printed QR automatically joins the current visit')
+  const otherVisit = await joinTable(stranger, otherTable)
+  assert.notEqual(otherVisit, visit)
+  const a = await socket(owner, visit), b = await socket(guest, visit)
+  await Promise.all([ok('cart', owner, visit, op('operation-owner')), ok('cart', guest, visit, op('operation-guest'))])
+  await until(() => a.messages.some(s => s.cart?.['test-coffee||']?.quantity === 2) && b.messages.some(s => s.cart?.['test-coffee||']?.quantity === 2))
+  await ok('cart', guest, visit, op('operation-guest'))
+  let snapshot = await ok('snapshot', owner, visit)
+  assert.equal(snapshot.cart['test-coffee||'].quantity, 2)
+  assert.equal(Object.keys((await ok('snapshot', stranger, otherVisit, undefined, otherTable)).cart).length, 0)
+  assert.equal((await request('snapshot', stranger, visit)).status, 401)
+  assert.equal((await request('cart', owner, visit, { ...op('operation-guest'), delta: 2 })).status, 409)
+  assert.equal((await request('cart', owner, visit, { ...op('operation-note'), delta: 0, note: 'stale' })).status, 409)
+  b.ws.close(); const reconnected = await socket(guest, visit)
+  await until(() => reconnected.messages.some(s => s.cart?.['test-coffee||']?.quantity === 2))
+  const results = await Promise.all([
+    ok('checkout', owner, visit, { revision: snapshot.revision, sessionRef: '4'.repeat(32) }),
+    ok('checkout', guest, visit, { revision: snapshot.revision, sessionRef: '5'.repeat(32), customerName: 'other' }),
+  ])
+  assert.deepEqual(results[0].pending, results[1].pending)
+  assert(!JSON.stringify(await ok('snapshot', owner, visit)).includes('session_ref'))
+  assert.equal((await request('end', '', visit, {})).status, 409, 'Uncertain checkout cannot be discarded')
   for (const ws of sockets) { try { ws.terminate() } catch {} }
-  await mf.dispose()
-  mf = new Miniflare(options)
-  assert.equal((await ok('/group', retryClient)).pending, true)
-  assert.equal((await ok('/group', owner)).order.id, placed.id)
-  await ok('/group/checkout', retryClient, { revision: 999, customerName: 'ignored on retry' })
-  assert.deepEqual(submissions.at(-1), submissions.at(-2))
-  sessionLifetime = 1200
-  const expiring = await session(), expiredSocket = await socket(expiring)
-  await new Promise(resolve => setTimeout(resolve, 1500))
-  assert.equal((await request('/group', expiring)).status, 401)
-  await until(() => expiredSocket.messages.some(m => m.type === 'session-ended'))
-  // Miniflare 5's HTTP proxy can defer TCP FIN even after both Close frames.
-  // Assert the actual server Close frame, then release this test client's transport.
-  await until(() => expiredSocket.ws._closeFrameReceived)
-  assert.equal(expiredSocket.ws._closeCode, 1008)
-  expiredSocket.ws.terminate()
-  console.log('PASS: two-client WebSocket sync, concurrent deltas, replay/conflicts, isolation, reconnect, single checkout, status broadcast, revocation with stale KV, runtime restart, uncertain retry, expired session/socket')
+  await mf.dispose(); mf = new Miniflare(options)
+  const recovered = await ok('checkout-record', guest, visit)
+  assert.deepEqual(recovered.pending, results[0].pending, 'Restart preserves canonical session, body and key')
+  assert.equal((await ok('snapshot', owner, visit)).pending, true)
+  const c = await socket(owner, visit), d = await socket(guest, visit)
+  const order = { id: 'fixture-order-1', status: 'placed', items: recovered.pending.body.items }
+  assert.equal((await request('checkout-result', owner, visit, { key: 'wrong', revision: recovered.revision, order })).status, 409)
+  snapshot = await ok('checkout-result', owner, visit, { key: recovered.pending.key, revision: recovered.revision, order })
+  await until(() => c.messages.some(s => s.order?.id === order.id) && d.messages.some(s => s.order?.id === order.id))
+  snapshot = await ok('checkout-result', owner, visit, { key: recovered.pending.key, revision: snapshot.revision, order: { ...order, status: 'ready' } })
+  await until(() => d.messages.some(s => s.order?.status === 'ready'))
+  assert.equal((await request('checkout-result', guest, visit, { key: recovered.pending.key, revision: recovered.revision, order })).status, 409)
+  snapshot = await ok('next', guest, visit, { revision: snapshot.revision })
+  assert.equal(snapshot.order, null); assert.deepEqual(snapshot.cart, {})
+  assert.equal((await request('cart', owner, visit, op('operation-delayed'))).status, 409)
+  await ok('cart', owner, visit, op('operation-owner'))
+  assert.deepEqual((await ok('snapshot', owner, visit)).cart, {})
+  await ok('leave', guest, visit, {})
+  assert.equal((await request('snapshot', guest, visit)).status, 401)
+  await until(() => d.messages.some(m => m.type === 'session-ended'))
+  await until(() => d.ws._closeFrameReceived)
+  assert.equal(d.ws._closeCode, 1008)
+  await ok('end', '', visit, {})
+  assert.equal((await request('snapshot', owner, visit)).status, 401)
+  await until(() => c.messages.some(m => m.type === 'session-ended'))
+  const nextVisit = await joinTable(guest)
+  assert.notEqual(nextVisit, visit)
+  assert.deepEqual((await ok('snapshot', guest, nextVisit)).cart, {})
+  assert.equal((await request('snapshot', owner, visit)).status, 401)
+  assert.equal((await request('end', '', visit, {})).status, 409, 'Old staff screen cannot end the next visit')
+  const shortTable = 'c'.repeat(64), shortVisit = await joinTable(stranger, shortTable, 1200)
+  const expiring = await socket(stranger, shortVisit, shortTable)
+  await until(() => expiring.messages.some(m => m.type === 'session-ended'))
+  await until(() => expiring.ws._closeFrameReceived)
+  assert.equal(expiring.ws._closeCode, 1008)
+  assert.equal((await request('snapshot', stranger, shortVisit, undefined, shortTable)).status, 401)
+  console.log('PASS: authenticated sync-only Worker, automatic table join, two-client edits, replay/conflicts, isolation, reconnect, durable checkout, result CAS, additional order, leave/end/generation isolation, expiry and WebSocket Close')
 } finally {
   for (const ws of sockets) { try { ws.terminate() } catch {} }
-  await mf.dispose(); await new Promise(resolve => upstream.close(resolve)); await rm(persist, { recursive: true, force: true })
+  await mf.dispose(); await rm(persist, { recursive: true, force: true })
 }

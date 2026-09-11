@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const COOKIE_NAME: &str = "__Host-field_order_session";
 // Covers 50 lines × 22 identifiers × 128 ASCII bytes, including JSON escapes,
 // plus 200 Unicode note characters per line and the optional customer name.
 pub const MAX_BODY: usize = 1_048_576;
@@ -16,53 +15,6 @@ pub fn valid_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b))
-}
-
-pub fn valid_public_token(value: &str) -> bool {
-    (22..=512).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-}
-
-pub fn session_cookie(header: &str) -> Option<&str> {
-    let mut matches = header.split(';').filter_map(|part| {
-        let (name, value) = part.trim().split_once('=')?;
-        (name == COOKIE_NAME).then_some(value)
-    });
-    let value = matches.next()?;
-    (matches.next().is_none()
-        && value.len() == 32
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    .then_some(value)
-}
-
-pub fn cookie(value: &str, ttl: u64) -> String {
-    format!("{COOKIE_NAME}={value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={ttl}")
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Session {
-    pub token: String,
-    pub expires_at: String,
-    pub public_token_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_id: Option<String>,
-}
-
-impl Session {
-    pub fn expires_ms(&self) -> Option<i64> {
-        chrono::DateTime::parse_from_rfc3339(&self.expires_at)
-            .ok()
-            .map(|v| v.timestamp_millis())
-    }
-
-    pub fn active(&self, now: i64) -> bool {
-        !self.token.is_empty() && self.expires_ms().is_some_and(|expires| expires > now)
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -141,36 +93,6 @@ mod tests {
         assert!(serde_json::from_str::<OrderInput>(&escaped)
             .unwrap()
             .valid());
-    }
-
-    #[test]
-    fn rejects_ambiguous_or_malformed_cookie() {
-        let id = "0123456789abcdef0123456789abcdef";
-        assert_eq!(
-            session_cookie(&format!("other=x; {COOKIE_NAME}={id}")),
-            Some(id)
-        );
-        for value in ["x", "../session", "0123456789ABCDEF0123456789ABCDEF"] {
-            assert_eq!(session_cookie(&format!("{COOKIE_NAME}={value}")), None);
-        }
-        assert_eq!(
-            session_cookie(&format!("{COOKIE_NAME}={id}; {COOKIE_NAME}={id}")),
-            None
-        );
-    }
-
-    #[test]
-    fn expired_or_unparseable_sessions_are_rejected() {
-        let mut session = Session {
-            token: "test".into(),
-            expires_at: "1970-01-01T00:00:01Z".into(),
-            public_token_hash: None,
-            group_id: None,
-        };
-        assert!(session.active(999));
-        assert!(!session.active(1000));
-        session.expires_at = "invalid".into();
-        assert!(!session.active(0));
     }
 
     #[test]

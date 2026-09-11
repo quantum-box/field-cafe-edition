@@ -23,7 +23,7 @@ import type {
 } from '../public-order/api-contract'
 import { fieldOrderingBackend } from './field-backend'
 import { bffOrderingBackend } from './bff-backend'
-import { env } from 'cloudflare:workers'
+import { orderSyncEnabled } from './order-sync-config'
 
 export interface StartedSession {
   entry: OrderEntryPoint
@@ -32,6 +32,7 @@ export interface StartedSession {
 }
 
 export interface OrderingBackend {
+  sharedSession?(): Promise<boolean>
   /** Display values for a printed token. Never returns an identifier. */
   entryPoint(publicToken: string): Promise<OrderEntryPoint>
   /** Starts a guest session and puts the browser cookie on the response. */
@@ -58,5 +59,5 @@ export interface OrderingBackend {
  * it.
  */
 export function orderingBackend(): OrderingBackend {
-  return env.ORDER_BFF_BASE_URL ? bffOrderingBackend() : fieldOrderingBackend()
+  return orderSyncEnabled() ? bffOrderingBackend() : fieldOrderingBackend()
 }

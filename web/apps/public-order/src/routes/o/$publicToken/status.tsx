@@ -14,7 +14,7 @@ export const Route = createFileRoute('/o/$publicToken/status')({
 function OrderStatusPage() {
   const { publicToken } = Route.useParams()
   const { entry, realtime } = PublicOrderRoute.useLoaderData()
-  const { order, error } = useOrderProgress(Route.useLoaderData(), Boolean(realtime), publicToken)
+  const { order, error, nextOrder, terminated } = useOrderProgress(Route.useLoaderData(), Boolean(realtime), publicToken)
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
   const [nextError, setNextError] = useState<string | null>(null)
@@ -22,8 +22,11 @@ function OrderStatusPage() {
     setBusy(true)
     setNextError(null)
     try {
-      await resetPublicSession()
-      await createGuestSession({ data: { publicToken } })
+      if (realtime) await nextOrder()
+      else {
+        await resetPublicSession()
+        await createGuestSession({ data: { publicToken } })
+      }
       await navigate({ to: '/o/$publicToken', params: { publicToken } })
     } catch (cause) {
       setNextError(cause instanceof Error ? cause.message : '次の注文を開始できませんでした。')
@@ -31,6 +34,12 @@ function OrderStatusPage() {
       setBusy(false)
     }
   }
+
+  if (terminated) return <main className="public-page" aria-labelledby="visit-ended-title">
+    <p className="eyebrow">Field Cafe</p>
+    <h1 id="visit-ended-title">この卓の利用が終了しました</h1>
+    <p>ご利用ありがとうございました。新しく注文する際は、卓上のQRコードから開き直してください。</p>
+  </main>
 
   return (
     <main className="public-page status-page" aria-labelledby="status-title">

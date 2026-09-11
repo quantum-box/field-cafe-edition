@@ -8,7 +8,6 @@
  * backends produce the same screen for the same situation — that is the
  * compatibility contract the migration rests on.
  */
-import { env } from 'cloudflare:workers'
 import { notFound } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 import { setResponseHeader, setResponseStatus } from '@tanstack/react-start/server'
@@ -87,7 +86,7 @@ export const bootstrapPublicOrder = createServerFn({ method: 'GET' })
       } else if (entry.entryMode === 'qr' && !await backend.resumeSession(data.publicToken)) {
         await backend.startSession(data.publicToken)
       }
-      return { entry, realtime: !!env.ORDER_BFF_BASE_URL }
+      return { entry, realtime: await backend.sharedSession?.() ?? false }
     } catch (error) {
       if (error instanceof PublicOrderApiError && (error.status === 404 || error.status === 410)) {
         setResponseStatus(error.status)

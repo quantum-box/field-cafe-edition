@@ -1,28 +1,84 @@
-/** Same-origin public API transport. Never accept an upstream URL from the request. */
-export async function proxyOrderRequest(request: Request, base: string): Promise<Response> {
+import { readSessionCookie } from '../public-order/api-contract'
+import { readSession } from './session-store'
+import { refreshSharedOrder, sharedCheckout, syncEvents, syncRequest } from './order-sync'
+import { PublicOrderApiError } from './upstream'
+
+const MAX_BODY = 1_048_576
+export async function inputBody(request: Request, maximumBytes = MAX_BODY): Promise<Record<string, unknown>> {
+  if (request.headers.get('Content-Type')?.split(';')[0] !== 'application/json') {
+    throw new PublicOrderApiError(415, 'json_required', 'JSON形式で送信してください。')
+  }
+  const reader = request.body?.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  if (reader) {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > maximumBytes) {
+          await reader.cancel()
+          throw new PublicOrderApiError(413, 'body_too_large', '送信内容が大きすぎます。')
+        }
+        chunks.push(value)
+      }
+    } finally { reader.releaseLock() }
+  }
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+  const input = JSON.parse(new TextDecoder().decode(bytes))
+  if (!input || Array.isArray(input) || typeof input !== 'object') throw new Error('invalid body')
+  return input
+}
+
+/** Same-origin guest operations. Internal result/visit-control routes are never exposed. */
+export async function proxyOrderRequest(request: Request): Promise<Response> {
   const url = new URL(request.url)
-  const origin = request.headers.get('Origin')
   const websocket = request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
-  if ((request.method !== 'GET' || websocket) && origin !== url.origin) {
+  if ((request.method !== 'GET' || websocket) && request.headers.get('Origin') !== url.origin) {
     return Response.json({ message: 'この接続元から注文できません。' }, { status: 403 })
   }
-  const upstream = new URL(base)
-  if (upstream.protocol !== 'https:' && upstream.hostname !== '127.0.0.1') {
-    return Response.json({ message: '注文サービスの設定が正しくありません。' }, { status: 503 })
+  const action = url.pathname.slice('/api/order/group'.length)
+  const allowed = url.pathname.startsWith('/api/order/group') && (
+    (request.method === 'GET' && ['', '/events', '/status'].includes(action)) ||
+    (request.method === 'POST' && ['/cart', '/checkout', '/next'].includes(action)))
+  if (!allowed || url.search) return Response.json({ message: '見つかりません。' }, { status: 404 })
+  try {
+    const id = readSessionCookie(request.headers.get('Cookie'))
+    const stored = id ? await readSession(id) : null
+    if (!id || !stored?.sync || !(Date.parse(stored.expiresAt) > Date.now())) {
+      throw new PublicOrderApiError(401, 'no_session', 'この卓の利用は終了しています。QRコードから開き直してください。')
+    }
+    const context = { id, stored }
+    if (action === '/events') {
+      if (!websocket) return Response.json({ message: 'WebSocket接続が必要です。' }, { status: 426 })
+      return syncEvents(context)
+    }
+    let result: unknown
+    if (request.method === 'GET') result = action === '/status' ? await refreshSharedOrder(context) : await syncRequest(context, 'snapshot')
+    else {
+      const input = await inputBody(request)
+      if (action === '/checkout') {
+        if (!Number.isSafeInteger(input.revision) || Number(input.revision) < 0 ||
+            (input.customerName !== undefined && (typeof input.customerName !== 'string' || input.customerName.length > 100 || /\p{Cc}/u.test(input.customerName))) ||
+            Object.keys(input).some(key => !['revision', 'customerName'].includes(key))) {
+          throw new PublicOrderApiError(400, 'invalid_checkout', '注文内容を確認してください。')
+        }
+        result = await sharedCheckout(context, input as { revision: number; customerName?: string })
+      } else if (action === '/next') {
+        if (!Number.isSafeInteger(input.revision) || Object.keys(input).some(key => key !== 'revision')) {
+          throw new PublicOrderApiError(400, 'invalid_revision', '最新の注文内容を確認してください。')
+        }
+        result = await syncRequest(context, 'next', { revision: input.revision })
+      } else result = await syncRequest(context, 'cart', input)
+    }
+    return Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
+  } catch (error) {
+    return Response.json({ message: error instanceof PublicOrderApiError ? error.message : '操作を処理できませんでした。' }, {
+      status: error instanceof PublicOrderApiError ? error.status : error instanceof SyntaxError ? 400 : 502,
+      headers: { 'Cache-Control': 'no-store' },
+    })
   }
-  upstream.pathname = `/v1/${url.pathname.slice('/api/order/'.length)}`
-  upstream.search = url.search
-  const headers = new Headers()
-  for (const name of ['Content-Type', 'Origin', 'Upgrade', 'Sec-WebSocket-Protocol']) {
-    const value = request.headers.get(name)
-    if (value) headers.set(name, value)
-  }
-  // Preserve duplicate session cookies so the BFF can reject ambiguity.
-  const cookies = request.headers.get('Cookie')?.split(';').filter(part => part.trim().startsWith('__Host-field_order_session='))
-  if (cookies?.length) headers.set('Cookie', cookies.join(';'))
-  const response = await fetch(upstream, {
-    method: request.method, headers, redirect: 'manual',
-    ...(request.method === 'GET' || request.method === 'HEAD' ? {} : { body: request.body }),
-  })
-  return response
 }

@@ -44,7 +44,7 @@ import {
   type Order,
   type OrderEntryPoint,
 } from '../public-order/api-contract'
-import { groupApi, useSharedOrder } from '../public-order/use-shared-order'
+import { useSharedOrder } from '../public-order/use-shared-order'
 import { normalizeFieldOrder } from '../public-order/field-contract'
 import { useKioskIdleReset } from '../public-order/kiosk-idle'
 
@@ -78,9 +78,6 @@ function formatDelta(delta: number): string {
 export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowProps) {
   const isKiosk = entry.entryMode === 'kiosk'
   const shared = useSharedOrder(realtime && !isKiosk, publicToken)
-  const [inviteUrl, setInviteUrl] = useState<string | null>(null)
-  const [copyStatus, setCopyStatus] = useState('')
-  const [joining, setJoining] = useState(false)
   const [menu, setMenu] = useState<Menu | null>(null)
   const [state, setState] = useState<OrderFlowState>(() =>
     initialOrderFlowState(isKiosk ? 'idle' : 'loading'),
@@ -109,32 +106,9 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
     if (!realtime || isKiosk || !group) return
     setState(current => group.order
       ? transitionToComplete(current, normalizeFieldOrder(group.order))
+      : current.step === 'complete' ? { ...initialOrderFlowState('menu'), cart: group.cart }
       : { ...current, cart: group.cart })
   }, [shared.snapshot, realtime, isKiosk])
-
-  const invite = async () => {
-    try {
-      const { invite } = await groupApi<{ invite: string }>('/invite', {})
-      const url = new URL(window.location.href)
-      url.hash = new URLSearchParams({ join: invite }).toString()
-      setInviteUrl(url.toString())
-      setCopyStatus('')
-    } catch (cause) { setState(current => ({ ...current, error: cause instanceof Error ? cause.message : '参加リンクを作成できません。' })) }
-  }
-  const joinGroup = async () => {
-    const invitation = new URLSearchParams(window.location.hash.slice(1)).get('join')
-    if (!invitation) return
-    setJoining(true)
-    try {
-      await groupApi('/join', { invite: invitation, publicToken })
-      window.location.replace(window.location.pathname)
-    } catch (cause) {
-      setState(current => ({ ...current, error: cause instanceof Error ? cause.message : 'グループに参加できません。' }))
-      setJoining(false)
-    }
-  }
-  const [hasInvite, setHasInvite] = useState(false)
-  useEffect(() => { setHasInvite(new URLSearchParams(window.location.hash.slice(1)).has('join')) }, [])
 
   const loadMenu = useCallback(async () => {
     setMenuError(null)
@@ -226,12 +200,15 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
   const startNextOrder = async () => {
     setBusy(true)
     try {
+      if (realtime && !isKiosk) {
+        await shared.nextOrder()
+        return
+      }
       await resetPublicSession()
       const started = await createGuestSession({ data: { publicToken } })
       idempotencyKey.current = null
       setMenu(started.menu)
       setState(initialOrderFlowState('menu'))
-      if (realtime && !isKiosk) window.location.reload()
       setSessionActive(true)
     } catch (error) {
       const message = error instanceof Error ? error.message : '次の注文を開始できませんでした。'
@@ -318,6 +295,12 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
     setState((current) => transitionToConfirm(current))
   }
 
+  if (shared.terminated) return <main className="public-page" aria-labelledby="visit-ended-title">
+    <p className="eyebrow">Field Cafe</p>
+    <h1 id="visit-ended-title">この卓の利用が終了しました</h1>
+    <p>ご利用ありがとうございました。新しく注文する際は、卓上のQRコードから開き直してください。</p>
+  </main>
+
   return (
     <main ref={page} className={`public-page order-page ${isKiosk ? 'is-kiosk' : 'is-qr'}`}>
       <header className="order-header">
@@ -329,17 +312,11 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
       </header>
 
       {realtime && !isKiosk && <section className="shared-order-panel" aria-label="みんなで注文">
-        <p className="shared-status" data-connected={shared.connected} role="status">{shared.connected ? `${shared.snapshot?.members ?? 1}人で注文中` : 'グループに接続中…'}{shared.connected && <span className="sr-only">・変更を同期しています</span>}</p>
+        <p className="shared-status" data-connected={shared.connected} role="status">{shared.connected ? `${shared.snapshot?.members ?? 1}人で注文中` : 'この卓のカートに接続中…'}{shared.connected && <span className="sr-only">・変更を同期しています</span>}</p>
         {shared.error && <p role="alert">{shared.error}</p>}
         {shared.retry && <button className="button" disabled={shared.busy} onClick={shared.retry}>変更を再試行</button>}
         {shared.snapshot?.pending && <p role="status">注文結果を確認しています。商品を変更せず、確定ボタンから再確認できます。</p>}
-        {hasInvite ? <button className="button button-primary" disabled={joining} onClick={() => void joinGroup()}>{joining ? '参加しています…' : 'このグループに参加する'}</button>
-          : <button className="button button-secondary" aria-label="一緒に注文する人を招待" disabled={!shared.snapshot || busy} onClick={() => void invite()}>招待する</button>}
-        {inviteUrl && <div className="invite-link-controls"><label>参加リンク（10分間有効）<input aria-label="参加リンク" readOnly value={inviteUrl} onFocus={event => event.target.select()} /></label>
-          <button className="button button-secondary" onClick={async () => {
-            try { await navigator.clipboard.writeText(inviteUrl); setCopyStatus('参加リンクをコピーしました') }
-            catch { setCopyStatus('リンク欄を長押ししてコピーしてください') }
-          }}>リンクをコピー</button><p role="status">{copyStatus}</p></div>}
+        <p className="shared-table-help">この卓のカートを共有しています。同席の方も卓上のQRから参加できます。</p>
       </section>}
       <div className="order-content">
         {!cartSelections.ready && <div className="cart-loading" role={cartSelections.error ? 'alert' : 'status'}>
