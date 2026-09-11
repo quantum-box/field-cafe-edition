@@ -24,3 +24,12 @@ coverage/
 # builder が書き、手元と CI では scripts/wrangler-config.mjs が
 # tachyon.yml から起こす（ADR-0002 の追記）。
 web/apps/public-order/wrangler.jsonc
+
+web/apps/order-bff/target/
+web/apps/order-bff/build/
+web/apps/order-bff/.wrangler/
+web/apps/order-bff/wrangler.jsonc
+web/apps/order-bff/.dev.vars
+web/apps/public-order/.dev.vars
+
+/.wrangler/

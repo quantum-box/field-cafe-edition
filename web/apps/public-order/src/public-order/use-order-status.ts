@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react'
 import type { Order } from './api-contract'
 
 /** Keep the last known order visible during a temporary network failure. */
-export function useOrderStatus(initialOrder: Order | null, fetchOrder: () => Promise<Order | null>) {
+export function useOrderStatus(initialOrder: Order | null, fetchOrder: () => Promise<Order | null>, enabled = true) {
   const [order, setOrder] = useState(initialOrder)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     setOrder(initialOrder)
     setError(null)
+    if (!enabled) return
     let cancelled = false
     let running = false
     const refresh = async () => {
@@ -34,7 +35,7 @@ export function useOrderStatus(initialOrder: Order | null, fetchOrder: () => Pro
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [initialOrder, fetchOrder])
+  }, [initialOrder, fetchOrder, enabled])
 
   return { order, error }
 }

@@ -22,6 +22,7 @@ export type {
 } from '@field-cafe/ordering'
 
 export interface BootstrapData {
+  realtime?: boolean
   entry: OrderEntryPoint
 }
 

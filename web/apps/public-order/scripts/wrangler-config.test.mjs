@@ -65,3 +65,12 @@ describe('wrangler-config', () => {
     expect(isOurs('{ "name": "fieldcafe", "kv_namespaces": [] }')).toBe(false)
   })
 })
+
+it('declares the Rust SQLite Durable Object and migration in Wrangler format', () => {
+  const config = toWranglerConfig({ ...app, worker: { ...app.worker,
+    durableObjects: [{ binding: 'ORDER_GROUPS', className: 'OrderGroup' }],
+    migrations: [{ tag: 'v1', newSqliteClasses: ['OrderGroup'] }],
+  } })
+  expect(config.durable_objects).toEqual({ bindings: [{ name: 'ORDER_GROUPS', class_name: 'OrderGroup' }] })
+  expect(config.migrations).toEqual([{ tag: 'v1', new_sqlite_classes: ['OrderGroup'] }])
+})

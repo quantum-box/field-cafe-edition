@@ -101,3 +101,21 @@ run = "cargo check --manifest-path desktop/src-tauri/Cargo.toml"
 [tasks.check]
 description = "Run the lightweight project quality checks"
 depends = ["api:test", "desktop:test", "desktop:build", "public-order:test", "public-order:build", "tauri:check"]
+
+[tasks."order-bff:check"]
+description = "Check and test the Rust order BFF"
+run = """
+cargo fmt --manifest-path web/apps/order-bff/Cargo.toml -- --check
+cargo test --manifest-path web/apps/order-bff/Cargo.toml --locked
+cargo clippy --manifest-path web/apps/order-bff/Cargo.toml --target wasm32-unknown-unknown --locked -- -D warnings
+"""
+
+[tasks."order-bff:build"]
+description = "Build the Rust order BFF Worker"
+dir = "web/apps/order-bff"
+run = "worker-build --release --locked"
+
+[tasks."order-bff:integration"]
+description = "Run compiled Rust Worker and two-client Durable Object integration tests"
+depends = ["order-bff:build"]
+run = "node web/apps/order-bff/tests/integration.mjs"

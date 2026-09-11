@@ -18,8 +18,8 @@ export const Route = createFileRoute('/o/$publicToken')({
 
 function PublicOrderPage() {
   const { publicToken } = Route.useParams()
-  const { entry } = Route.useLoaderData()
+  const { entry, realtime } = Route.useLoaderData()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   if (pathname.endsWith('/status')) return <Outlet />
-  return <OrderFlow publicToken={publicToken} entry={entry} />
+  return <OrderFlow publicToken={publicToken} entry={entry} realtime={realtime} />
 }

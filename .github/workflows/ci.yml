@@ -99,3 +99,37 @@ jobs:
       - name: Verify Worker deployment bundle
         working-directory: web/apps/public-order
         run: npm exec wrangler deploy -- --dry-run
+
+  order-bff:
+    name: Rust ordering BFF / Durable Objects
+    runs-on: tachyoncloud
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: web/apps/order-bff
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - name: Format, unit tests, and Wasm lint
+        run: |
+          cargo fmt --manifest-path web/apps/order-bff/Cargo.toml -- --check
+          cargo test --manifest-path web/apps/order-bff/Cargo.toml --locked
+          cargo clippy --manifest-path web/apps/order-bff/Cargo.toml --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: cargo install worker-build --version 0.8.5 --locked
+      - name: Build Rust Worker
+        working-directory: web/apps/order-bff
+        run: worker-build --release --locked
+      - name: Exercise real workerd with two clients
+        run: node web/apps/order-bff/tests/integration.mjs
+      - name: Verify Rust Worker deployment bundle
+        run: |
+          node web/apps/order-bff/scripts/wrangler-config.mjs
+          web/node_modules/.bin/wrangler deploy --config web/apps/order-bff/wrangler.jsonc --dry-run

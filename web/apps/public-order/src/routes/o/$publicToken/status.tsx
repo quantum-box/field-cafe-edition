@@ -3,7 +3,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 
 import { createGuestSession, resetPublicSession, getCurrentPublicOrder } from '../../../server/public-order.functions'
 import { formatYen } from '../../../public-order/api-contract'
-import { useOrderStatus } from '../../../public-order/use-order-status'
+import { useOrderProgress } from '../../../public-order/use-order-progress'
 import { Route as PublicOrderRoute } from '../$publicToken'
 
 export const Route = createFileRoute('/o/$publicToken/status')({
@@ -13,8 +13,8 @@ export const Route = createFileRoute('/o/$publicToken/status')({
 
 function OrderStatusPage() {
   const { publicToken } = Route.useParams()
-  const { entry } = PublicOrderRoute.useLoaderData()
-  const { order, error } = useOrderStatus(Route.useLoaderData(), getCurrentPublicOrder)
+  const { entry, realtime } = PublicOrderRoute.useLoaderData()
+  const { order, error } = useOrderProgress(Route.useLoaderData(), Boolean(realtime), publicToken)
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
   const [nextError, setNextError] = useState<string | null>(null)
