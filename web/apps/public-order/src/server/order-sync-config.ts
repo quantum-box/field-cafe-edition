@@ -3,7 +3,8 @@ import { notConfigured } from './upstream'
 
 /** Nonempty sentinel: Tachyon rejects empty runtime binding values at deploy. */
 export function orderSyncEnabled(): boolean {
-  return !!env.ORDER_BFF_BASE_URL && env.ORDER_BFF_BASE_URL !== 'disabled'
+  const baseUrl = (env as unknown as Record<string, unknown>).ORDER_BFF_BASE_URL
+  return typeof baseUrl === 'string' && !!baseUrl && baseUrl !== 'disabled'
 }
 
 export function orderSyncSecret(): string {
