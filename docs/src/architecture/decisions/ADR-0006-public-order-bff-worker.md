@@ -2,6 +2,8 @@
 
 ## Status
 
+Field通信・認証情報の配置と参加方式は [ADR-0007](ADR-0007-order-sync-and-table-visits.md) で変更した。
+
 Accepted (2026-09-07)。独立BFFをTachyon Cloud AppのCloudflare Workerに置く方針を採択する。
 以下は実装が従う設計上の制約であり、共有カート／個別注文の選択はDDで確定する。
 
