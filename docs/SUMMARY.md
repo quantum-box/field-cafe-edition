@@ -15,7 +15,7 @@
 # Tasks
 
 - [Todo]()
-  - [モバイルオーダーの複数人同時注文とリアルタイム同期](src/tasks/todo/plt-4352-mobile-order-realtime/task.md)
+  - [注文BFFの本番配備と2端末検証](src/tasks/todo/plt-4374-order-bff-production/task.md)
 
 - [In Progress]()
   - [ドッグラン受付の公開（事前受付）](src/tasks/in-progress/public-dogrun-reception/task.md)
@@ -25,6 +25,9 @@
   - [プロジェクトスキャフォールド](src/tasks/in-progress/project-scaffold/task.md)
 
 # Completed
+
+- [公開注文Worker v0.5.0]()
+  - [モバイルオーダーの複数人同時注文とリアルタイム同期](src/tasks/completed/v0.5.0/plt-4374-mobile-order-realtime/task.md)
 
 - [管理コンソール v0.3.3]()
   - [管理画面から店舗選択へ戻る](src/tasks/completed/v0.3.3/console-store-switch/task.md)

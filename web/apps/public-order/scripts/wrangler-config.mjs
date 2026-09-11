@@ -58,6 +58,12 @@ export function toWranglerConfig(app) {
   if (worker.compatibilityFlags) config.compatibility_flags = worker.compatibilityFlags
   if (worker.observability) config.observability = worker.observability
 
+  if (worker.durableObjects?.length) config.durable_objects = {
+    bindings: worker.durableObjects.map(entry => ({ name: entry.binding, class_name: entry.className })),
+  }
+  if (worker.migrations?.length) config.migrations = worker.migrations.map(entry => ({
+    tag: entry.tag, new_sqlite_classes: entry.newSqliteClasses,
+  }))
   const vars = {}
   for (const entry of app.envVars ?? []) {
     if (typeof entry?.value === 'string') vars[entry.name] = entry.value

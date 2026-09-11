@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 
 import { createGuestSession, resetPublicSession, getCurrentPublicOrder } from '../../../server/public-order.functions'
 import { formatYen } from '../../../public-order/api-contract'
+import { normalizeFieldOrder } from '../../../public-order/field-contract'
+import { useSharedOrder } from '../../../public-order/use-shared-order'
 import { useOrderStatus } from '../../../public-order/use-order-status'
 import { Route as PublicOrderRoute } from '../$publicToken'
 
@@ -13,8 +15,11 @@ export const Route = createFileRoute('/o/$publicToken/status')({
 
 function OrderStatusPage() {
   const { publicToken } = Route.useParams()
-  const { entry } = PublicOrderRoute.useLoaderData()
-  const { order, error } = useOrderStatus(Route.useLoaderData(), getCurrentPublicOrder)
+  const { entry, realtime } = PublicOrderRoute.useLoaderData()
+  const shared = useSharedOrder(Boolean(realtime), publicToken)
+  const legacy = useOrderStatus(Route.useLoaderData(), getCurrentPublicOrder, !realtime)
+  const order = useMemo(() => shared.snapshot?.order ? normalizeFieldOrder(shared.snapshot.order) : legacy.order, [shared.snapshot, legacy.order])
+  const error = realtime ? shared.error : legacy.error
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
   const [nextError, setNextError] = useState<string | null>(null)

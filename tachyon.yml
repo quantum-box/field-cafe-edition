@@ -119,7 +119,7 @@ spec:
       # プレースホルダの id を抱えて後処理で書き換える必要がなくなる。
       worker:
         generateConfig: true
-        main: "@tanstack/react-start/server-entry"
+        main: "src/server.ts"
         compatibilityDate: "2026-08-26"
         compatibilityFlags:
           - nodejs_compat
@@ -133,7 +133,16 @@ spec:
       kvNamespaces:
         - binding: PUBLIC_ORDER_SESSIONS
           title: field-cafe-public-order-sessions
+      environments:
+        preview:
+          envVars:
+            # 同一PR専用BFFの配備を確認するまでは既存の注文経路を使う。
+            - name: ORDER_BFF_BASE_URL
+              value: ""
       envVars:
+        - name: ORDER_BFF_BASE_URL
+          value: https://fieldcafe-order-bff.txcloud.app
+        # 移行期間の旧経路。ORDER_BFF_BASE_URL 設定時は Rust BFF を利用する。
         # 注文画面が直接呼ぶ Field の公開注文 API。店舗トークンは持たず、Field が
         # 発行する session token を KV に置いて使う（ADR-0001）。
         - name: TACHYON_FIELD_API_BASE_URL
@@ -142,6 +151,58 @@ spec:
         # ADR-0004）がここへ届く。注文経路は 2026-09-05 に Field 直呼びへ一本化した。
         - name: FIELD_CAFE_API_BASE_URL
           value: https://fieldcafe-api.txcloud.app
+
+    # 注文BFF。先にこのWorkerの配備と疎通確認を完了してからfieldcafeを切り替える。
+    # worker.durableObjects/migrationsはPLT-4353の本番反映が前提。
+    - name: fieldcafe-order-bff
+      repository:
+        url: https://github.com/quantum-box/field-cafe-edition
+        owner: quantum-box
+        name: field-cafe-edition
+        defaultBranch: main
+      rootDirectory: web/apps/order-bff
+      framework: worker
+      deploymentTarget: cloudflare_workers
+      tier: standard
+      watchPaths:
+        - web/apps/order-bff/**
+        - tachyon.yml
+      build:
+        runnerBackend: kubernetes_kata
+        installCommand: cargo install worker-build --version 0.8.5 --locked
+        command: rustup target add wasm32-unknown-unknown && worker-build --release --locked
+        outputDirectory: build
+      readinessProof:
+        path: /healthz
+      worker:
+        generateConfig: true
+        main: build/index.js
+        compatibilityDate: "2026-09-01"
+        compatibilityFlags:
+          - nodejs_compat
+        observability:
+          enabled: true
+        durableObjects:
+          - binding: ORDER_GROUPS
+            className: OrderGroup
+        migrations:
+          - tag: v1
+            newSqliteClasses:
+              - OrderGroup
+      kvNamespaces:
+        - binding: PUBLIC_ORDER_SESSIONS
+          title: field-cafe-public-order-sessions
+      environments:
+        preview:
+          envVars:
+            # UI/BFF/Fieldを組で検証する環境を別途指定するまで本番データに触れない。
+            - name: ORDER_BFF_DISABLED
+              value: "true"
+      envVars:
+        - name: TACHYON_FIELD_API_BASE_URL
+          value: https://tachyon-field-api.txcloud.app
+        - name: PUBLIC_ORDER_ORIGINS
+          value: https://fieldcafe.txcloud.app
 
     # ── 管理コンソール（スタッフ端末の画面）─────────────────────────────
     # desktop/ の React SPA をそのままブラウザへ配る。Tauri 版と同じ

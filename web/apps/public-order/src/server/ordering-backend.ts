@@ -22,6 +22,8 @@ import type {
   ProductSelections,
 } from '../public-order/api-contract'
 import { fieldOrderingBackend } from './field-backend'
+import { bffOrderingBackend } from './bff-backend'
+import { env } from 'cloudflare:workers'
 
 export interface StartedSession {
   entry: OrderEntryPoint
@@ -56,5 +58,5 @@ export interface OrderingBackend {
  * it.
  */
 export function orderingBackend(): OrderingBackend {
-  return fieldOrderingBackend()
+  return env.ORDER_BFF_BASE_URL ? bffOrderingBackend() : fieldOrderingBackend()
 }

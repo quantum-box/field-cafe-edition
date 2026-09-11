@@ -43,9 +43,12 @@ import {
   type Order,
   type OrderEntryPoint,
 } from '../public-order/api-contract'
+import { groupApi, useSharedOrder } from '../public-order/use-shared-order'
+import { normalizeFieldOrder } from '../public-order/field-contract'
 import { useKioskIdleReset } from '../public-order/kiosk-idle'
 
 interface OrderFlowProps {
+  realtime?: boolean
   publicToken: string
   entry: OrderEntryPoint
 }
@@ -71,8 +74,11 @@ function formatDelta(delta: number): string {
   return delta > 0 ? `+${formatYen(delta)}` : `−${formatYen(-delta)}`
 }
 
-export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
+export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowProps) {
   const isKiosk = entry.entryMode === 'kiosk'
+  const shared = useSharedOrder(realtime && !isKiosk, publicToken)
+  const [inviteUrl, setInviteUrl] = useState<string | null>(null)
+  const [joining, setJoining] = useState(false)
   const [menu, setMenu] = useState<Menu | null>(null)
   const [state, setState] = useState<OrderFlowState>(() =>
     initialOrderFlowState(isKiosk ? 'idle' : 'loading'),
@@ -86,6 +92,44 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
   const [selections, setSelections] = useState<SelectionsByProduct>({})
   const [choosing, setChoosing] = useState<MenuItem | null>(null)
   const [loadingChoices, setLoadingChoices] = useState<string | null>(null)
+
+  useEffect(() => {
+    const group = shared.snapshot
+    if (!realtime || isKiosk || !group) return
+    setState(current => group.order
+      ? transitionToComplete(current, normalizeFieldOrder(group.order))
+      : { ...current, cart: group.cart })
+    // Other participants can add choices this device has not loaded yet.
+    for (const line of Object.values(group.cart)) {
+      if (!selections[line.productId]) {
+        void getProductSelections({ data: { productId: line.productId } }).then(value =>
+          setSelections(current => ({ ...current, [line.productId]: value })), () => {})
+      }
+    }
+  }, [shared.snapshot, realtime, isKiosk])
+
+  const invite = async () => {
+    try {
+      const { invite } = await groupApi<{ invite: string }>('/invite', {})
+      const url = new URL(window.location.href)
+      url.hash = new URLSearchParams({ join: invite }).toString()
+      setInviteUrl(url.toString())
+    } catch (cause) { setState(current => ({ ...current, error: cause instanceof Error ? cause.message : '参加リンクを作成できません。' })) }
+  }
+  const joinGroup = async () => {
+    const invitation = new URLSearchParams(window.location.hash.slice(1)).get('join')
+    if (!invitation) return
+    setJoining(true)
+    try {
+      await groupApi('/join', { invite: invitation, publicToken })
+      window.location.replace(window.location.pathname)
+    } catch (cause) {
+      setState(current => ({ ...current, error: cause instanceof Error ? cause.message : 'グループに参加できません。' }))
+      setJoining(false)
+    }
+  }
+  const [hasInvite, setHasInvite] = useState(false)
+  useEffect(() => { setHasInvite(new URLSearchParams(window.location.hash.slice(1)).has('join')) }, [])
 
   const loadMenu = useCallback(async () => {
     setMenuError(null)
@@ -182,6 +226,7 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
       idempotencyKey.current = null
       setMenu(started.menu)
       setState(initialOrderFlowState('menu'))
+      if (realtime && !isKiosk) window.location.reload()
       setSessionActive(true)
     } catch (error) {
       const message = error instanceof Error ? error.message : '次の注文を開始できませんでした。'
@@ -202,7 +247,7 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
     setBusy(true)
     setState((current) => ({ ...current, error: null }))
     try {
-      const order = await placePublicOrder({
+      const order = realtime && !isKiosk ? await shared.checkout(state.customerName) : await placePublicOrder({
         data: {
           idempotencyKey: key,
           ...(state.customerName.trim() ? { customerName: state.customerName.trim() } : {}),
@@ -231,6 +276,7 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
   const total = menu ? cartTotal(state.cart, menu.items, selections) : 0
 
   const updateCart = (change: (cart: Cart) => Cart) => {
+    if (realtime && !isKiosk) { shared.changeCart(change); return }
     setState((current) => ({ ...current, cart: change(current.cart), error: null }))
   }
 
@@ -275,6 +321,15 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
         <span className="mode-badge">{isKiosk ? '店頭端末' : 'スマホ注文'}</span>
       </header>
 
+      {realtime && !isKiosk && <section className="shared-order-panel" aria-label="みんなで注文">
+        <p role="status">{shared.connected ? `${shared.snapshot?.members ?? 1}人で注文中・同期しています` : '注文グループに接続しています…'}</p>
+        {shared.error && <p role="alert">{shared.error}</p>}
+        {shared.retry && <button className="button" disabled={shared.busy} onClick={shared.retry}>変更を再試行</button>}
+        {shared.snapshot?.pending && <p role="status">注文結果を確認しています。商品を変更せず、確定ボタンから再確認できます。</p>}
+        {hasInvite ? <button className="button button-primary" disabled={joining} onClick={() => void joinGroup()}>{joining ? '参加しています…' : 'このグループに参加する'}</button>
+          : <button className="button" disabled={!shared.snapshot || busy} onClick={() => void invite()}>一緒に注文する人を招待</button>}
+        {inviteUrl && <label>参加リンク（10分間有効）<input aria-label="参加リンク" readOnly value={inviteUrl} onFocus={event => event.target.select()} /></label>}
+      </section>}
       <div className="order-content">
         {warningSecondsRemaining !== null && (
           <div className="idle-warning" role="alertdialog" aria-labelledby="idle-warning-title">
@@ -319,6 +374,7 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
             cart={state.cart}
             error={state.error}
             loadingChoices={loadingChoices}
+            disabled={busy || (realtime && !isKiosk && (!shared.snapshot || shared.busy || Boolean(shared.retry) || Boolean(shared.snapshot.pending)))}
             onAdd={(item) => void addProduct(item)}
             onRemove={(item) => {
               markActivity()
@@ -332,7 +388,8 @@ export function OrderFlow({ publicToken, entry }: OrderFlowProps) {
             lines={lines}
             total={total}
             customerName={state.customerName}
-            busy={busy}
+            busy={busy || shared.busy || (realtime && !isKiosk && !shared.snapshot)}
+            editsDisabled={Boolean(shared.snapshot?.pending) || Boolean(shared.retry)}
             error={state.error}
             onCustomerNameChange={(customerName) =>
               setState((current) => ({ ...current, customerName, error: null }))
@@ -396,11 +453,12 @@ interface MenuStepProps {
   cart: Cart
   error: string | null
   loadingChoices: string | null
+  disabled: boolean
   onAdd: (item: MenuItem) => void
   onRemove: (item: MenuItem) => void
 }
 
-function MenuStep({ groups, cart, error, loadingChoices, onAdd, onRemove }: MenuStepProps) {
+function MenuStep({ groups, cart, error, loadingChoices, disabled, onAdd, onRemove }: MenuStepProps) {
   return (
     <section aria-labelledby="menu-title">
       <div className="step-heading">
@@ -432,7 +490,7 @@ function MenuStep({ groups, cart, error, loadingChoices, onAdd, onRemove }: Menu
                         <button
                           type="button"
                           aria-label={`${item.name}を1つ減らす`}
-                          disabled={quantity === 0}
+                          disabled={disabled || quantity === 0}
                           onClick={() => onRemove(item)}
                         >
                           −
@@ -441,7 +499,7 @@ function MenuStep({ groups, cart, error, loadingChoices, onAdd, onRemove }: Menu
                         <button
                           type="button"
                           aria-label={`${item.name}を1つ追加`}
-                          disabled={quantity >= 99 || loadingChoices === item.id}
+                          disabled={disabled || quantity >= 99 || loadingChoices === item.id}
                           onClick={() => onAdd(item)}
                         >
                           ＋
@@ -591,6 +649,7 @@ function ChoiceSheet({ item, selections, onCancel, onAdd }: ChoiceSheetProps) {
 }
 
 interface ConfirmStepProps {
+  editsDisabled: boolean
   lines: PricedLine[]
   total: number
   customerName: string
@@ -604,6 +663,7 @@ interface ConfirmStepProps {
 }
 
 function ConfirmStep({
+  editsDisabled,
   lines,
   total,
   customerName,
@@ -639,6 +699,7 @@ function ConfirmStep({
                 <button
                   type="button"
                   aria-label={`${label}を1つ減らす`}
+                  disabled={busy || editsDisabled}
                   onClick={() => onQuantityChange(line.key, -1)}
                 >
                   −
@@ -647,7 +708,7 @@ function ConfirmStep({
                 <button
                   type="button"
                   aria-label={`${label}を1つ追加`}
-                  disabled={line.line.quantity >= 99}
+                  disabled={busy || editsDisabled || line.line.quantity >= 99}
                   onClick={() => onQuantityChange(line.key, 1)}
                 >
                   ＋
@@ -655,13 +716,11 @@ function ConfirmStep({
               </div>
               <strong>{formatYen(line.amount)}</strong>
               <label className="confirm-note">
-                <textarea
-                  aria-label={`${label}の備考`}
-                  maxLength={MAX_NOTE_LENGTH}
-                  rows={1}
+                <SharedNote
+                  label={`${label}の備考`}
                   value={line.line.note}
-                  placeholder="備考（例: 氷少なめ）"
-                  onChange={(event) => onNoteChange(line.key, event.currentTarget.value)}
+                  disabled={busy || editsDisabled}
+                  onSave={note => onNoteChange(line.key, note)}
                 />
               </label>
             </li>
@@ -696,6 +755,23 @@ function ConfirmStep({
       </div>
     </section>
   )
+}
+
+function SharedNote({ label, value, disabled, onSave }: { label: string; value: string; disabled: boolean; onSave: (value: string) => void }) {
+  const [draft, setDraft] = useState(value)
+  const focused = useRef(false)
+  const original = useRef(value)
+  const [conflict, setConflict] = useState(false)
+  useEffect(() => { if (!focused.current) setDraft(value) }, [value])
+  return <><textarea aria-label={label} maxLength={MAX_NOTE_LENGTH} rows={1}
+    value={draft} disabled={disabled} placeholder="備考（例: 氷少なめ）"
+    onFocus={() => { focused.current = true; original.current = value; setConflict(false) }}
+    onChange={event => setDraft(event.currentTarget.value)}
+    onBlur={() => {
+      focused.current = false
+      if (value !== original.current && draft !== value) { setConflict(true); setDraft(value); return }
+      if (draft !== value) onSave(draft)
+    }} />{conflict && <small role="alert">他の方が備考を変更しました。最新の内容を確認して入力し直してください。</small>}</>
 }
 
 interface CompleteStepProps {

@@ -349,3 +349,12 @@ a { color: inherit; }
 
 .order-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); padding-left: max(16px, env(safe-area-inset-left, 0px), calc((100vw - 920px) / 2)); padding-right: max(16px, env(safe-area-inset-right, 0px), calc((100vw - 920px) / 2)); }
 .choice-sheet { padding-bottom: calc(22px + env(safe-area-inset-bottom, 0px)); }
+
+/* Shared order controls stay compact above the menu, including on phones. */
+.shared-order-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: -20px 0 28px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); }
+.shared-order-panel p { margin: 0; font-size: .85rem; color: var(--muted); }
+.shared-order-panel > p:first-child { flex: 1 1 180px; }
+.shared-order-panel .button { padding: 8px 14px; font-size: .85rem; }
+.shared-order-panel [role="alert"], .shared-order-panel label { flex-basis: 100%; }
+.shared-order-panel label { display: grid; gap: 6px; font-size: .8rem; color: var(--muted); }
+.shared-order-panel input { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: white; }

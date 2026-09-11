@@ -21,6 +21,10 @@ ADR-0001 の Field を正本とする境界と、ADR-0002 のプラットフォ�
    `framework: worker`、`deploymentTarget: cloudflare_workers` で独立配備する。
    所属テナントは既存アプリと同じ `tn_01ks18jhh1xvggktfzjx5jqsen` とする。
    これらは新規アプリの予定値であり、現時点の登録・配備済みリソースではない。
+   2026-09-11のユーザー指定により、BFFとDurable Objectの処理はRustで実装する。
+   CloudflareのRust SDK（workers-rs）を使い、WebAssemblyへビルドする独立crateとする。
+   Rust/Wasmのビルド、生成entrypoint、Durable Objectのexport、WebSocket Hibernationを
+   Cloud Appの配備経路で検証する。
 
 2. `fieldcafe` はSSR・画面・静的assetを担当する。注文APIとWebSocketは公開UIと同一
    originの限定パスからBFFへ中継し、Field session token の保存や注文調停をUI Workerに
@@ -79,7 +83,8 @@ Field由来の状態更新は認証済みイベント経路を整備するか、
 
 ## Follow-up
 
-- [PLT-4352](https://linear.app/issue/PLT-4352): BFF抽出、共有方式の確定、同期、複数端末検証。
+- [PLT-4374](https://linear.app/issue/PLT-4374): Rust BFF抽出、共有方式の確定、同期、複数端末検証。
+  設計段階のPLT-4352はPR #41とともに完了し、実装はPLT-4374へ引き継いだ。
 - [PLT-4353](https://linear.app/issue/PLT-4353): Cloud App manifestからDurable Objectsの
   binding・migrationを生成設定まで伝播させる。2026-09-07取得のtachyon-apps
   `origin/main` (`96c08083da34e337e8c0e61a272c102fb290b132`) では
@@ -93,6 +98,7 @@ Field由来の状態更新は認証済みイベント経路を整備するか、
 
 - [ADR-0001](ADR-0001-public-order-cloudflare-tanstack-start.md)
 - [ADR-0002](ADR-0002-field-cafe-edition-deployment.md)
-- [同期DD](../../tasks/todo/plt-4352-mobile-order-realtime/design.md)
+- [同期DD](../../tasks/completed/v0.5.0/plt-4374-mobile-order-realtime/design.md)
 - [Cloudflare: Use WebSockets](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)
 - [Cloudflare: Workers Best Practices](https://developers.cloudflare.com/workers/best-practices/workers-best-practices/)
+- [Cloudflare: Rust language support](https://developers.cloudflare.com/workers/languages/rust/)
