@@ -203,6 +203,7 @@ spec:
             newSqliteClasses:
               - OrderGroup
       environments:
+        production: {}
         preview:
           envVars:
             - name: ORDER_SYNC_SECRET
