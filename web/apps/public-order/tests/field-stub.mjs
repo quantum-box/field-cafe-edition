@@ -11,6 +11,10 @@ createServer(async (req, res) => {
   const send = (status, data) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)) }
   if (path === '/test/ready') { for (const session of sessions.values()) if (session.order) session.order.status = 'ready'; return send(200, { ok: true }) }
   if (path === '/test/counts') return send(200, { sessions: serial, orders: [...sessions.values()].filter(s => s.order).length })
+  if (path === '/v1/field/order-entry-points/resolve') {
+    if (req.headers.authorization !== 'Bearer fixture-staff-user' || req.headers['x-operator-id'] !== 'tn_fixture') return send(403, { message: 'Fixture staff access denied' })
+    return send(200, { ...entry, mode: 'qr', enabled: true })
+  }
   if (path.startsWith('/v1/public/order-entry-points/')) return send(200, entry)
   if (path === '/v1/public/order-sessions') {
     const token = `test-session-${++serial}`

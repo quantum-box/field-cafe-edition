@@ -136,14 +136,26 @@ spec:
       environments:
         preview:
           envVars:
+            - name: ORDER_SYNC_SECRET
+              type: credential
+              valueFrom:
+                secret: fieldcafe/ORDER_SYNC_PREVIEW_SECRET
             # 同一PR専用BFFの配備を確認するまでは既存の注文経路を使う。
             - name: ORDER_BFF_BASE_URL
-              value: ""
+              value: disabled
       envVars:
+        - name: ORDER_STAFF_ORIGINS
+          value: https://fieldcafe-console.txcloud.app,tauri://localhost,http://tauri.localhost
+        - name: FIELD_CAFE_PLATFORM_ID
+          value: tn_01hjjn348rn3t49zz6hvmfq67p
+        - name: ORDER_SYNC_SECRET
+          type: credential
+          valueFrom:
+            secret: fieldcafe/ORDER_SYNC_SECRET
         # BFFの本番配備・Field疎通確認後に https://fieldcafe-order-bff.txcloud.app へ切り替える。
         - name: ORDER_BFF_BASE_URL
-          value: ""
-        # 移行期間の旧経路。ORDER_BFF_BASE_URL 設定時は Rust BFF を利用する。
+          value: disabled
+        # Field通信はUI Workerが担当する。同期有効化時もこの接続先を使う。
         # 注文画面が直接呼ぶ Field の公開注文 API。店舗トークンは持たず、Field が
         # 発行する session token を KV に置いて使う（ADR-0001）。
         - name: TACHYON_FIELD_API_BASE_URL
@@ -190,20 +202,21 @@ spec:
           - tag: v1
             newSqliteClasses:
               - OrderGroup
-      kvNamespaces:
-        - binding: PUBLIC_ORDER_SESSIONS
-          title: field-cafe-public-order-sessions
       environments:
         preview:
           envVars:
+            - name: ORDER_SYNC_SECRET
+              type: credential
+              valueFrom:
+                secret: fieldcafe/ORDER_SYNC_PREVIEW_SECRET
             # UI/BFF/Fieldを組で検証する環境を別途指定するまで本番データに触れない。
             - name: ORDER_BFF_DISABLED
               value: "true"
       envVars:
-        - name: TACHYON_FIELD_API_BASE_URL
-          value: https://tachyon-field-api.txcloud.app
-        - name: PUBLIC_ORDER_ORIGINS
-          value: https://fieldcafe.txcloud.app
+        - name: ORDER_SYNC_SECRET
+          type: credential
+          valueFrom:
+            secret: fieldcafe/ORDER_SYNC_SECRET
 
     # ── 管理コンソール（スタッフ端末の画面）─────────────────────────────
     # desktop/ の React SPA をそのままブラウザへ配る。Tauri 版と同じ

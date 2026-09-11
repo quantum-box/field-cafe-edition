@@ -235,7 +235,7 @@ async function apiError(response: Response): Promise<Error> {
 //
 // スタッフ経路は匿名では通らない（ADR-0003）。誰として、どの店舗として送るかを
 // ここで1か所だけ付ける。店舗を名乗る資格があるかは API が毎回確かめる。
-async function request<T>(path: string, init?: RequestInit, includeStore = true): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, includeStore = true, baseUrl = apiBaseUrl): Promise<T> {
   const store = includeStore ? currentStore() : null
   const headers = new Headers({ Accept: 'application/json' })
   if (init?.body) headers.set('Content-Type', 'application/json')
@@ -252,7 +252,7 @@ async function request<T>(path: string, init?: RequestInit, includeStore = true)
     headers.set('x-operator-id', store.id)
   }
 
-  const response = await fetch(`${apiBaseUrl}${path}`, { ...init, headers })
+  const response = await fetch(`${baseUrl}${path}`, { ...init, headers })
 
   // 期限切れは画面全体の問題なので、個々の呼び出し元に判断させない。
   if (response.status === 401) {
@@ -262,6 +262,26 @@ async function request<T>(path: string, init?: RequestInit, includeStore = true)
   if (!response.ok) throw await apiError(response)
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
+}
+
+export interface TableVisit {
+  storeName: string
+  tableName: string
+  active: boolean
+  visitId: string | null
+  expiresAt: number | null
+  members: number
+  pending: boolean
+}
+
+export function inspectTableVisit(qrUrl: string): Promise<TableVisit> {
+  return request('/api/order-staff/inspect', { method: 'POST', body: JSON.stringify({ qrUrl }) }, true,
+    configuredPublicAppUrl ?? 'https://fieldcafe.txcloud.app')
+}
+
+export function endTableVisit(qrUrl: string, visitId: string): Promise<{ ok: true }> {
+  return request('/api/order-staff/end', { method: 'POST', body: JSON.stringify({ qrUrl, visitId }) }, true,
+    configuredPublicAppUrl ?? 'https://fieldcafe.txcloud.app')
 }
 
 /** 誰としてサインインしていて、どの店舗を扱えるか。店舗を選ぶ前に呼ぶ。 */

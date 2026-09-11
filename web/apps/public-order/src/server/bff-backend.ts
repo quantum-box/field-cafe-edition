@@ -1,57 +1,53 @@
-import { env } from 'cloudflare:workers'
-import { getRequestHeader, setResponseHeader } from '@tanstack/react-start/server'
-import { normalizeEntry, readSessionCookie, SESSION_COOKIE_NAME } from '../public-order/api-contract'
-import { normalizeFieldMenu, normalizeFieldOrder, normalizeFieldSelections } from '../public-order/field-contract'
+import { normalizeFieldOrder } from '../public-order/field-contract'
+import { fieldOrderingBackend } from './field-backend'
 import type { OrderingBackend } from './ordering-backend'
-import { requestJson, trimOrigin } from './upstream'
+import { joinTable, refreshSharedOrder, syncRequest } from './order-sync'
+import { PublicOrderApiError } from './upstream'
 
-/** Request-local transport; the Rust BFF owns the Field credential and session mapping. */
+/** Field credentials remain in this Worker; Rust only coordinates the shared visit. */
 export function bffOrderingBackend(): OrderingBackend {
-  let cookie = readSessionCookie(getRequestHeader('Cookie'))
-  const call = async (path: string, body?: unknown): Promise<unknown> => {
-    const headers = new Headers({ Accept: 'application/json' })
-    if (cookie) headers.set('Cookie', `${SESSION_COOKIE_NAME}=${cookie}`)
-    if (body !== undefined) headers.set('Content-Type', 'application/json')
-    return requestJson(`${trimOrigin(env.ORDER_BFF_BASE_URL, '注文サービスが準備中です。')}/v1${path}`, {
-      method: body === undefined ? 'GET' : 'POST', headers,
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    }, (response) => {
-      const next = response.headers.get('Set-Cookie')
-      if (next) {
-        cookie = readSessionCookie(next)
-        setResponseHeader('Set-Cookie', next)
-      }
-    })
-  }
+  const field = fieldOrderingBackend(async (context) => { await joinTable(context) })
   return {
-    async entryPoint(token) { return normalizeEntry(await call(`/entry-points/${encodeURIComponent(token)}`)) },
-    async resumeSession(token) {
-      const result = await call(`/session?publicToken=${encodeURIComponent(token)}`) as { active: boolean }
-      return result.active === true
+    ...field,
+    async sharedSession() {
+      try { return !!(await field.context()).stored.sync }
+      catch (error) {
+        if (error instanceof PublicOrderApiError && error.status === 401) return false
+        throw error
+      }
     },
-    async startSession(publicToken) {
-      const result = await call('/sessions', { publicToken }) as { entry_point: unknown; expires_at: string }
-      return { entry: normalizeEntry(result.entry_point), expiresAt: result.expires_at }
+    async resumeSession(publicToken) {
+      if (!await field.resumeSession(publicToken)) return false
+      const context = await field.context()
+      // Existing individual sessions stay individual until the guest starts again.
+      if (!context.stored.sync) return true
+      try { await syncRequest(context, 'snapshot'); return true }
+      catch (error) {
+        if (error instanceof PublicOrderApiError && [401, 403].includes(error.status)) return false
+        throw error
+      }
     },
-    async menu() { return normalizeFieldMenu(await call('/menu')) },
-    async productSelections(id) { return normalizeFieldSelections(await call(`/selections/${encodeURIComponent(id)}`)) },
-    async currentOrder() { return normalizeFieldOrder(await call('/order')) },
+    async currentOrder() {
+      const context = await field.context()
+      if (!context.stored.sync) return field.currentOrder()
+      const snapshot = await refreshSharedOrder(context)
+      if (!snapshot.order) throw new PublicOrderApiError(404, 'no_order', 'まだ注文されていません。')
+      return normalizeFieldOrder(snapshot.order)
+    },
     async placeOrder(input) {
-      // Legacy kiosk uses a private cart. The BFF still serializes checkout in its Durable Object.
-      const headers = new Headers({ 'Content-Type': 'application/json', 'Idempotency-Key': input.idempotencyKey })
-      if (cookie) headers.set('Cookie', `${SESSION_COOKIE_NAME}=${cookie}`)
-      const result = await requestJson(`${trimOrigin(env.ORDER_BFF_BASE_URL, '注文サービスが準備中です。')}/v1/orders`, {
-        method: 'POST', headers, body: JSON.stringify({
-          ...(input.customerName ? { customer_name: input.customerName } : {}),
-          items: input.items.map(line => ({ product_id: line.productId, quantity: line.quantity,
-            ...(line.variantId ? { variant_id: line.variantId } : {}),
-            ...(line.optionIds?.length ? { option_ids: line.optionIds } : {}),
-            ...(line.note ? { note: line.note } : {}),
-          })),
-        }),
-      })
-      return normalizeFieldOrder(result, input.customerName ?? null)
+      if ((await field.context()).stored.sync) {
+        throw new PublicOrderApiError(409, 'shared_checkout_required', 'この卓の共有カートから注文を確定してください。')
+      }
+      return field.placeOrder(input)
     },
-    async endSession() { await call('/session/reset', {}) },
+    async endSession() {
+      try {
+        const context = await field.context()
+        if (context.stored.sync) await syncRequest(context, 'leave', {})
+      } catch (error) {
+        if (!(error instanceof PublicOrderApiError) || ![401, 404, 410].includes(error.status)) throw error
+      }
+      await field.endSession()
+    },
   }
 }

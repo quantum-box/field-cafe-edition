@@ -16,9 +16,10 @@
 # Tasks
 
 - [Todo]()
-  - [注文BFFの本番配備と2端末検証](src/tasks/todo/plt-4374-order-bff-production/task.md)
 
 - [In Progress]()
+  - [卓上QRによる同期注文の実装・本番有効化](src/tasks/completed/v0.5.1/plt-4537-table-order-sync/task.md)
+    - [設計](src/tasks/completed/v0.5.1/plt-4537-table-order-sync/design.md)
   - [ドッグラン受付の公開（事前受付）](src/tasks/in-progress/public-dogrun-reception/task.md)
   - [公開注文の TACHYON Field API 移行](src/tasks/in-progress/public-order-field-migration/task.md)
   - [モバイルオーダーとメニューシステム](src/tasks/in-progress/mobile-order-menu-system/task.md)
@@ -52,3 +53,5 @@
   - [QR・キオスク対応の注文導線](src/tasks/completed/v0.4.0/qr-kiosk-order-entry/task.md)
 
 - [受付ステップの配置とField郵便番号API連携](src/tasks/completed/v0.5.4/reception-postal-address/task.md)
+
+- [PLT-4537 共有注文の本番有効化](./src/tasks/todo/plt-4537-order-sync-production/task.md)

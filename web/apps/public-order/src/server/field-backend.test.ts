@@ -46,5 +46,5 @@ it.each([
 it('binds newly created sessions to the printed QR', async () => {
   mocks.request.mockResolvedValue({ session_token: 'new-test-token', expires_at: '2999-01-01T00:00:00Z', entry_point: {} })
   await fieldOrderingBackend().startSession('qr-a')
-  expect(mocks.write.mock.calls[0][1]).toEqual({ token: 'new-test-token', expiresAt: '2999-01-01T00:00:00Z', publicTokenHash: 'hash:qr-a' })
+  expect(mocks.write.mock.calls[0][1]).toEqual({ token: 'new-test-token', expiresAt: '2999-01-01T00:00:00Z', publicTokenHash: 'hash:qr-a', publicToken: 'qr-a', entryMode: 'qr' })
 })

@@ -29,6 +29,7 @@ export function useSharedOrder(enabled: boolean, publicToken: string) {
   const [snapshot, setSnapshot] = useState<GroupSnapshot | null>(null)
   const latest = useRef<GroupSnapshot | null>(null)
   const [connected, setConnected] = useState(false)
+  const [terminated, setTerminated] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const active = useRef(false)
@@ -44,6 +45,7 @@ export function useSharedOrder(enabled: boolean, publicToken: string) {
   useEffect(() => {
     if (!enabled) return
     active.current = true
+    setTerminated(false)
     retryOperation.current = null
     sending.current = false
     setBusy(false)
@@ -71,9 +73,9 @@ export function useSharedOrder(enabled: boolean, publicToken: string) {
           try {
             const message = JSON.parse(event.data)
             if (message.type === 'session-ended') {
-              ended = true; active.current = false; latest.current = null
+              ended = true; active.current = false; setTerminated(true); latest.current = null
               retryOperation.current = null; setSnapshot(null); setConnected(false)
-              setError('注文グループの期限が切れました。QRコードから開き直してください。')
+              setError('この卓の利用が終了しました。QRコードから開き直してください。')
               socket?.close()
               return
             }
@@ -83,7 +85,7 @@ export function useSharedOrder(enabled: boolean, publicToken: string) {
         socket.onclose = event => {
           if (cancelled || ended) return
           setConnected(false)
-          if (event.code === 1008) { ended = true; latest.current = null; setSnapshot(null); setError('注文グループの期限が切れました。QRコードから開き直してください。'); return }
+          if (event.code === 1008) { ended = true; active.current = false; setTerminated(true); latest.current = null; setSnapshot(null); setError('この卓の利用が終了しました。QRコードから開き直してください。'); return }
           timer = setTimeout(() => void connect(), delay)
           delay = Math.min(delay * 2, 15_000)
         }
@@ -92,7 +94,7 @@ export function useSharedOrder(enabled: boolean, publicToken: string) {
         if (cancelled) return
         setError(cause instanceof Error ? cause.message : '同期できません。再接続します。')
         if (cause instanceof GroupError && [401, 403].includes(cause.status)) {
-          ended = true; latest.current = null; setSnapshot(null)
+          ended = true; active.current = false; setTerminated(true); latest.current = null; setSnapshot(null)
         } else {
           timer = setTimeout(() => void connect(), delay)
           delay = Math.min(delay * 2, 15_000)
@@ -111,6 +113,27 @@ export function useSharedOrder(enabled: boolean, publicToken: string) {
       cancelled = true; active.current = false; clearTimeout(timer); clearInterval(heartbeat)
       socket?.close(); document.removeEventListener('visibilitychange', refresh)
     }
+  }, [enabled, publicToken, accept])
+
+  useEffect(() => {
+    if (!enabled) return
+    let cancelled = false
+    let running = false
+    const refresh = async () => {
+      const current = latest.current
+      if (!active.current || running || document.visibilityState === 'hidden' ||
+          (!current?.pending && !current?.order)) return
+      running = true
+      try {
+        const next = await groupApi<GroupSnapshot>('/status')
+        if (!cancelled) accept(next)
+      } catch (cause) {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : '注文状況を確認できません。')
+      } finally { running = false }
+    }
+    const timer = setInterval(() => void refresh(), 15_000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => { cancelled = true; clearInterval(timer); document.removeEventListener('visibilitychange', refresh) }
   }, [enabled, publicToken, accept])
 
   const sendOperation = useCallback(async (operation: unknown) => {
@@ -156,7 +179,16 @@ export function useSharedOrder(enabled: boolean, publicToken: string) {
       return normalizeFieldOrder(order, customerName || null)
     } finally { sending.current = false; setBusy(false) }
   }
-  return { snapshot, connected, error, busy, changeCart, checkout,
+  const nextOrder = async () => {
+    const current = latest.current
+    if (!current || sending.current) throw new Error('最新の注文状況を確認してください。')
+    sending.current = true
+    setBusy(true)
+    try { accept(await groupApi<GroupSnapshot>('/next', { revision: current.revision })) }
+    finally { sending.current = false; setBusy(false) }
+  }
+  return { snapshot, connected, terminated, error, busy, changeCart, checkout,
+    nextOrder,
     retry: retryOperation.current ? () => void sendOperation(retryOperation.current) : null,
   }
 }

@@ -1,68 +1,72 @@
-# Rust ordering BFF
+# Table order synchronization Worker
 
 `fieldcafe-order-bff` is a separate Tachyon Cloud App / Cloudflare Worker. Rust
-1.95.0, workers-rs and worker-build 0.8.5 produce `build/index.js` plus
-`build/index_bg.wasm`. `OrderGroup` is a SQLite Durable Object with hibernating
-WebSockets. Field remains authoritative for prices, availability, and orders.
+1.95.0, workers-rs and worker-build 0.8.5 produce `build/index.js` and
+`build/index_bg.wasm`. `OrderGroup` uses SQLite and hibernating WebSockets.
+
+The public-order UI Worker owns all Field requests and credentials. Rust has no
+Field client, credential store or KV binding. It accepts only authenticated
+`/internal/tables/<QR hash>/<action>` calls from the UI Worker with
+`ORDER_SYNC_SECRET`. The browser only carries its Secure, HttpOnly session cookie.
+UI and BFF secrets must match; preview uses a separate vault reference.
+
+Scanning the same printed table QR joins the current visit automatically.
+There are no invitation links. Quantities use deltas, notes use revisions and
+operation IDs deduplicate retries. Checkout selects one durable UI-side session
+reference, key and body. The UI keeps the corresponding Field credential in KV
+before selection, calls Field and publishes verified results back to Rust.
+Uncertain requests retain the same reference and key across retries and restarts.
+The UI polls Field for order status. Additional orders share the same visit but
+use a new Field session, preventing Field's one-order-per-session contract from
+returning an earlier order.
+
+Staff end the visit after payment and departure from the order queue. The UI
+first asks Field's authenticated QR resolution endpoint to verify the selected
+operator owns the QR, then ends that exact visit. A stale screen cannot end the
+next visit, uncertain checkout prevents ending, and old members cannot access
+the next group. A fixed QR is a reusable entry capability; the visit boundary is
+an explicit staff action, not automatic detection of who is sitting at a table.
 
 ## Local verification
-
-From the repository root:
 
 ```sh
 npm --prefix web ci
 cargo install worker-build --version 0.8.5 --locked
 mise run order-bff:check
 mise run order-bff:integration
-node web/apps/order-bff/scripts/wrangler-config.mjs
-web/node_modules/.bin/wrangler deploy --config web/apps/order-bff/wrangler.jsonc --dry-run
 ```
 
-The integration test executes the compiled Wasm in workerd, uses temporary
-SQLite/KV storage, and calls only its local fictional Field fixture. It checks
-concurrent clients, replay/conflict handling, checkout, status broadcasts,
-revocation despite stale KV, expiry/Close frames, and recovery after a full workerd restart.
-The pinned Miniflare proxy can defer TCP FIN after both Close frames; tests verify
-the server frame and release the client transport. Production connection teardown
-remains a post-deployment check.
+The integration test uses compiled Wasm, real workerd, SQLite and two WebSocket
+clients. It has no Field binding and checks join, replay, conflicts, isolation,
+restart, checkout identity, result revisions, additional orders, staff ending,
+expiry and Close frames. The Miniflare proxy can defer TCP FIN after Close;
+production teardown is a separate deployment check.
 
-For manual UI checks, run these in separate terminals:
+For manual UI checks, set a matching test-only `ORDER_SYNC_SECRET` in both
+Workers' `.dev.vars`; set `ORDER_BFF_BASE_URL=http://127.0.0.1:18745` and
+`TACHYON_FIELD_API_BASE_URL=http://127.0.0.1:18744` in public-order's file.
+Run in separate terminals:
 
 ```sh
-node web/apps/order-bff/tests/fixture-server.mjs
-web/node_modules/.bin/wrangler dev --config web/apps/order-bff/wrangler.jsonc --port 8788 --var TACHYON_FIELD_API_BASE_URL:http://127.0.0.1:8790 --var PUBLIC_ORDER_ORIGINS:http://127.0.0.1:5174
-# Set ORDER_BFF_BASE_URL=http://127.0.0.1:8788 in public-order/.dev.vars first.
+node web/apps/public-order/tests/field-stub.mjs
+node web/apps/order-bff/scripts/wrangler-config.mjs
+web/node_modules/.bin/wrangler dev --config web/apps/order-bff/wrangler.jsonc --port 18745 --local
 npm --prefix web run dev
 ```
 
-Open `http://127.0.0.1:5174/o/test-qr-token-01234567890123456789` in an isolated
-browser. Create an invitation and open it in a second isolated browser. Join,
-add from both browsers, reload, edit a note, and submit. Both browsers should
-show one order number. Starting another order detaches only that participant.
-Remove the local `.dev.vars` override after testing.
+Open `http://localhost:5174/o/qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq` in two isolated
+browsers. Both automatically share a cart. Verify edits, reload, a single order,
+additional orders and staff ending. Remove test overrides before production builds.
 
-## Protocol and deployment
+## Deployment
 
-The UI proxies `/api/order/*` to `/v1/*` on the BFF. The browser carries only a
-Secure, HttpOnly, SameSite cookie. Field credentials remain in the existing
-`PUBLIC_ORDER_SESSIONS` KV and private DO state. A DO membership check overrides
-stale KV. Invitation secrets stay in the URL fragment until explicit POST join;
-the printed QR is never a group identifier. Invitations last 10 minutes, with
-20 participants / 60 WebSocket connections per group. Group lifetime follows
-Field session expiry. Notes use revision checks, quantities use deltas, and
-operation IDs deduplicate retries. Checkout persists its key and body before
-calling Field, retaining uncertain results for reconciliation. Field errors may
-require staff intervention; a replacement order is never submitted automatically.
+Tachyon DO declaration support is tracked by platform PR #9496. Deploy Rust first,
+then enable the UI with `ORDER_BFF_BASE_URL=https://fieldcafe-order-bff.txcloud.app`.
+The committed `disabled` value keeps existing individual Field ordering active
+until that deployment gate passes. Existing individual sessions stay individual
+until restarted. Shared sessions fail closed if the UI is rolled back rather
+than silently submitting a new individual order.
 
-Tachyon must support `worker.durableObjects` and SQLite migrations before applying
-this manifest (PLT-4353 / tachyon-apps #9496). Deploy and verify the BFF first, then
-switch the UI's `ORDER_BFF_BASE_URL` to `https://fieldcafe-order-bff.txcloud.app`.
-The checked-in production value stays empty until that gate passes, so merging
-this PR keeps the existing direct Field ordering backend active. Both Workers must adopt the same existing
-production KV namespace. Keep the old Field backend available for rollback.
-
-Unpaired PR previews disable the new BFF and retain the UI's existing ordering
-backend. A realtime preview needs an explicitly paired UI/BFF, isolated bindings,
-Field test data, and an exact allowed UI origin. It must not point to the production
-BFF. `PUBLIC_ORDER_ORIGINS` is a comma-separated exact allowlist; API/WebSocket
-browser traffic is same-origin through the UI, with no cross-origin CORS grant.
+The UI retains its existing KV; the BFF has no KV. Unpaired previews keep sync
+disabled. A real-time preview must pair UI/BFF, separate secret and namespace,
+and isolated Field test data. See ADR-0007 and the PLT-4537 deployment task.

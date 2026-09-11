@@ -1,4 +1,4 @@
-use crate::contract::{hash, valid_id, OrderInput, OrderLine, Session};
+use crate::contract::{hash, valid_id, OrderInput, OrderLine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -48,42 +48,92 @@ pub struct CartOperation {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PendingOrder {
     pub key: String,
+    pub session_ref: String,
     pub body: Value,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Group {
-    pub session: Session,
-    pub members: BTreeMap<String, bool>,
+    pub visit_id: String,
+    pub expires_at: i64,
+    pub members: BTreeMap<String, i64>,
     pub revision: u64,
+    pub cart_revision_floor: u64,
     pub cart: BTreeMap<String, CartLine>,
     pub operations: BTreeMap<String, String>,
     pub pending: Option<PendingOrder>,
     pub order: Option<Value>,
-    pub invite: Option<(String, i64)>,
     pub closed: bool,
 }
 
 impl Group {
-    pub fn new(session: Session, member: &str) -> Self {
+    pub fn new(visit_id: String, expires_at: i64, member: &str) -> Self {
         Self {
-            session,
-            members: BTreeMap::from([(hash(member), true)]),
+            visit_id,
+            expires_at,
+            members: BTreeMap::from([(hash(member), expires_at)]),
             revision: 0,
+            cart_revision_floor: 0,
             cart: BTreeMap::new(),
             operations: BTreeMap::new(),
             pending: None,
             order: None,
-            invite: None,
             closed: false,
         }
     }
-    pub fn allows(&self, member: &str, now: i64) -> bool {
-        !self.closed && self.session.active(now) && self.members.contains_key(&hash(member))
+    pub fn active(&self, now: i64) -> bool {
+        !self.closed && self.expires_at > now
+    }
+    pub fn allows(&self, member: &str, visit: &str, now: i64) -> bool {
+        self.active(now)
+            && self.visit_id == visit
+            && self
+                .members
+                .get(&hash(member))
+                .is_some_and(|expiry| *expiry > now)
     }
     pub fn snapshot(&self) -> Value {
         json!({"revision":self.revision,"cart":self.cart,"pending":self.pending.is_some() && self.order.is_none(),
             "order":self.order,"members":self.members.len(),"closed":self.closed})
+    }
+    pub fn record_order(&mut self, key: &str, order: Value) -> Result<(), &'static str> {
+        if self.closed
+            || self
+                .pending
+                .as_ref()
+                .is_none_or(|pending| pending.key != key)
+        {
+            return Err("注文確定の記録が一致しません。");
+        }
+        let id = order["id"]
+            .as_str()
+            .filter(|id| valid_id(id))
+            .ok_or("注文結果を読み取れません。")?;
+        if self
+            .order
+            .as_ref()
+            .is_some_and(|old| old["id"].as_str() != Some(id))
+        {
+            return Err("別の注文結果へ変更できません。");
+        }
+        if self.order.as_ref() != Some(&order) {
+            self.order = Some(order);
+            self.revision += 1;
+        }
+        Ok(())
+    }
+    pub fn next_order(&mut self, revision: u64) -> Result<(), &'static str> {
+        if self.closed || revision != self.revision || self.order.is_none() {
+            return Err("最新の注文内容を確認してください。");
+        }
+        self.pending = None;
+        self.order = None;
+        self.cart.clear();
+        // Keep operation deduplication for this visit: an old delayed operation
+        // must never be replayed into the next cart.
+        self.revision += 1;
+        self.cart_revision_floor = self.revision;
+        Ok(())
     }
     pub fn apply(&mut self, op: CartOperation) -> Result<(), &'static str> {
         if !valid_id(&op.operation_id) || op.operation_id.len() < 8 {
@@ -99,6 +149,9 @@ impl Group {
         }
         if self.pending.is_some() || self.order.is_some() || self.closed {
             return Err("注文確定中または確定済みです。");
+        }
+        if op.revision < self.cart_revision_floor {
+            return Err("追加注文のカートへ切り替わっています。最新の内容を確認してください。");
         }
         if self.operations.len() >= 4000 {
             return Err("操作回数の上限です。スタッフにお声がけください。");
@@ -154,12 +207,13 @@ impl Group {
         revision: u64,
         customer_name: Option<String>,
         key: String,
+        session_ref: String,
     ) -> Result<PendingOrder, &'static str> {
         // A retry always reuses the persisted payload, even if another participant submits it.
         if let Some(pending) = &self.pending {
             return Ok(pending.clone());
         }
-        if self.closed || revision != self.revision {
+        if self.closed || self.order.is_some() || revision != self.revision {
             return Err("他の方が内容を変更しました。最新の内容を確認してください。");
         }
         let input = OrderInput {
@@ -171,6 +225,7 @@ impl Group {
         }
         let pending = PendingOrder {
             key,
+            session_ref,
             body: serde_json::to_value(input).map_err(|_| "注文を読み取れません。")?,
         };
         self.pending = Some(pending.clone());
@@ -183,15 +238,7 @@ impl Group {
 mod tests {
     use super::*;
     fn group() -> Group {
-        Group::new(
-            Session {
-                token: "private".into(),
-                expires_at: "2999-01-01T00:00:00Z".into(),
-                public_token_hash: Some("private-hash".into()),
-                group_id: None,
-            },
-            "member-secret",
-        )
+        Group::new("visit-one".into(), 9999999999999, "member-secret")
     }
     fn op(id: &str) -> CartOperation {
         CartOperation {
@@ -225,13 +272,22 @@ mod tests {
         note.delta = 0;
         note.note = Some("note".into());
         assert!(g.apply(note).is_err());
-        assert!(g.checkout(0, None, "key-a".into()).is_err());
-        let first = g.checkout(1, None, "key-a".into()).unwrap();
+        assert!(g
+            .checkout(0, None, "key-a".into(), "session-a".into())
+            .is_err());
+        let first = g
+            .checkout(1, None, "key-a".into(), "session-a".into())
+            .unwrap();
         let reloaded: Group = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
         let mut reloaded = reloaded;
         assert_eq!(
             reloaded
-                .checkout(2, Some("different".into()), "key-b".into())
+                .checkout(
+                    2,
+                    Some("different".into()),
+                    "key-b".into(),
+                    "session-b".into()
+                )
                 .unwrap()
                 .key,
             first.key
@@ -243,6 +299,49 @@ mod tests {
         let snapshot = group().snapshot().to_string();
         assert!(!snapshot.contains("private"));
         assert!(!snapshot.contains("member-secret"));
-        assert!(!group().allows("another-member", 0));
+        assert!(!group().allows("another-member", "visit-one", 0));
+    }
+    #[test]
+    fn visit_boundary_rejects_old_members_even_with_the_same_table() {
+        let old = group();
+        let mut next = Group::new("visit-two".into(), 9000, "member-secret");
+        assert!(old.allows("member-secret", "visit-one", 0));
+        assert!(!next.allows("member-secret", "visit-one", 0));
+        assert!(next.allows("member-secret", "visit-two", 0));
+        next.members.remove(&hash("member-secret"));
+        assert!(next.active(0)); // Leaving the last browser is not checkout at the counter.
+        assert!(!next.allows("member-secret", "visit-two", 0));
+    }
+    #[test]
+    fn retry_keeps_the_first_session_and_next_cart_rejects_delayed_work() {
+        let mut g = group();
+        g.apply(op("operation-a")).unwrap();
+        let first = g
+            .checkout(1, None, "first-key".into(), "first-session".into())
+            .unwrap();
+        let retry = g
+            .checkout(1, None, "second-key".into(), "second-session".into())
+            .unwrap();
+        assert_eq!(retry.session_ref, first.session_ref);
+        assert!(g
+            .record_order("wrong-key", json!({"id":"order-1"}))
+            .is_err());
+        g.record_order("first-key", json!({"id":"order-1"}))
+            .unwrap();
+        assert!(g
+            .record_order("first-key", json!({"id":"order-2"}))
+            .is_err());
+        assert!(g.next_order(0).is_err());
+        g.next_order(g.revision).unwrap();
+        assert!(g
+            .record_order("first-key", json!({"id":"order-1"}))
+            .is_err());
+        g.apply(op("operation-a")).unwrap(); // Already acknowledged operation stays a no-op.
+        assert!(g.cart.is_empty());
+        assert!(g.apply(op("operation-delayed")).is_err());
+        let mut next_op = op("operation-next");
+        next_op.revision = g.revision;
+        g.apply(next_op).unwrap();
+        assert_eq!(g.cart["coffee||"].quantity, 1);
     }
 }
