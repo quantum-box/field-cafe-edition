@@ -27,6 +27,7 @@
 # Completed
 
 - [公開注文Worker v0.5.0]()
+  - [モバイル注文の商品探索とカート編集](src/tasks/completed/v0.5.0/plt-4536-mobile-order-polish/task.md)
   - [モバイルオーダーの複数人同時注文とリアルタイム同期](src/tasks/completed/v0.5.0/plt-4374-mobile-order-realtime/task.md)
 
 - [管理コンソール v0.3.3]()

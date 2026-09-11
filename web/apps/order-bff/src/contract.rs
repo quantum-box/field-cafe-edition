@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const COOKIE_NAME: &str = "__Host-field_order_session";
-pub const MAX_BODY: usize = 32_768;
+// Covers 50 lines × 22 identifiers × 128 ASCII bytes, including JSON escapes,
+// plus 200 Unicode note characters per line and the optional customer name.
+pub const MAX_BODY: usize = 1_048_576;
 
 pub fn hash(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
@@ -113,6 +115,33 @@ impl OrderInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_cap_accepts_maximum_serialized_order() {
+        let input = OrderInput {
+            customer_name: Some("😀".repeat(100)),
+            items: (0..50)
+                .map(|_| OrderLine {
+                    product_id: "a".repeat(128),
+                    quantity: 1,
+                    variant_id: Some("b".repeat(128)),
+                    option_ids: (0..20).map(|_| "c".repeat(128)).collect(),
+                    note: Some("😀".repeat(200)),
+                })
+                .collect(),
+        };
+        assert!(input.valid());
+        let serialized = serde_json::to_string(&input).unwrap();
+        let escaped = serialized
+            .replace('a', "\\u0061")
+            .replace('b', "\\u0062")
+            .replace('c', "\\u0063")
+            .replace('😀', "\\ud83d\\ude00");
+        assert!(escaped.len() < MAX_BODY);
+        assert!(serde_json::from_str::<OrderInput>(&escaped)
+            .unwrap()
+            .valid());
+    }
 
     #[test]
     fn rejects_ambiguous_or_malformed_cookie() {

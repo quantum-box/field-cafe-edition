@@ -322,8 +322,6 @@ a { color: inherit; }
 /* ── Choices: sizes, toppings and a note on one line ───────────────────── */
 .line-choices, .line-note { display: block; margin-top: 3px; color: var(--muted); font-size: .8rem; font-weight: 500; }
 .line-note { font-style: normal; }
-.choice-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; align-items: end; background: rgb(23 49 59 / 42%); }
-@media (min-width: 720px) { .choice-backdrop { align-items: center; justify-items: center; } }
 .choice-sheet { display: grid; gap: 18px; width: min(100%, 560px); max-height: min(92vh, 860px); padding: clamp(22px, 4vw, 34px); overflow-y: auto; border: 1px solid var(--line); border-radius: 26px 26px 0 0; background: var(--paper); box-shadow: 0 -18px 60px rgb(23 49 59 / 20%); }
 @media (min-width: 720px) { .choice-sheet { border-radius: 26px; } }
 .choice-sheet h2 { margin: 0; color: var(--ink); font-size: 1.5rem; letter-spacing: -.03em; }
@@ -353,8 +351,56 @@ a { color: inherit; }
 /* Shared order controls stay compact above the menu, including on phones. */
 .shared-order-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: -20px 0 28px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); }
 .shared-order-panel p { margin: 0; font-size: .85rem; color: var(--muted); }
-.shared-order-panel > p:first-child { flex: 1 1 180px; }
+.shared-order-panel > p:first-child { flex: 1 1 120px; }
 .shared-order-panel .button { padding: 8px 14px; font-size: .85rem; }
 .shared-order-panel [role="alert"], .shared-order-panel label { flex-basis: 100%; }
 .shared-order-panel label { display: grid; gap: 6px; font-size: .8rem; color: var(--muted); }
 .shared-order-panel input { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: white; }
+
+/* A compact café menu: the product and its price lead; controls stay reachable. */
+.order-page .order-header { margin-bottom: 32px; }
+.order-page .step-heading h1 { font-size: clamp(1.8rem, 6vw, 2.5rem); line-height: 1.2; }
+.order-page .step-heading { margin-bottom: 20px; }
+.menu-tools { position: sticky; top: 0; z-index: 3; padding: 12px 0 8px; background: #f4f0e8; }
+.menu-search { display: flex; align-items: center; min-height: 48px; padding: 0 12px; border: 1px solid #a9bdb9; border-radius: 12px; background: white; }
+.menu-search input { min-width: 0; flex: 1; width: 100%; min-height: 48px; border: 0; background: transparent; color: var(--ink); font-size: 1rem; }
+.menu-search button { min-width: 44px; min-height: 44px; border: 0; background: transparent; color: var(--teal); font-size: 1.4rem; }
+.menu-categories { display: flex; gap: 8px; overflow-x: auto; padding: 12px 3px 6px; scrollbar-width: thin; }
+.menu-categories button { flex-shrink: 0; min-height: 44px; padding: 8px 16px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-weight: 650; }
+.menu-categories button[aria-pressed="true"] { border-color: var(--teal); background: var(--teal); color: white; }
+.menu-result-count { margin: 6px 0; color: var(--muted); font-size: .8rem; }
+.order-page .menu-card { border-radius: 12px; box-shadow: none; }
+.order-page .menu-card.is-selected { transform: none; border-left: 4px solid var(--teal); }
+.order-page .menu-item-copy h3 { line-height: 1.5; }
+.order-page .menu-item-copy strong { display: block; font-size: 1.1rem; }
+.cart-summary { display: grid; margin-right: auto; }
+.cart-summary strong { color: var(--teal); font-size: 1.25rem; }
+.cart-summary span { font-size: .75rem; }
+.empty-cart { padding: 28px 12px; text-align: center; }
+.empty-cart h2 { font-size: 1.15rem; }
+.empty-cart p { color: var(--muted); }
+.remove-line { min-height: 44px; padding: 8px 12px; border: 0; color: var(--muted); background: transparent; text-decoration: underline; }
+.invite-link-controls { display: grid; gap: 8px; flex-basis: 100%; min-width: 0; }
+.invite-link-controls .button { justify-self: start; }
+.choice-dialog { position: fixed; inset: auto 0 0; width: min(100%, 560px); max-width: 100%; max-height: 92dvh; padding: 0; margin: auto auto 0; border: 0; border-radius: 26px 26px 0 0; background: var(--paper); color: var(--ink); overflow: auto; }
+.choice-dialog::backdrop { background: rgb(23 49 59 / 48%); }
+.choice-dialog .choice-sheet { border: 0; width: 100%; max-height: none; overflow: visible; }
+.choice-sheet header { position: relative; padding-right: 44px; }
+.choice-close { position: absolute; right: -8px; top: -8px; min-width: 44px; border: 0; background: transparent; color: var(--ink); font-size: 1.6rem; }
+.choice-actions { position: sticky; bottom: -22px; padding: 12px 0 calc(12px + env(safe-area-inset-bottom, 0px)); background: var(--paper); }
+textarea:focus-visible { outline: 3px solid #efa55c; outline-offset: 3px; }
+@media (min-width: 720px) { .choice-dialog { inset: 0; margin: auto; border-radius: 26px; } }
+@media (max-width: 560px) {
+  .order-page .menu-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 16px 12px; }
+  .order-page .menu-card .quantity-control { grid-template-columns: 44px 28px 44px; gap: 0; align-self: center; }
+  .order-page .menu-card .quantity-control button { min-height: 44px; font-size: 1rem; }
+  .order-page .menu-item-copy p { font-size: .8rem; }
+  .order-page .menu-item-copy h3 { font-size: .95rem; }
+  .choice-actions .button { padding-inline: 14px; }
+}
+.cart-loading { margin: 0 0 20px; padding: 12px 16px; border-left: 3px solid var(--teal); background: var(--paper); }
+.cart-loading p { margin: 0 0 8px; }
+.order-page h1:focus { outline: none; }
+
+.shared-status::before { display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--muted); content: ""; }
+.shared-status[data-connected="true"]::before { background: var(--success); }
