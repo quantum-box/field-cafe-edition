@@ -11,6 +11,7 @@
 - [ADR-0005: 管理コンソールをブラウザからも使えるように配備する](src/architecture/decisions/ADR-0005-admin-console-on-the-web.md)
 
 - [ADR-0006: 複数人注文のBFFを独立したCloud App Workerにする](src/architecture/decisions/ADR-0006-public-order-bff-worker.md)
+- [ADR-0007: Field通信を公開UIに置き、Rust BFFで卓の来店状態を同期する](src/architecture/decisions/ADR-0007-order-sync-and-table-visits.md)
 
 # Tasks
 
