@@ -161,9 +161,26 @@ test('asks for size and milk when the item offers them, and sends the ids', asyn
   const [, request] = fetchMock.mock.calls.find(([url]) => /\/v1\/orders$/.test(String(url))) ?? []
   const body = JSON.parse(String(request?.body))
   expect(body.channel).toBe('staff')
+  expect(body.fulfillmentMethod).toBe('dine_in')
   expect(body.items).toEqual([
     { productId: 'pd_latte', quantity: 1, variantId: 'var_l', optionIds: ['opt_oat'], note: '氷少なめ' },
   ])
+})
+
+test('staff can choose takeaway without sending a table', async () => {
+  const fetchMock = mockPad([[/\/v1\/orders$/, () => json(PLACED, 201)]])
+  await renderPad('staff')
+  fireEvent.change(screen.getByLabelText('テーブル番号 任意'), { target: { value: '12' } })
+  fireEvent.change(screen.getByLabelText('受け渡し方法'), { target: { value: 'pickup' } })
+  expect(screen.queryByLabelText('テーブル番号 任意')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await screen.findByText('1点')
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('ABCDEF')
+  const [, request] = fetchMock.mock.calls.find(([url]) => /\/v1\/orders$/.test(String(url))) ?? []
+  const body = JSON.parse(String(request?.body))
+  expect(body.fulfillmentMethod).toBe('pickup')
+  expect(body.tableNumber).toBeUndefined()
 })
 
 test('keeps the selection when the order cannot be sent', async () => {

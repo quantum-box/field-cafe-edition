@@ -159,6 +159,8 @@ export default function OrderQueue() {
               </header>
               <p className="queue-meta">
                 <span>{channelLabel(order.channel)}</span>
+                {order.fulfillmentMethod === 'dine_in' && <span>店内</span>}
+                {order.fulfillmentMethod === 'pickup' && <span>持ち帰り</span>}
                 {order.tableNumber && <span>テーブル {order.tableNumber}</span>}
                 {order.customerName && <span>{order.customerName} 様</span>}
                 <span>{formatYen(order.totalAmount)}</span>

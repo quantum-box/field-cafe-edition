@@ -404,6 +404,7 @@ export interface PlaceOrderLine {
 export interface PlaceOrderInput {
   sessionId: string
   channel: OrderChannel
+  fulfillmentMethod?: 'dine_in' | 'pickup'
   tableNumber?: string
   customerName?: string
   items: PlaceOrderLine[]
@@ -425,6 +426,7 @@ export interface Order {
   orderId: string
   status: string
   paymentStatus: string
+  fulfillmentMethod?: 'dine_in' | 'pickup' | null
   channel: OrderChannel | null
   tableNumber: string | null
   customerName: string | null
