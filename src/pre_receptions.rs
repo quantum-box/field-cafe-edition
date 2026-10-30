@@ -220,6 +220,7 @@ impl PreReceptionRow {
             confirmed_customer_id: None,
             confirmed_subject_ids: None,
             confirmed_credential_ids: None,
+            new_credentials: Vec::new(),
         }
     }
 }
@@ -365,6 +366,7 @@ pub async fn create_pre_reception(
         || request.confirmed_customer_id.is_some()
         || request.confirmed_subject_ids.is_some()
         || request.confirmed_credential_ids.is_some()
+        || !request.new_credentials.is_empty()
     {
         return Err(ApiError::invalid_reception(
             "会員プランは店頭でスタッフが確認します。",
@@ -685,6 +687,17 @@ pub async fn recover_pre_reception(
     {
         return Err(ApiError::conflict(
             "Field のプラン重複防止を確認できないため、自動復旧できません。",
+        ));
+    }
+    if snapshot
+        .field_input
+        .get("rejectDuplicateCredentials")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+        && !state.config.field_credential_guard_verified
+    {
+        return Err(ApiError::conflict(
+            "Field の証明書の重複防止を確認できないため、自動復旧できません。",
         ));
     }
     if snapshot

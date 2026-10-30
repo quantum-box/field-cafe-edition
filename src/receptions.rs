@@ -55,6 +55,21 @@ pub struct ReceptionRequest {
     pub confirmed_subject_ids: Option<Vec<Option<String>>>,
     #[serde(default)]
     pub confirmed_credential_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub new_credentials: Vec<NewCredentialInput>,
+}
+
+/// Staff-entered document information. Dog index refers to the reception, not Field.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewCredentialInput {
+    pub dog_index: usize,
+    pub kind: String,
+    pub label: String,
+    pub issued_on: Option<String>,
+    pub expires_on: Option<String>,
+    #[serde(default)]
+    pub verified: bool,
 }
 
 /// The exact Field wording the guest reviewed, plus their answer.
@@ -170,6 +185,7 @@ pub struct ValidReception {
     pub confirmed_customer_id: Option<String>,
     pub confirmed_subject_ids: Option<Vec<Option<String>>>,
     pub confirmed_credential_ids: Option<Vec<String>>,
+    pub new_credentials: Vec<NewCredentialInput>,
 }
 
 #[derive(Debug, Serialize)]
@@ -295,6 +311,7 @@ fn validate_inner(request: ReceptionRequest, legacy: bool) -> Result<ValidRecept
         confirmed_customer_id: request.confirmed_customer_id,
         confirmed_subject_ids: request.confirmed_subject_ids,
         confirmed_credential_ids: request.confirmed_credential_ids,
+        new_credentials: request.new_credentials,
         total_amount,
     })
 }
@@ -590,12 +607,17 @@ pub(crate) async fn register_field_reception_for_pre_reception(
         .confirmed_credential_ids
         .as_deref()
         .unwrap_or_default();
-    if !chosen_credentials.is_empty() && credential_field.is_none() {
+    if (!chosen_credentials.is_empty() || !reception.new_credentials.is_empty())
+        && credential_field.is_none()
+    {
         return Err(ApiError::invalid_reception(
             "この店舗では証明書の確認が有効ではありません。",
         ));
     }
-    if credential_field.is_some_and(|field| field.required) && chosen_credentials.is_empty() {
+    if credential_field.is_some_and(|field| field.required)
+        && chosen_credentials.is_empty()
+        && reception.new_credentials.is_empty()
+    {
         return Err(ApiError::invalid_reception(
             "証明書を確認してください。登録がない場合は Field で登録してください。",
         ));
@@ -673,6 +695,30 @@ pub(crate) async fn register_field_reception_for_pre_reception(
             "Field の愛犬重複防止を確認できません。Field で確認してください。",
         ));
     }
+    if !reception.new_credentials.is_empty() {
+        if pre_reception.is_none() {
+            return Err(ApiError::invalid_reception(
+                "証明書の新規登録は事前受付の確定時に行うか、Field で登録してください。",
+            ));
+        }
+        if !state.config.field_credential_guard_verified
+            || !state.config.field_subject_guard_verified
+        {
+            return Err(ApiError::invalid_reception(
+                "Field の証明書と愛犬の重複防止を確認できません。Field で確認してください。",
+            ));
+        }
+        let mut names = std::collections::HashSet::new();
+        if reception
+            .dogs
+            .iter()
+            .any(|dog| !names.insert(name_key(&dog.name)))
+        {
+            return Err(ApiError::invalid_reception(
+                "愛犬の名前が重複しています。Field で確認してください。",
+            ));
+        }
+    }
     let selected_subjects: Vec<&str> = reception
         .confirmed_subject_ids
         .as_deref()
@@ -692,6 +738,56 @@ pub(crate) async fn register_field_reception_for_pre_reception(
             "consentKey": answer.consent_key, "accepted": answer.accepted,
         })).collect::<Vec<_>>(),
     });
+    if !reception.new_credentials.is_empty() {
+        let mut drafts = Vec::new();
+        for credential in &reception.new_credentials {
+            if credential.dog_index >= reception.dogs.len() {
+                return Err(ApiError::invalid_reception(
+                    "証明書の愛犬を確認してください。",
+                ));
+            }
+            let kind = credential.kind.trim();
+            if kind.is_empty()
+                || kind.len() > 64
+                || !kind.as_bytes()[0].is_ascii_lowercase()
+                || !kind
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            {
+                return Err(ApiError::invalid_reception("証明書の種類コードは小文字の英字で始め、英小文字・数字・アンダースコアで入力してください。"));
+            }
+            let label = required(&credential.label, "証明書名", MAX_NAME_LEN)
+                .map_err(ApiError::invalid_reception)?;
+            crate::reception_definition::validate_date(credential.issued_on.as_deref())
+                .map_err(ApiError::invalid_reception)?;
+            crate::reception_definition::validate_date(credential.expires_on.as_deref())
+                .map_err(ApiError::invalid_reception)?;
+            let mut draft = serde_json::json!({"kind":kind, "label":label, "issuedOn":credential.issued_on.as_deref().filter(|value| !value.trim().is_empty()), "expiresOn":credential.expires_on.as_deref().filter(|value| !value.trim().is_empty()), "verified":credential.verified});
+            let choice = reception
+                .confirmed_subject_ids
+                .as_ref()
+                .and_then(|choices| choices.get(credential.dog_index))
+                .and_then(Option::as_deref);
+            if let Some(id) = choice {
+                draft["subjectId"] = serde_json::json!(id);
+            } else {
+                let index = reception.confirmed_subject_ids.as_ref().map_or(
+                    credential.dog_index,
+                    |choices| {
+                        choices[..credential.dog_index]
+                            .iter()
+                            .filter(|choice| choice.is_none())
+                            .count()
+                    },
+                );
+                draft["subjectIndex"] = serde_json::json!(index);
+            }
+            drafts.push(draft);
+        }
+        input["credentials"] = serde_json::json!(drafts);
+        input["rejectDuplicateCredentials"] = serde_json::json!(true);
+        input["rejectDuplicateSubjects"] = serde_json::json!(true);
+    }
     if !chosen_credentials.is_empty() {
         input["reuseExistingCredentialIds"] = serde_json::json!(chosen_credentials);
     }

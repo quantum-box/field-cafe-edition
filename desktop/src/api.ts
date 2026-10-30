@@ -110,12 +110,22 @@ export interface ReceptionDogInput {
   sex: DogSex | ''
 }
 
+export interface NewReceptionCredential {
+  dogIndex: number
+  kind: string
+  label: string
+  issuedOn?: string
+  expiresOn?: string
+  verified: boolean
+}
+
 export interface CreateReceptionInput {
   fieldConsents?: FieldConsentAnswer[]
   planId?: string
   confirmedCustomerId?: string
   confirmedSubjectIds?: (string | null)[]
   confirmedCredentialIds?: string[]
+  newCredentials?: NewReceptionCredential[]
   owner: ReceptionOwnerInput
   dogs: ReceptionDogInput[]
   confirmedRules: string[]
