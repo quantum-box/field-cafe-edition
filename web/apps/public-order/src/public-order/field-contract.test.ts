@@ -271,3 +271,12 @@ describe("the Field API's order lines with choices", () => {
     expect(order.items[1]).toMatchObject({ variantName: null, options: [], note: null })
   })
 })
+
+it('preserves Field stock availability for the QR menu', () => {
+  const menu = normalizeFieldMenu({ categories: [], products: { items: [
+    { id: 'pd_sold', name: '売切れ商品', list_price: 400, orderable: false },
+    { id: 'pd_open', name: '販売中の商品', list_price: 500, orderable: true },
+    { id: 'pd_old', name: '旧形式', list_price: 600 },
+  ] } })
+  expect(menu.items.map(item => item.orderable)).toEqual([false, true, undefined])
+})

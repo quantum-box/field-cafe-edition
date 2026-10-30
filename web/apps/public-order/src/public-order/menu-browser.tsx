@@ -60,6 +60,7 @@ export function MenuStep({ groups, cart, error, loadingChoices, disabled, onAdd,
                         <h3>{item.name}</h3>
                         {item.description && <p>{item.description}</p>}
                         <strong>{formatYen(item.price)}</strong>
+                        {item.orderable === false && <p role="status">売切れ</p>}
                       </div>
                       <div className="quantity-control" aria-label={`${item.name}の数量`}>
                         <button
@@ -74,7 +75,7 @@ export function MenuStep({ groups, cart, error, loadingChoices, disabled, onAdd,
                         <button
                           type="button"
                           aria-label={`${item.name}を1つ追加`}
-                          disabled={disabled || quantity >= 99 || loadingChoices === item.id}
+                          disabled={disabled || item.orderable === false || quantity >= 99 || loadingChoices === item.id}
                           onClick={event => onAdd(item, event.currentTarget)}
                         >
                           {loadingChoices === item.id ? '…' : '＋'}

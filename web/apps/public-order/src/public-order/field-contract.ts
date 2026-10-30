@@ -87,6 +87,7 @@ export function normalizeFieldMenu(value: unknown): Menu {
         description: nullableString(product.description),
         price: Math.max(0, integerValue(product.list_price, 0)),
         categoryId: nullableString(product.category_id),
+        ...(typeof product.orderable === 'boolean' ? { orderable: product.orderable } : {}),
       }
     })
     .filter((item) => item.id !== '' && item.name !== '')

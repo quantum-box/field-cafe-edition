@@ -268,6 +268,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
    * straight in. The first tap on an item is the only one that waits.
    */
   const addProduct = async (item: MenuItem) => {
+    if (item.orderable === false) return
     markActivity()
     let choices = selections[item.id]
     if (!choices) {
@@ -381,6 +382,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
             lines={lines}
             total={total}
             pricingReady={cartSelections.ready}
+            allowPendingRetry={Boolean(shared.snapshot?.pending)}
             customerName={state.customerName}
             busy={busy || shared.busy || (realtime && !isKiosk && !shared.snapshot)}
             editsDisabled={!cartSelections.ready || Boolean(shared.snapshot?.pending) || Boolean(shared.retry)}
@@ -585,6 +587,7 @@ function ChoiceSheet({ item, selections, onCancel, onAdd, disabled, returnFocusT
 
 interface ConfirmStepProps {
   pricingReady: boolean
+  allowPendingRetry: boolean
   editsDisabled: boolean
   lines: PricedLine[]
   total: number
@@ -601,6 +604,7 @@ interface ConfirmStepProps {
 
 function ConfirmStep({
   pricingReady,
+  allowPendingRetry,
   editsDisabled,
   lines,
   total,
@@ -637,6 +641,7 @@ function ConfirmStep({
             <li key={line.key}>
               <span className="line-title">
                 {line.item.name}
+                {line.item.orderable === false && <small role="status">売切れです。カートから削除してください。</small>}
                 {choices && <small className="line-choices">{choices}</small>}
               </span>
               <div className="quantity-control" aria-label={`${label}の数量`}>
@@ -652,7 +657,7 @@ function ConfirmStep({
                 <button
                   type="button"
                   aria-label={`${label}を1つ追加`}
-                  disabled={busy || editsDisabled || line.line.quantity >= 99}
+                  disabled={busy || editsDisabled || line.item.orderable === false || line.line.quantity >= 99}
                   onClick={() => onQuantityChange(line.key, 1)}
                 >
                   ＋
@@ -692,7 +697,7 @@ function ConfirmStep({
         <button
           type="button"
           className="button button-primary button-large"
-          disabled={busy || !pricingReady || lines.length === 0}
+          disabled={busy || !pricingReady || lines.length === 0 || (!allowPendingRetry && lines.some(line => line.item.orderable === false))}
           onClick={onSubmit}
         >
           {busy ? '送信しています…' : 'この内容で注文する'}
