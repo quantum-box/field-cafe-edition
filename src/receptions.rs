@@ -39,7 +39,7 @@ const MAX_PERSIST_ATTEMPTS: usize = 3;
 const DEFAULT_LIST_LIMIT: u32 = 50;
 const MAX_LIST_LIMIT: u32 = 200;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceptionRequest {
     pub owner: OwnerInput,
@@ -60,7 +60,7 @@ pub struct FieldConsentAnswer {
     pub accepted: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnerInput {
     #[serde(default)]
@@ -112,7 +112,7 @@ impl OwnerAddress {
 
 /// 年齢は `i64` で受ける。`u8` で受けると範囲外の値が serde の英語エラーになり、
 /// そのまま来場者の画面へ出てしまうため、型ではなく検証で弾く。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DogInput {
     #[serde(default)]
@@ -460,7 +460,7 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     state: &AppState,
     credentials: FieldCredentials<'_>,
     reception: &ValidReception,
-    pre_reception: Option<(u64, &str)>,
+    pre_reception: Option<(u64, &str, serde_json::Value)>,
 ) -> Result<Customer, ApiError> {
     let items = state.field.membership_consent_items(credentials).await?;
     validate_field_consents(&items, &reception.field_consents)
@@ -503,23 +503,78 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     }
     // After this durable transition a network failure cannot safely make the
     // code reusable: Field may have committed despite a missing response.
-    if let Some((id, tenant_id)) = pre_reception {
-        let updated = sqlx::query("UPDATE pre_receptions SET status = 'uncertain' WHERE id = ? AND tenant_id = ? AND status = 'confirming'")
-            .bind(id).bind(tenant_id).execute(&state.pool).await?;
+    if let Some((id, tenant_id, request)) = pre_reception {
+        if state.config.field_membership_replay_verified {
+            input["requestKey"] = serde_json::json!(format!("cafe-pre-{}", uuid::Uuid::new_v4()));
+        }
+        let snapshot = serde_json::json!({
+            "request": request,
+            "totalAmount": reception.total_amount,
+            "fieldInput": input,
+            "replaySafe": state.config.field_membership_replay_verified,
+            "existingCustomer": existing_customer,
+            "existingSubjects": existing_subjects,
+            "customFieldDefinitions": definition.custom_field_definitions,
+        });
+        let updated = sqlx::query("UPDATE pre_receptions SET status = 'uncertain', confirmation_snapshot = ? WHERE id = ? AND tenant_id = ? AND status = 'confirming'")
+            .bind(sqlx::types::Json(&snapshot)).bind(id).bind(tenant_id).execute(&state.pool).await?;
         if updated.rows_affected() != 1 {
             return Err(ApiError::conflict(
                 "事前受付の状態が変わりました。再読み込みしてください。",
             ));
         }
     }
+    finish_prepared_registration(
+        state,
+        credentials,
+        reception,
+        input,
+        existing_customer,
+        existing_subjects,
+        definition.custom_field_definitions,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConfirmationSnapshot {
+    pub(crate) request: ReceptionRequest,
+    pub(crate) total_amount: u32,
+    pub(crate) field_input: serde_json::Value,
+    #[serde(default)]
+    pub(crate) replay_safe: bool,
+    pub(crate) existing_customer: Option<Customer>,
+    pub(crate) existing_subjects: Vec<crate::field::MembershipSubject>,
+    pub(crate) custom_field_definitions: Vec<crate::reception_definition::CustomField>,
+}
+
+pub(crate) async fn finish_prepared_registration(
+    state: &AppState,
+    credentials: FieldCredentials<'_>,
+    reception: &ValidReception,
+    input: serde_json::Value,
+    existing_customer: Option<Customer>,
+    existing_subjects: Vec<crate::field::MembershipSubject>,
+    definitions: Vec<crate::reception_definition::CustomField>,
+) -> Result<Customer, ApiError> {
+    let expected_key = input
+        .get("requestKey")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
     let registered = state.field.register_membership(credentials, input).await?;
+    if expected_key.is_some() && registered.registration_request_key != expected_key {
+        return Err(ApiError::conflict(
+            "Field の登録結果で再送キーを確認できません。受付履歴を確認してください。",
+        ));
+    }
     crate::reception_definition::save_existing_answers(
         state,
         credentials,
         reception,
         existing_customer.as_ref(),
         &existing_subjects,
-        &definition.custom_field_definitions,
+        &definitions,
     )
     .await?;
     if let Some(existing) = existing_customer {
@@ -781,7 +836,7 @@ async fn persist(
     }
 
     if let Some(pre_reception_id) = pre_reception_id {
-        let updated = sqlx::query("UPDATE pre_receptions SET status = 'confirmed', reception_id = ? WHERE id = ? AND tenant_id = ? AND status = 'uncertain'")
+        let updated = sqlx::query("UPDATE pre_receptions SET status = 'confirmed', reception_id = ?, confirmation_snapshot = NULL WHERE id = ? AND tenant_id = ? AND status = 'uncertain'")
             .bind(reception_id).bind(pre_reception_id).bind(tenant_id).execute(&mut *tx).await?;
         if updated.rows_affected() != 1 {
             return Err(sqlx::Error::Protocol(

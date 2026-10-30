@@ -371,6 +371,10 @@ export function confirmPreReception(code: string, fieldConsents: FieldConsentAns
   })
 }
 
+export function recoverPreReception(code: string): Promise<CreateReceptionResponse> {
+  return request<CreateReceptionResponse>(`/v1/pre-receptions/${encodeURIComponent(code)}/recover`, { method: 'POST' })
+}
+
 export interface MenuCategory {
   id: string
   name: string

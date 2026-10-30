@@ -8,6 +8,7 @@ import {
   fetchPreReceptions,
   fetchReceptions,
   publicReceptionUrl,
+  recoverPreReception,
   type CustomerDetail,
   type CustomerRecord,
   type DashboardResponse,
@@ -17,6 +18,7 @@ import {
   type ReceptionRecord,
 } from './api'
 import { useCurrentStore } from './auth/useCurrentStore'
+import { currentStore } from './auth/session'
 import { formatDate, formatDateTime, formatSex, formatYen } from './format'
 
 type Tab = 'customers' | 'receptions' | 'pre-receptions'
@@ -50,6 +52,8 @@ export default function CustomerAdmin() {
   const [receptions, setReceptions] = useState<ReceptionRecord[]>([])
   const [preReceptions, setPreReceptions] = useState<PreReceptionSummary[]>([])
   const [confirmingCode, setConfirmingCode] = useState<string | null>(null)
+  const [recoveringCode, setRecoveringCode] = useState<string | null>(null)
+  const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const store = useCurrentStore()
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -119,6 +123,18 @@ export default function CustomerAdmin() {
   const refresh = () => setRefreshToken((token) => token + 1)
 
   const checkIn = (code: string) => setConfirmingCode(code)
+  const recover = async (code: string) => {
+    const storeId = store?.id
+    setRecoveringCode(code); setError(null); setRecoveryMessage(null)
+    try {
+      const result = await recoverPreReception(code)
+      if (currentStore()?.id !== storeId) return
+      setRecoveryMessage(`受付を復旧しました。受付番号 ${result.receptionNumber}`)
+      refresh()
+    } catch (cause) {
+      if (currentStore()?.id === storeId) setError(cause instanceof Error ? cause.message : '受付を復旧できませんでした。')
+    } finally { setRecoveringCode(null) }
+  }
 
   const receptionUrl = store ? publicReceptionUrl(store.id) : null
 
@@ -208,6 +224,7 @@ export default function CustomerAdmin() {
             <h2 id="pre-reception-list-title">事前受付</h2>
             <span>{preReceptions.length}件</span>
           </header>
+          {recoveryMessage && <p role="status">{recoveryMessage}</p>}
           <div className="public-url">
             <div>
               <strong>お客さま用の事前受付URL</strong>
@@ -245,6 +262,7 @@ export default function CustomerAdmin() {
                   >
                     {confirmingCode === entry.code ? '受付中…' : '受付する'}
                   </button>
+                  {entry.status === 'uncertain' && <button type="button" disabled={recoveringCode !== null} onClick={() => void recover(entry.code)}>{recoveringCode === entry.code ? '復旧中…' : '受付結果を復旧'}</button>}
                 </li>
               ))}
             </ul>

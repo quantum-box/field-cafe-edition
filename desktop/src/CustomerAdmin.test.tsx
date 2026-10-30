@@ -146,3 +146,17 @@ test('shows an uncertain pre-reception without offering another registration', a
   expect(await screen.findByText(/再登録せず、Field と受付履歴を確認/)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: '受付する' })).toBeDisabled()
 })
+
+test('recovers an uncertain pre-reception using its saved input', async () => {
+  let recovered = false
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/pre-receptions\/482913\/recover$/, () => { recovered = true; return json({ ...RECEPTION_ACCEPTED }, 201) }])
+  routes.unshift([/\/v1\/pre-receptions(\?|$)/, () => json({ preReceptions: recovered ? [] : [{ ...PRE_RECEPTION, status: 'uncertain' }] })])
+  mockApi(routes)
+  selectStore({ id: 'tn_01store', name: 'Bernard Square' })
+  await renderAdmin()
+  fireEvent.click(screen.getByRole('tab', { name: '事前受付' }))
+  fireEvent.click(await screen.findByRole('button', { name: '受付結果を復旧' }))
+  expect(await screen.findByText(/受付を復旧しました。受付番号 RCP-0007/)).toBeInTheDocument()
+  expect(recovered).toBe(true)
+})

@@ -36,6 +36,9 @@ pub struct RuntimeConfig {
     /// 愛犬と来場受付の保存先。Tachyon が払い出す TiDB を想定する。
     /// お客さま本体は Field 側にあるため、ここには保存しない。
     pub database_url: Option<String>,
+    /// Set only after the configured Field deployment is verified to enforce
+    /// requestKey idempotency for membership registration.
+    pub field_membership_replay_verified: bool,
     pub(crate) allowed_origins: Vec<String>,
 }
 
@@ -82,6 +85,11 @@ impl RuntimeConfig {
             // Tachyon が払い出す接続情報は DATABASE_URL で渡されることがある。
             database_url: non_empty_var("FIELD_CAFE_DATABASE_URL")
                 .or_else(|| non_empty_var("DATABASE_URL")),
+            field_membership_replay_verified: non_empty_var(
+                "FIELD_CAFE_MEMBERSHIP_REPLAY_VERIFIED",
+            )
+            .as_deref()
+                == Some("true"),
             allowed_origins: parse_csv_list(non_empty_var("FIELD_CAFE_ALLOWED_ORIGINS")),
         })
     }
@@ -130,6 +138,7 @@ impl Default for RuntimeConfig {
             auth_api_base_url: DEFAULT_AUTH_API_BASE_URL.to_owned(),
             platform_id: None,
             database_url: None,
+            field_membership_replay_verified: false,
             allowed_origins: Vec::new(),
         }
     }
