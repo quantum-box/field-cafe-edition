@@ -114,3 +114,52 @@ it.each([
   else await refreshSharedOrder(context)
   expect(cleared).toBe(clears)
 })
+
+it('restores the shared cart after a definite rejection and submits a new session exactly once', async () => {
+  let record: any = { pending: null, order: null, revision: 3 }
+  let sessionStarts = 0
+  const submissions: Array<{token: string | null; key: string | null}> = []
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    const parsed = new URL(url), headers = new Headers(init.headers)
+    if (parsed.host === 'sync.test') {
+      if (parsed.pathname.endsWith('/checkout-record')) return response(record)
+      if (parsed.pathname.endsWith('/checkout')) {
+        const input = JSON.parse(String(init.body))
+        record = { pending: { key: `key-${sessionStarts}`, session_ref: input.sessionRef,
+          body: { items: [{product_id: 'coffee', quantity: 1}] } }, order: null, revision: record.revision + 1 }
+        return response(record)
+      }
+      if (parsed.pathname.endsWith('/checkout-rejected')) {
+        const input = JSON.parse(String(init.body))
+        expect(input).toEqual({key: record.pending.key, sessionRef: record.pending.session_ref, revision: record.revision})
+        record = { pending: null, order: null, revision: record.revision + 1 }
+        return response({ revision: record.revision, cart: { coffee: { quantity: 1 } }, pending: false, order: null, members: 2, closed: false })
+      }
+      if (parsed.pathname.endsWith('/checkout-result')) {
+        const input = JSON.parse(String(init.body))
+        expect(input.key).toBe(record.pending.key)
+        record.order = input.order
+        return response({ revision: record.revision + 1, cart: {}, pending: false, order: input.order, members: 2, closed: false })
+      }
+    }
+    if (parsed.pathname === '/v1/public/order-sessions') {
+      sessionStarts++
+      return response({ session_token: `token-${sessionStarts}`, expires_at: '2999-01-01T00:00:00Z', entry_point: { entry_mode: 'qr' } }, 201)
+    }
+    if (parsed.pathname.endsWith('/current/orders')) {
+      submissions.push({ token: headers.get('Authorization'), key: headers.get('Idempotency-Key') })
+      return submissions.length === 1 ? response({message: 'sold out'}, 409) : response({id: 'order-one', status: 'placed', items: []})
+    }
+    if (parsed.pathname.endsWith('/current/order')) return response({message: 'not found'}, 404)
+    if (parsed.pathname.endsWith('/current/order-attempt')) return response({state: 'not_created'})
+    throw new Error(`Unexpected request: ${parsed.pathname}`)
+  })
+  vi.stubGlobal('fetch', fetch)
+  await expect(sharedCheckout(context, {revision: 3})).rejects.toMatchObject({status: 409})
+  expect((await refreshSharedOrder(context)).pending).toBe(false)
+  expect(await sharedCheckout(context, {revision: 5})).toMatchObject({id: 'order-one'})
+  expect(submissions).toEqual([{token: 'OrderSession token-1', key: 'key-1'}, {token: 'OrderSession token-2', key: 'key-2'}])
+  expect(sessionStarts).toBe(2)
+  expect(await sharedCheckout(context, {revision: 6})).toMatchObject({id: 'order-one'})
+  expect(submissions).toHaveLength(2)
+})
