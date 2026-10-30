@@ -3,6 +3,11 @@ import { describe, expect, it } from 'vitest'
 import { normalizeEntry, normalizeMenu } from './api-contract'
 
 describe('public order API contract normalization', () => {
+  it('keeps the public ordering status without exposing the store id', () => {
+    const entry = normalizeEntry({ store_name: '店舗', ordering_status: 'paused', store_id: 'private' })
+    expect(entry.orderingStatus).toBe('paused')
+    expect(entry).not.toHaveProperty('store_id')
+  })
   it('keeps only display-safe entry point fields', () => {
     expect(
       normalizeEntry({

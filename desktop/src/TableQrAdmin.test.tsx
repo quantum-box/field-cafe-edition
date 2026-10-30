@@ -2,15 +2,16 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import TableQrAdmin from './TableQrAdmin'
-const mocks = vi.hoisted(() => ({ list: vi.fn(), stores: vi.fn(), create: vi.fn(), inspect: vi.fn(), end: vi.fn(), maintain: vi.fn(), store: { id: 'tn_test', name: 'テスト店舗' } }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), stores: vi.fn(), getSettings: vi.fn(), putSettings: vi.fn(), create: vi.fn(), inspect: vi.fn(), end: vi.fn(), maintain: vi.fn(), store: { id: 'tn_test', name: 'テスト店舗' } }))
 vi.mock('./api', () => ({
   listPhysicalOrderStores: mocks.stores, listTableQrs: mocks.list, createTableQr: mocks.create, inspectTableVisitById: mocks.inspect, endTableVisitById: mocks.end, maintainTableQr: mocks.maintain,
+  getStoreOrderingSettings: mocks.getSettings, putStoreOrderingSettings: mocks.putSettings,
   tableQrUrl: (token: string) => `https://cafe.test/o/${token}`,
 }))
 vi.mock('./auth/useCurrentStore', () => ({ useCurrentStore: () => mocks.store }))
-const entry = { id: `poe_${'1'.repeat(26)}`, storeId: 'bst_test', storeName: 'テスト店舗', tableName: '窓際', tableNumber: '5', mode: 'qr', enabled: true }
+const entry = { id: `poe_${'1'.repeat(26)}`, storeId: 'bst_test', storeName: 'テスト店舗', tableName: '窓際', tableNumber: '5', mode: 'qr', enabled: true, requireStoreOrderingSettings: true }
 const visit = { active: true, visitId: 'b'.repeat(32), members: 2, pending: false, storeName: 'テスト店舗', tableName: '窓際' }
-beforeEach(() => { vi.resetAllMocks(); mocks.store = { id: 'tn_test', name: 'テスト店舗' }; mocks.list.mockResolvedValue([entry]); mocks.stores.mockResolvedValue([{ id: 'bst_test', name: '本店' }]); mocks.create.mockResolvedValue({ ...entry, publicToken: 'q'.repeat(32) }); mocks.inspect.mockResolvedValue(visit); mocks.end.mockResolvedValue({ ok: true }) })
+beforeEach(() => { vi.resetAllMocks(); mocks.store = { id: 'tn_test', name: 'テスト店舗' }; mocks.list.mockResolvedValue([entry]); mocks.stores.mockResolvedValue([{ id: 'bst_test', name: '本店' }]); mocks.getSettings.mockResolvedValue(null); mocks.create.mockResolvedValue({ ...entry, publicToken: 'q'.repeat(32) }); mocks.inspect.mockResolvedValue(visit); mocks.end.mockResolvedValue({ ok: true }) })
 afterEach(cleanup)
 it('creates a printable QR without keeping the token in the list', async () => {
   render(<TableQrAdmin />)

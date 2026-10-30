@@ -66,11 +66,15 @@ export function normalizeEntry(value: unknown): OrderEntryPoint {
   const object = objectValue(outer.entry ?? outer.data ?? value)
   const rawMode = stringValue(pick(object, 'entryMode', 'entry_mode', 'mode'), 'qr')
   const entryMode: EntryMode = rawMode === 'kiosk' || rawMode === 'staff' ? rawMode : 'qr'
+  const status = pick(object, 'orderingStatus', 'ordering_status')
+  const orderingStatus = typeof status === 'string' && ['open', 'paused', 'outside_hours', 'unconfigured', 'unavailable', 'unmanaged'].includes(status)
+    ? status as NonNullable<OrderEntryPoint['orderingStatus']> : undefined
 
   return {
     storeName: stringValue(pick(object, 'storeName', 'store_name', 'name'), 'Field Cafe'),
     tableName: nullableString(pick(object, 'tableName', 'table_name')),
     entryMode,
+    ...(orderingStatus ? { orderingStatus } : {}),
     idleTimeoutSecs: Math.max(
       1,
       integerValue(pick(object, 'idleTimeoutSecs', 'idle_timeout_secs'), 90),

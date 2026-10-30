@@ -67,6 +67,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             get(stub_physical_stores),
         )
         .route(
+            "/v1/field/order-entry-points/stores/{store_id}/ordering-settings",
+            get(stub_ordering_settings_get).put(stub_ordering_settings_put),
+        )
+        .route(
             "/v1/field/order-entry-points",
             get(stub_table_qrs).post(stub_create_table_qr),
         )
@@ -114,6 +118,33 @@ async fn stub_physical_stores(State(state): State<StubState>, headers: HeaderMap
         Value::Null,
     );
     Json(json!([{"id": "bst_test", "name": "本店", "private_note": "must-not-leak"}]))
+}
+
+async fn stub_ordering_settings_get(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        "/v1/field/order-entry-points/stores/bst_test/ordering-settings",
+        Value::Null,
+    );
+    Json(json!({"paused": true, "timezone": "Asia/Tokyo", "intervals": [], "revision": 2}))
+}
+
+async fn stub_ordering_settings_put(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        "/v1/field/order-entry-points/stores/bst_test/ordering-settings",
+        body,
+    );
+    Json(json!({"paused": true, "timezone": "Asia/Tokyo", "intervals": [], "revision": 3}))
 }
 
 async fn stub_table_qrs(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
@@ -539,6 +570,7 @@ async fn table_qrs_require_staff_and_only_creation_returns_the_token() {
     assert_eq!(created.body["table_number"], "5");
     assert_eq!(created.body["store_id"], "bst_test");
     assert_eq!(created.body["store_name"], "本店");
+    assert_eq!(created.body["require_store_ordering_settings"], true);
     let (status, body) = call(field, "GET", "/v1/order-stores", None).await;
     assert_eq!(status, 200);
     assert_eq!(body[0]["id"], "bst_test");
@@ -560,6 +592,28 @@ async fn table_qrs_require_staff_and_only_creation_returns_the_token() {
 }
 
 #[tokio::test]
+async fn ordering_settings_forward_staff_identity_and_revision() {
+    let (field, mut seen) = start_field_stub().await;
+    let path = "/v1/order-stores/bst_test/ordering-settings";
+    let (status, body) = call(field, "GET", path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["revision"], 2);
+    let read = seen.recv().await.unwrap();
+    assert_eq!(read.authorization.as_deref(), Some("Bearer staff-token"));
+    assert_eq!(read.operator_id.as_deref(), Some(OPERATOR_ID));
+    let (status, body) = call(field, "PUT", path, Some(json!({"paused": true, "timezone": "Asia/Tokyo", "intervals": [], "expected_revision": 2}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["revision"], 3);
+    let write = seen.recv().await.unwrap();
+    assert_eq!(
+        write.path,
+        "/v1/field/order-entry-points/stores/bst_test/ordering-settings"
+    );
+    assert_eq!(write.body["expected_revision"], 2);
+    assert_eq!(write.operator_id.as_deref(), Some(OPERATOR_ID));
+}
+
+#[tokio::test]
 async fn anonymous_physical_store_requests_never_reach_field() {
     let (field, mut seen) = start_field_stub().await;
     let auth_address = start_auth_stub().await;
@@ -575,7 +629,11 @@ async fn anonymous_physical_store_requests_never_reach_field() {
         axum::serve(listener, app(state)).await.expect("app served");
     });
 
-    for path in ["/v1/order-stores", "/v1/table-qrs"] {
+    for path in [
+        "/v1/order-stores",
+        "/v1/table-qrs",
+        "/v1/order-stores/bst_test/ordering-settings",
+    ] {
         let response = reqwest::Client::new()
             .get(format!("http://{app_address}{path}"))
             .send()
