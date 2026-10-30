@@ -231,6 +231,7 @@ export default function CustomerAdmin() {
                   <span className="reception-guest">
                     <strong>{entry.owner.name}</strong>
                     <small>{entry.owner.phone} · {describeDogs(entry.dogs)}</small>
+                    {entry.status !== 'pending' && <small role="status">受付結果を確認中です。再登録せず、Field と受付履歴を確認してください。</small>}
                   </span>
                   <span className="reception-amount">
                     <strong>{formatYen(entry.totalAmount)}</strong>
@@ -240,7 +241,7 @@ export default function CustomerAdmin() {
                     type="button"
                     className="check-in-button"
                     onClick={() => void checkIn(entry.code)}
-                    disabled={confirmingCode !== null}
+                    disabled={confirmingCode !== null || entry.status !== 'pending'}
                   >
                     {confirmingCode === entry.code ? '受付中…' : '受付する'}
                   </button>

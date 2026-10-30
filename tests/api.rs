@@ -47,6 +47,7 @@ struct FieldStub {
     registrations: Arc<Mutex<Vec<Value>>>,
     subjects: Arc<Mutex<std::collections::HashMap<String, Vec<Value>>>>,
     fail_membership: Arc<Mutex<bool>>,
+    fail_after_membership_commit: Arc<Mutex<bool>>,
     /// 台帳への書き込みを 500 で落とす。上流の不調を再現するときに立てる。
     fail_writes: Arc<Mutex<bool>>,
 }
@@ -240,6 +241,9 @@ async fn stub_register_membership(
         subjects.push(subject);
     }
     stub.registrations.lock().unwrap().push(body);
+    if *stub.fail_after_membership_commit.lock().unwrap() {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
     Ok(Json(json!({"customer": customer, "subjects": subjects})))
 }
 
@@ -1336,12 +1340,9 @@ async fn the_terminal_side_of_pre_receptions_requires_signing_in() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-/// 受付にできなかった事前受付は、コードが使えるまま残る。
-///
-/// Field の台帳に登録できなければ受付は成立しない。そのとき「受付済み」へ
-/// 進めた印を巻き戻し、上流が戻ったあとに同じコードで受付できる。
+/// Field の結果が不明な場合は、同じコードを再送して二重登録しない。
 #[tokio::test]
-async fn a_failed_confirmation_leaves_the_code_usable() {
+async fn a_failed_field_confirmation_is_not_automatically_retried() {
     let app = test_app!("pre_reception_rollback");
     let code = app
         .pre_register(OPERATOR_ID, &reception("090-7000-0006", 1))
@@ -1359,15 +1360,113 @@ async fn a_failed_confirmation_leaves_the_code_usable() {
     assert_eq!(
         waiting["preReceptions"].as_array().unwrap().len(),
         1,
-        "受付待ちのまま"
+        "結果未確認の記録を一覧に残す"
     );
+    assert_eq!(waiting["preReceptions"][0]["status"], "uncertain");
 
     app.field.set_failing(false);
     let (status, body) = app
         .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
         .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    assert_eq!(body["receptionNumber"], "RCP-0001");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["message"].as_str().unwrap().contains("再登録せず"));
+}
+
+#[tokio::test]
+async fn validation_failure_before_field_write_leaves_code_usable() {
+    let app = test_app!("pre_reception_preflight_retry");
+    let request = reception("090-7000-0105", 1);
+    let code = app.pre_register(OPERATOR_ID, &request).await;
+    let mut invalid = request.clone();
+    invalid["dogs"] = json!([]);
+    let (status, _) = app
+        .post(
+            &format!("/v1/pre-receptions/{code}/confirm"),
+            &json!({"reception": invalid}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(app.field.count(), 0);
+    let row: (String,) =
+        sqlx::query_as("SELECT status FROM pre_receptions WHERE tenant_id = ? AND code = ?")
+            .bind(OPERATOR_ID)
+            .bind(&code)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(row.0, "pending");
+    let (status, _) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(app.field.count(), 1);
+}
+
+#[tokio::test]
+async fn lost_field_response_after_commit_cannot_duplicate_registration() {
+    let app = test_app!("pre_reception_lost_response");
+    let code = app
+        .pre_register(OPERATOR_ID, &reception("090-7000-0106", 1))
+        .await;
+    *app.field.fail_after_membership_commit.lock().unwrap() = true;
+    let (status, _) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(app.field.count(), 1);
+    *app.field.fail_after_membership_commit.lock().unwrap() = false;
+    let (status, _) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(app.field.count(), 1);
+    assert_eq!(app.field.registrations.lock().unwrap().len(), 1);
+    let row: (String, Option<u64>) = sqlx::query_as(
+        "SELECT status, reception_id FROM pre_receptions WHERE tenant_id = ? AND code = ?",
+    )
+    .bind(OPERATOR_ID)
+    .bind(&code)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("uncertain".into(), None));
+}
+
+#[tokio::test]
+async fn failure_linking_pre_reception_rolls_back_local_reception() {
+    let app = test_app!("pre_reception_atomic_link");
+    let code = app
+        .pre_register(OPERATOR_ID, &reception("090-7000-0107", 1))
+        .await;
+    // This trigger exists only in the test's isolated database and forces a
+    // failure after the reception insert but before the transaction commits.
+    sqlx::raw_sql("CREATE TRIGGER reject_confirmed_link BEFORE UPDATE ON pre_receptions FOR EACH ROW BEGIN IF NEW.status = 'confirmed' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected link failure'; END IF; END")
+        .execute(&app.pool).await.unwrap();
+    let (status, _) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(app.field.count(), 1);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receptions WHERE tenant_id = ?")
+        .bind(OPERATOR_ID)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    let row: (String, Option<u64>) = sqlx::query_as(
+        "SELECT status, reception_id FROM pre_receptions WHERE tenant_id = ? AND code = ?",
+    )
+    .bind(OPERATOR_ID)
+    .bind(&code)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("uncertain".into(), None));
+    let (retry, _) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+    assert_eq!(retry, StatusCode::CONFLICT);
+    assert_eq!(app.field.count(), 1);
 }
 
 /// 期限を過ぎたコードは受付できない。
