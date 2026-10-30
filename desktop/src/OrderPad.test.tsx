@@ -56,6 +56,7 @@ const LATTE_CHOICES = {
 
 const PLACED = {
   orderId: 'co_01k9zzabcdef',
+    orderNumber: 'SK-1234567890abcdef',
   status: 'placed',
   paymentStatus: 'unpaid',
   channel: 'self',
@@ -115,7 +116,7 @@ test('sends the selection to the API and shows the issued order number', async (
   fireEvent.change(screen.getByLabelText(/テーブル番号/), { target: { value: '12' } })
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
 
-  expect(await screen.findByText('ABCDEF')).toBeInTheDocument()
+  expect(await screen.findByText('SK-1234567890abcdef')).toBeInTheDocument()
   expect(screen.getByText('テーブル')).toBeInTheDocument()
 
   const [, request] = fetchMock.mock.calls.find(([url]) => /\/v1\/orders$/.test(String(url))) ?? []
@@ -156,7 +157,7 @@ test('asks for size and milk when the item offers them, and sends the ids', asyn
     target: { value: '氷少なめ' },
   })
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
-  await screen.findByText('ABCDEF')
+  await screen.findByText('SK-1234567890abcdef')
 
   const [, request] = fetchMock.mock.calls.find(([url]) => /\/v1\/orders$/.test(String(url))) ?? []
   const body = JSON.parse(String(request?.body))
@@ -176,7 +177,7 @@ test('staff can choose takeaway without sending a table', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
   await screen.findByText('1点')
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
-  await screen.findByText('ABCDEF')
+  await screen.findByText('SK-1234567890abcdef')
   const [, request] = fetchMock.mock.calls.find(([url]) => /\/v1\/orders$/.test(String(url))) ?? []
   const body = JSON.parse(String(request?.body))
   expect(body.fulfillmentMethod).toBe('pickup')

@@ -18,6 +18,7 @@ function json(body: unknown, status = 200) {
 function order(overrides: Record<string, unknown> = {}) {
   return {
     orderId: 'co_01k9zzabcdef',
+    orderNumber: 'SK-1234567890abcdef',
     status: 'placed',
     paymentStatus: 'unpaid',
     channel: 'self',
@@ -34,9 +35,11 @@ test('shows where each order stands and who placed it', async () => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ orders: [order()] }))
   render(<OrderQueue />)
 
-  expect(await screen.findByText('ABCDEF')).toBeInTheDocument()
+  expect(await screen.findByText('SK-1234567890abcdef')).toBeInTheDocument()
   expect(screen.getByText('受付済み')).toBeInTheDocument()
   expect(screen.getByText('モバイルオーダー')).toBeInTheDocument()
+  expect(screen.getByText('会計: 未確認')).toBeInTheDocument()
+  expect(screen.getByText('× 1 · 560円')).toBeInTheDocument()
   expect(screen.getByText('テーブル 12')).toBeInTheDocument()
 })
 
@@ -79,7 +82,7 @@ test('drops a finished order out of the working queue', async () => {
   fetchMock.mockResolvedValueOnce(json(order({ status: 'picked_up' })))
   fireEvent.click(handOver)
 
-  await waitFor(() => expect(screen.queryByText('ABCDEF')).not.toBeInTheDocument())
+  await waitFor(() => expect(screen.queryByText('SK-1234567890abcdef')).not.toBeInTheDocument())
   expect(screen.getByText('対応中の注文はありません。')).toBeInTheDocument()
 })
 
@@ -135,8 +138,16 @@ test('after the first read, asks only for what changed since the latest update',
     const [url] = fetchMock.mock.calls[1]
     expect(decodeURIComponent(String(url))).toContain('/v1/orders?updatedAfter=2026-08-25T01:00:00Z')
     // The order finished in the meantime, so it leaves the working queue.
-    await vi.waitFor(() => expect(screen.queryByText('ABCDEF')).not.toBeInTheDocument())
+    await vi.waitFor(() => expect(screen.queryByText('SK-1234567890abcdef')).not.toBeInTheDocument())
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('keeps payment status separate from fulfillment and never guesses missing status', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ orders: [order({ status: 'picked_up', paymentStatus: 'unknown' })] }))
+  render(<OrderQueue />)
+  fireEvent.click(screen.getByRole('button', { name: 'すべて' }))
+  expect(await screen.findByText('会計: 状態を確認してください')).toBeInTheDocument()
+  expect(screen.queryByText('会計: 支払済み')).not.toBeInTheDocument()
 })

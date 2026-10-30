@@ -764,6 +764,8 @@ pub struct Cart {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Order {
     pub id: String,
+    #[serde(default)]
+    pub order_number: Option<String>,
     pub status: String,
     pub payment_status: String,
     #[serde(default)]

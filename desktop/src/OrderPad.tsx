@@ -148,7 +148,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
       <section className="order-done" aria-live="polite">
         <span className="complete-stamp">受付済</span>
         <p>Order number</p>
-        <strong>{orderNumber(placed.orderId)}</strong>
+        <strong>{placed.orderNumber || '注文番号を取得できません'}</strong>
         <p className="complete-message">
           ご注文を受け付けました。お会計はカウンターでお願いします。
           <br />
@@ -518,9 +518,4 @@ function groupByCategory(menu: Menu | null): MenuGroup[] {
   if (rest.length > 0) groups.push({ id: 'other', name: 'その他', items: rest })
 
   return groups.filter((group) => group.items.length > 0)
-}
-
-/** Field order ids are opaque (`co_…`); the counter calls out the tail. */
-function orderNumber(orderId: string): string {
-  return orderId.replace(/^co_/, '').slice(-6).toUpperCase()
 }
