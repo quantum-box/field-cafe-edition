@@ -1,3 +1,4 @@
+import { reconcileMenu } from '../public-order/menu-availability'
 import { useCartSelections } from '../public-order/use-cart-selections'
 import { MenuStep } from '../public-order/menu-browser'
 import { Link } from '@tanstack/react-router'
@@ -221,12 +222,24 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
       setState((current) => ({ ...current, error: '商品を1つ以上選んでください。' }))
       return
     }
-    const key = idempotencyKey.current ?? newIdempotencyKey()
-    idempotencyKey.current = key
+    const checkoutRevision = shared.snapshot?.revision
     setBusy(true)
     setState((current) => ({ ...current, error: null }))
     try {
-      const order = realtime && !isKiosk ? await shared.checkout(state.customerName) : await placePublicOrder({
+      // A prior attempt with an unknown result must remain retryable even if
+      // availability has changed; only a new checkout refreshes the menu.
+      if (!idempotencyKey.current && !shared.snapshot?.pending) {
+        const latest = await getPublicMenu()
+        const refreshed = reconcileMenu(menu, latest, state.cart)
+        setMenu(refreshed.menu)
+        if (refreshed.unavailable) {
+          setState(current => ({ ...current, error: '売切れまたは販売終了の商品があります。カートから削除してください。' }))
+          return
+        }
+      }
+      const key = idempotencyKey.current ?? newIdempotencyKey()
+      idempotencyKey.current = key
+      const order = realtime && !isKiosk ? await shared.checkout(state.customerName, checkoutRevision) : await placePublicOrder({
         data: {
           idempotencyKey: key,
           ...(state.customerName.trim() ? { customerName: state.customerName.trim() } : {}),
@@ -264,6 +277,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
    * straight in. The first tap on an item is the only one that waits.
    */
   const addProduct = async (item: MenuItem) => {
+    if (item.orderable === false) return
     markActivity()
     let choices = selections[item.id]
     if (!choices) {
@@ -377,6 +391,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
             lines={lines}
             total={total}
             pricingReady={cartSelections.ready}
+            allowPendingRetry={Boolean(shared.snapshot?.pending)}
             customerName={state.customerName}
             busy={busy || shared.busy || (realtime && !isKiosk && !shared.snapshot)}
             editsDisabled={!cartSelections.ready || Boolean(shared.snapshot?.pending) || Boolean(shared.retry)}
@@ -581,6 +596,7 @@ function ChoiceSheet({ item, selections, onCancel, onAdd, disabled, returnFocusT
 
 interface ConfirmStepProps {
   pricingReady: boolean
+  allowPendingRetry: boolean
   editsDisabled: boolean
   lines: PricedLine[]
   total: number
@@ -597,6 +613,7 @@ interface ConfirmStepProps {
 
 function ConfirmStep({
   pricingReady,
+  allowPendingRetry,
   editsDisabled,
   lines,
   total,
@@ -633,6 +650,7 @@ function ConfirmStep({
             <li key={line.key}>
               <span className="line-title">
                 {line.item.name}
+                {line.item.orderable === false && <small role="status">売切れです。カートから削除してください。</small>}
                 {choices && <small className="line-choices">{choices}</small>}
               </span>
               <div className="quantity-control" aria-label={`${label}の数量`}>
@@ -648,13 +666,13 @@ function ConfirmStep({
                 <button
                   type="button"
                   aria-label={`${label}を1つ追加`}
-                  disabled={busy || editsDisabled || line.line.quantity >= 99}
+                  disabled={busy || editsDisabled || line.item.orderable === false || line.line.quantity >= 99}
                   onClick={() => onQuantityChange(line.key, 1)}
                 >
                   ＋
                 </button>
               </div>
-              <strong>{pricingReady ? formatYen(line.amount) : '確認中'}</strong>
+              <strong>{line.item.orderable === false ? '販売不可' : pricingReady ? formatYen(line.amount) : '確認中'}</strong>
               <button className="remove-line" type="button" disabled={busy || editsDisabled} aria-label={`${label}をカートから削除`} onClick={() => onRemove(line.key)}>削除</button>
               <label className="confirm-note">
                 <SharedNote
@@ -668,7 +686,7 @@ function ConfirmStep({
           )
         })}
       </ul>
-      <div className="total-row"><span>合計</span><strong>{pricingReady ? formatYen(total) : '確認中'}</strong></div>
+      <div className="total-row"><span>合計</span><strong>{lines.some(line => line.item.orderable === false) ? '確認できません' : pricingReady ? formatYen(total) : '確認中'}</strong></div>
       <label className="field-label" htmlFor="customer-name">
         お呼び出し名 <span>（任意）</span>
         <input
@@ -688,7 +706,7 @@ function ConfirmStep({
         <button
           type="button"
           className="button button-primary button-large"
-          disabled={busy || !pricingReady || lines.length === 0}
+          disabled={busy || !pricingReady || lines.length === 0 || (!allowPendingRetry && lines.some(line => line.item.orderable === false))}
           onClick={onSubmit}
         >
           {busy ? '送信しています…' : 'この内容で注文する'}
