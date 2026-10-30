@@ -71,6 +71,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             get(stub_menu_items).post(stub_create_menu_item),
         )
         .route("/v1/order/products/{product_id}", get(stub_menu_item))
+        .route(
+            "/v1/order/products/{product_id}/option-groups",
+            get(stub_option_groups),
+        )
         .with_state(StubState {
             seen,
             orders: Arc::default(),
@@ -202,6 +206,22 @@ async fn stub_orders(
         "offset": 0,
         "has_more": false
     }))
+}
+
+async fn stub_option_groups(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(product_id): Path<String>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/order/products/{product_id}/option-groups"),
+        Value::Null,
+    );
+    Json(
+        json!([{"id":"opg_milk","name":"ミルク","selectionType":"single","minSelect":1,"maxSelect":1,"status":"ACTIVE","options":[{"id":"opo_oat","name":"オーツミルク","priceDelta":80,"currency":"JPY","status":"ACTIVE"}]}]),
+    )
 }
 
 async fn stub_selections(
@@ -790,33 +810,19 @@ async fn the_menu_screen_says_which_items_a_guest_can_actually_order() {
     assert_eq!(soup["storefrontProductId"], Value::Null);
 }
 
-/// The choices behind a menu item are read through its storefront twin,
-/// and come back in yen for the screen to add up.
+/// The editor reads ERP identities even when the product is not published.
 #[tokio::test]
-async fn the_menu_screen_reads_an_items_choices_through_its_storefront_twin() {
+async fn the_menu_screen_reads_editable_erp_choices() {
     let (field, mut seen) = start_field_stub().await;
-
-    let (status, body) = call(field, "GET", "/v1/menu/items/prod_latte/selections", None).await;
-
-    assert_eq!(status, 200);
-    assert_eq!(body["variants"][0]["name"], "Lサイズ");
-    assert_eq!(body["variants"][0]["priceDelta"], 80);
-    let milk = &body["optionGroups"][0];
-    assert_eq!(milk["name"], "ミルク");
-    assert_eq!(milk["required"], true);
-    assert_eq!(milk["options"][1]["name"], "オーツミルク");
-    assert_eq!(milk["options"][1]["priceDelta"], 80);
-
-    let master = seen.recv().await.expect("the master read");
-    assert_eq!(master.path, "/v1/order/products/prod_latte");
-    let selections = seen.recv().await.expect("the selections read");
-    assert_eq!(selections.path, "/v1/storekit/products/pd_latte/selections");
-
-    // A row Field has not projected has no twin to ask, and no choices.
     let (status, body) = call(field, "GET", "/v1/menu/items/prod_tart/selections", None).await;
     assert_eq!(status, 200);
-    assert_eq!(body["variants"], json!([]));
-    assert_eq!(body["optionGroups"], json!([]));
+    assert_eq!(body[0]["id"], "opg_milk");
+    assert_eq!(body[0]["options"][0]["id"], "opo_oat");
+    assert_eq!(body[0]["options"][0]["priceDelta"], 80);
+    let call = seen.recv().await.expect("the ERP choices read");
+    assert_eq!(call.path, "/v1/order/products/prod_tart/option-groups");
+    assert!(call.authorization.is_some());
+    assert_eq!(call.operator_id.as_deref(), Some(OPERATOR_ID));
 }
 
 /// The order screens ask by storefront id, the one the cart will send back.

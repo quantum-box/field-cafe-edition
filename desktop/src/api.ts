@@ -495,12 +495,26 @@ export interface ProductSelections {
   optionGroups: SelectionGroup[]
 }
 
-/** What the menu screen registers. Ids are Field's to assign. */
+/** Editable ERP choices; IDs are distinct from storefront IDs. */
 export interface OptionGroupInput {
+  id?: string
   name: string
   selectionType: 'single' | 'multiple'
   required: boolean
-  options: { name: string; priceDelta: number }[]
+  minSelect?: number
+  maxSelect?: number
+  status?: string
+  options: { id?: string; name: string; priceDelta: number; currency?: string | null; status?: string }[]
+}
+
+export interface EditableOptionGroup {
+  id: string
+  name: string
+  selectionType: 'single' | 'multiple'
+  minSelect: number
+  maxSelect: number
+  status: string
+  options: { id: string; name: string; priceDelta: number; currency: string | null; status: string }[]
 }
 
 // Field's pickup lifecycle, in the order a cafe walks through it.
@@ -574,10 +588,13 @@ export function fetchProductSelections(productId: string, signal?: AbortSignal):
 }
 
 /** The choices a master row currently offers, for the menu screen to edit. */
-export function fetchMenuItemSelections(itemId: string, signal?: AbortSignal): Promise<ProductSelections> {
-  return request<ProductSelections>(`/v1/menu/items/${encodeURIComponent(itemId)}/selections`, {
-    signal,
-  }).then(normalizeSelections)
+export function fetchMenuItemSelections(itemId: string, signal?: AbortSignal): Promise<EditableOptionGroup[]> {
+  return request<EditableOptionGroup[]>(`/v1/menu/items/${encodeURIComponent(itemId)}/selections`, { signal }).then((groups) => {
+    if (!Array.isArray(groups) || groups.some((group) => !group.id || !Array.isArray(group.options) || group.options.some((option) => !option.id))) {
+      throw new Error('選択肢のデータを読み取れませんでした。もう一度編集してください。')
+    }
+    return groups
+  })
 }
 
 export function advanceOrder(orderId: string, transition: OrderTransition): Promise<Order> {
