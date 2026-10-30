@@ -363,6 +363,11 @@ export function fetchDashboard(signal?: AbortSignal): Promise<DashboardResponse>
   return request<DashboardResponse>('/v1/dashboard', { signal })
 }
 
+/** Staff-only: persist a recoverable pending reception before a Field write. */
+export function stageStaffReception(reception: CreateReceptionInput): Promise<{ code: string }> {
+  return request('/v1/pre-receptions', { method: 'POST', body: JSON.stringify(reception) })
+}
+
 /** この店舗で受付を待っている事前受付。 */
 export async function fetchPreReceptions(signal?: AbortSignal): Promise<PreReceptionSummary[]> {
   const body = await request<{ preReceptions: PreReceptionSummary[] }>('/v1/pre-receptions', {

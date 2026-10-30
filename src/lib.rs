@@ -128,7 +128,7 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         // サインイン済み。受付コードを入力した店頭端末が、ここで受付にする。
         .route(
             "/v1/pre-receptions",
-            get(pre_receptions::list_pre_receptions),
+            get(pre_receptions::list_pre_receptions).post(pre_receptions::stage_staff_reception),
         )
         .route(
             "/v1/pre-receptions/{code}",

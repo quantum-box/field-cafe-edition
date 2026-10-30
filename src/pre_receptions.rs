@@ -381,6 +381,47 @@ pub async fn create_pre_reception(
         .await?;
     state.public_reception.spend(&tenant_id)?;
 
+    let (code, expires_at, dog_count) = insert_pending(&state, &tenant_id, &reception).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(PreReceptionCreatedResponse {
+            status: STATUS_PENDING,
+            code,
+            store_name,
+            owner_name: reception.owner.name,
+            dog_count,
+            total_amount: reception.total_amount,
+            expires_at,
+        }),
+    ))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaffStagedReception {
+    pub code: String,
+}
+
+/// Stage a staff-entered reception before any Field mutation so an uncertain
+/// result can be found and recovered using the same durable confirmation path.
+pub async fn stage_staff_reception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    payload: Result<Json<ReceptionRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<StaffStagedReception>), ApiError> {
+    let Json(request) =
+        payload.map_err(|_| ApiError::invalid_reception("受付内容を読み取れませんでした。"))?;
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let reception = receptions::validate_dynamic(request).map_err(ApiError::invalid_reception)?;
+    let (code, _, _) = insert_pending(&state, credentials.tenant_id(), &reception).await?;
+    Ok((StatusCode::CREATED, Json(StaffStagedReception { code })))
+}
+
+async fn insert_pending(
+    state: &AppState,
+    tenant_id: &str,
+    reception: &receptions::ValidReception,
+) -> Result<(String, NaiveDateTime, u8), ApiError> {
     let now = clock::naive_now();
     let expires_at = now + PRE_RECEPTION_TTL;
     let dogs: Vec<PreReceptionDog> = reception
@@ -441,18 +482,7 @@ pub async fn create_pre_reception(
         }
     }
 
-    Ok((
-        StatusCode::CREATED,
-        Json(PreReceptionCreatedResponse {
-            status: STATUS_PENDING,
-            code,
-            store_name,
-            owner_name: reception.owner.name,
-            dog_count,
-            total_amount: reception.total_amount,
-            expires_at,
-        }),
-    ))
+    Ok((code, expires_at, dog_count))
 }
 
 /// 6桁の受付コード。`uuid` の乱数をそのまま使い、新しい依存を増やさない。
