@@ -56,10 +56,17 @@ export default function CustomerAdmin() {
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const store = useCurrentStore()
+  const [visibleStoreId, setVisibleStoreId] = useState(store?.id)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detail, setDetail] = useState<CustomerDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setDashboard(null); setCustomers([]); setReceptions([]); setPreReceptions([])
+    setSelectedId(null); setDetail(null); setConfirmingCode(null); setRecoveringCode(null)
+    setRecoveryMessage(null); setError(null); setVisibleStoreId(store?.id)
+  }, [store?.id])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setAppliedSearch(search.trim()), SEARCH_DEBOUNCE_MS)
@@ -100,7 +107,7 @@ export default function CustomerAdmin() {
     })
 
     return () => controller.abort()
-  }, [appliedSearch, refreshToken])
+  }, [appliedSearch, refreshToken, store?.id])
 
   useEffect(() => {
     if (selectedId === null) {
@@ -111,14 +118,14 @@ export default function CustomerAdmin() {
     const controller = new AbortController()
     setDetail(null)
     fetchCustomer(selectedId, controller.signal)
-      .then(setDetail)
+      .then(value => { if (!controller.signal.aborted) setDetail(value) })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return
         setError(cause instanceof Error ? cause.message : '顧客の詳細を読み込めませんでした')
       })
 
     return () => controller.abort()
-  }, [selectedId, refreshToken])
+  }, [selectedId, refreshToken, store?.id])
 
   const refresh = () => setRefreshToken((token) => token + 1)
 
@@ -148,6 +155,8 @@ export default function CustomerAdmin() {
       setCopied(false)
     }
   }
+
+  if (visibleStoreId !== store?.id) return <p role="status">店舗を切り替えています。</p>
 
   if (confirmingCode) return <>
     <button type="button" className="back-button" onClick={() => { setConfirmingCode(null); refresh() }}>顧客管理へ戻る</button>
