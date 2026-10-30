@@ -114,6 +114,7 @@ export interface CreateReceptionInput {
   fieldConsents?: FieldConsentAnswer[]
   planId?: string
   confirmedCustomerId?: string
+  confirmedSubjectIds?: (string | null)[]
   owner: ReceptionOwnerInput
   dogs: ReceptionDogInput[]
   confirmedRules: string[]

@@ -297,11 +297,12 @@ test('uses the explicitly selected free Field plan when confirming a pre-recepti
 })
 
 test('requires explicit customer selection to send a returning member identity', async () => {
-  let body: { reception?: { confirmedCustomerId?: string } } | undefined
+  let body: { reception?: { confirmedCustomerId?: string; confirmedSubjectIds?: (string | null)[] } } | undefined
   const routes = defaultRoutes()
   routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM,
     receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'plan', label: '会員プラン', enabled: true, required: true }], membershipPlans: [] })])
   routes.unshift([/\/v1\/customers\?/, () => json({ customers: [{ ...CUSTOMER, customerId: 'cus_verified', name: '佐藤 太郎', phone: '080-9876-5432' }] })])
+  routes.unshift([/\/v1\/reception-membership\/customers\/cus_verified$/, () => json({ activePlan: null, subjects: [{ id: 'dog_verified', subjectType: 'dog', name: 'モカ', archived: false }], credentials: [] })])
   routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { body = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
   mockApi(routes)
   await renderConnected()
@@ -311,9 +312,15 @@ test('requires explicit customer selection to send a returning member identity',
   const member = await screen.findByRole('radio', { name: /cus_verified/ })
   expect(member).not.toBeChecked()
   fireEvent.click(member)
+  const dogChoice = await screen.findByLabelText(/愛犬 .* の登録確認/)
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  expect(body).toBeUndefined()
+  expect(screen.getByRole('alert')).toHaveTextContent('確認')
+  fireEvent.change(dogChoice, { target: { value: 'existing:dog_verified' } })
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   await screen.findByText('RCP-0007')
   expect(body?.reception?.confirmedCustomerId).toBe('cus_verified')
+  expect(body?.reception?.confirmedSubjectIds).toEqual(['dog_verified'])
 })
 
 const fieldConsentItem = {

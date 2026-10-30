@@ -51,6 +51,8 @@ pub struct ReceptionRequest {
     pub plan_id: Option<String>,
     #[serde(default)]
     pub confirmed_customer_id: Option<String>,
+    #[serde(default)]
+    pub confirmed_subject_ids: Option<Vec<Option<String>>>,
 }
 
 /// The exact Field wording the guest reviewed, plus their answer.
@@ -164,6 +166,7 @@ pub struct ValidReception {
     pub total_amount: u32,
     pub plan_id: Option<String>,
     pub confirmed_customer_id: Option<String>,
+    pub confirmed_subject_ids: Option<Vec<Option<String>>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -287,6 +290,7 @@ fn validate_inner(request: ReceptionRequest, legacy: bool) -> Result<ValidRecept
         field_consents: request.field_consents,
         plan_id: request.plan_id,
         confirmed_customer_id: request.confirmed_customer_id,
+        confirmed_subject_ids: request.confirmed_subject_ids,
         total_amount,
     })
 }
@@ -573,13 +577,72 @@ pub(crate) async fn register_field_reception_for_pre_reception(
         .filter(|_| plan_field.is_some())
         .map(|plan| plan.id.clone());
     let existing_subjects = membership.map(|value| value.subjects).unwrap_or_default();
+    if plan_field.is_some() && existing_customer.is_some() {
+        let choices = reception.confirmed_subject_ids.as_ref().ok_or_else(|| {
+            ApiError::invalid_reception("愛犬ごとに登録済みの愛犬か新規登録かを確認してください。")
+        })?;
+        if choices.len() != reception.dogs.len() {
+            return Err(ApiError::invalid_reception(
+                "愛犬の選択を確認してください。",
+            ));
+        }
+        let mut selected = std::collections::HashSet::new();
+        for (dog, choice) in reception.dogs.iter().zip(choices) {
+            if let Some(id) = choice {
+                if !selected.insert(id)
+                    || !existing_subjects
+                        .iter()
+                        .any(|s| s.id == *id && s.subject_type == "dog" && !s.archived)
+                {
+                    return Err(ApiError::invalid_reception(
+                        "選択した愛犬を確認できません。もう一度選択してください。",
+                    ));
+                }
+            } else if existing_subjects.iter().any(|s| {
+                !s.archived && s.subject_type == "dog" && name_key(&s.name) == name_key(&dog.name)
+            }) {
+                return Err(ApiError::invalid_reception(
+                    "同じ名前の愛犬が登録されています。登録済みの愛犬を確認してください。",
+                ));
+            }
+        }
+    } else if reception.confirmed_subject_ids.is_some() {
+        return Err(ApiError::invalid_reception("愛犬の選択を確認できません。"));
+    }
+    let creating_subject = reception
+        .confirmed_subject_ids
+        .as_ref()
+        .is_some_and(|choices| choices.iter().any(Option::is_none));
+    if creating_subject && !state.config.field_subject_guard_verified {
+        return Err(ApiError::invalid_reception(
+            "Field の愛犬重複防止を確認できません。Field で確認してください。",
+        ));
+    }
+    let selected_subjects: Vec<&str> = reception
+        .confirmed_subject_ids
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Option::as_deref)
+        .collect();
+    if !selected_subjects.is_empty() && !state.config.field_existing_subject_verified {
+        return Err(ApiError::invalid_reception(
+            "Field の登録済み愛犬確認を利用できません。Field で確認してください。",
+        ));
+    }
     let mut input = serde_json::json!({
         "channel": "kiosk",
-        "subjects": membership_subjects(&reception.dogs, &existing_subjects),
+        "subjects": membership_subjects(&reception.dogs, &existing_subjects, reception.confirmed_subject_ids.as_deref()),
         "consents": reception.field_consents.iter().map(|answer| serde_json::json!({
             "consentKey": answer.consent_key, "accepted": answer.accepted,
         })).collect::<Vec<_>>(),
     });
+    if !selected_subjects.is_empty() {
+        input["reuseExistingSubjectIds"] = serde_json::json!(selected_subjects);
+    }
+    if creating_subject {
+        input["rejectDuplicateSubjects"] = serde_json::json!(true);
+    }
     if let Some(plan_id) = new_plan {
         input["planId"] = serde_json::json!(plan_id);
         input["planIfAbsent"] = serde_json::json!(true);
@@ -710,14 +773,17 @@ pub(crate) async fn finish_prepared_registration(
 fn membership_subjects(
     dogs: &[ValidDog],
     existing: &[crate::field::MembershipSubject],
+    choices: Option<&[Option<String>]>,
 ) -> Vec<serde_json::Value> {
     let mut names: std::collections::HashSet<String> = existing
         .iter()
         .filter(|subject| subject.subject_type == "dog" && !subject.archived)
         .map(|subject| name_key(&subject.name))
         .collect();
-    dogs.iter().filter_map(|dog| {
-        if !names.insert(name_key(&dog.name)) { return None; }
+    dogs.iter().enumerate().filter_map(|(index, dog)| {
+        if let Some(choices) = choices {
+            if choices[index].is_some() { return None; }
+        } else if !names.insert(name_key(&dog.name)) { return None; }
         Some(serde_json::json!({
             "subjectType": "dog", "name": dog.name, "sex": if dog.sex.is_empty() { None } else { Some(&dog.sex) },
             "birthDate": dog.birth_date, "customFields": dog.custom_fields,
