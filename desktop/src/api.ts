@@ -264,6 +264,34 @@ async function request<T>(path: string, init?: RequestInit, includeStore = true,
   return response.json() as Promise<T>
 }
 
+export interface TableQr {
+  id: string
+  storeName: string
+  tableName: string | null
+  tableNumber: string | null
+  mode: string
+  enabled: boolean
+}
+export interface CreatedTableQr extends TableQr { publicToken: string }
+export function listTableQrs(): Promise<TableQr[]> { return request('/v1/table-qrs') }
+export function createTableQr(input: { storeName: string; tableName: string; tableNumber: string }): Promise<CreatedTableQr> {
+  return request('/v1/table-qrs', { method: 'POST', body: JSON.stringify(input) })
+}
+export function tableQrUrl(token: string): string {
+  if (!/^[A-Za-z0-9_-]{22,512}$/u.test(token)) throw new Error('発行された QR の情報が正しくありません。')
+  return `${configuredPublicAppUrl ?? 'https://fieldcafe.txcloud.app'}/o/${encodeURIComponent(token)}`
+}
+export function inspectTableVisitById(entryPointId: string): Promise<TableVisit> {
+  return request('/api/order-staff/inspect', { method: 'POST', body: JSON.stringify({ entryPointId }) }, true, configuredPublicAppUrl ?? 'https://fieldcafe.txcloud.app')
+}
+export function endTableVisitById(entryPointId: string, visitId: string): Promise<{ ok: true }> {
+  return request('/api/order-staff/end', { method: 'POST', body: JSON.stringify({ entryPointId, visitId }) }, true, configuredPublicAppUrl ?? 'https://fieldcafe.txcloud.app')
+}
+
+export function maintainTableQr(entryPointId: string, action: 'stop' | 'reissue' | 'recover'): Promise<{ ok?: true; publicToken?: string; warning?: string }> {
+  return request(`/api/order-staff/${action}`, { method: 'POST', body: JSON.stringify({ entryPointId }) }, true, configuredPublicAppUrl ?? 'https://fieldcafe.txcloud.app')
+}
+
 export interface TableVisit {
   storeName: string
   tableName: string

@@ -1,0 +1,85 @@
+//! Staff-only provisioning of Field table entry points.
+use crate::gateway::{resolve_credentials, ApiError, AppState};
+use axum::{
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    Json,
+};
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+const ENTRY_POINTS: &str = "/v1/field/order-entry-points";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateTableQr {
+    pub store_name: String,
+    pub table_name: String,
+    pub table_number: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct TableQr {
+    pub id: String,
+    pub store_name: String,
+    pub table_name: Option<String>,
+    pub table_number: Option<String>,
+    pub mode: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct CreatedTableQr {
+    #[serde(flatten)]
+    pub entry: TableQr,
+    pub public_token: String,
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<TableQr>>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let entries: Vec<TableQr> = state
+        .field
+        .request(Method::GET, ENTRY_POINTS, credentials.as_field(), None)
+        .await?;
+    Ok(Json(
+        entries
+            .into_iter()
+            .filter(|entry| entry.mode == "qr")
+            .collect(),
+    ))
+}
+
+pub async fn create(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateTableQr>,
+) -> Result<(StatusCode, Json<CreatedTableQr>), ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    if input.store_name.trim().is_empty()
+        || input.table_name.trim().is_empty()
+        || input.table_number.trim().is_empty()
+    {
+        return Err(ApiError::bad_request(
+            "店舗名・卓名・卓番号を入力してください",
+        ));
+    }
+    let entry = state
+        .field
+        .request(
+            Method::POST,
+            ENTRY_POINTS,
+            credentials.as_field(),
+            Some(json!({
+                "store_name": input.store_name.trim(), "table_name": input.table_name.trim(),
+                "table_number": input.table_number.trim(), "mode": "qr"
+            })),
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(entry)))
+}
