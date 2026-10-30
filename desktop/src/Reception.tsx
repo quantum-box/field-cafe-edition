@@ -51,6 +51,7 @@ const PRE_RECEPTION_CODE_LEN = 6
 export default function Reception({ initialCode = '' }: { initialCode?: string } = {}) {
   const [connection, setConnection] = useState<ConnectionState>('loading')
   const [form, setForm] = useState<ReceptionForm | null>(null)
+  const [planId, setPlanId] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
   const [currentStep, setCurrentStep] = useState(0)
   const [dogCount, setDogCount] = useState<number | null>(null)
@@ -123,6 +124,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setDogs([emptyDog()])
     setConfirmedRules([])
     setFieldConsents({})
+    setPlanId('')
     setReceipt(null)
     setPreview(null)
     setStepError(null)
@@ -369,7 +371,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setCodeBusy(true)
     setCodeError(null)
     try {
-      setReceipt(await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers() }))
+      setReceipt(await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}) }))
     } catch (error) {
       setCodeError(error instanceof Error ? error.message : '受付を登録できませんでした')
     } finally {
@@ -455,6 +457,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
             </dl>
             {form && <>
               <h3>お客さま情報の確認・追加入力</h3>
+              {form.receptionFields.some(field => field.fieldKey === 'plan' && field.enabled) && <label className="field"><span>会員プラン（登録済みの場合は選択不要）</span><select value={planId} onChange={event => setPlanId(event.target.value)}><option value="">登録済み、または選択しない</option>{(form.membershipPlans ?? []).map(plan => <option key={plan.id} value={plan.id} disabled={plan.feeJpy !== 0}>{plan.name}{plan.feeJpy !== 0 ? '（Field で料金・登録を確認）' : ''}</option>)}</select></label>}
               <OwnerFields form={form} owner={owner} onChange={setOwner} />
               {dogs.map((dog, index) => <fieldset className="dog-card" key={index}>
                 <legend>{dog.name}の追加入力</legend>

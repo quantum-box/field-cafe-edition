@@ -216,6 +216,7 @@ impl PreReceptionRow {
             dogs,
             confirmed_rules: serde_json::from_str(&self.confirmed_rules).unwrap_or_default(),
             field_consents: Vec::new(),
+            plan_id: None,
         }
     }
 }
@@ -357,6 +358,11 @@ pub async fn create_pre_reception(
         ApiError::invalid_reception("受付内容を読み取れませんでした。入力内容をご確認ください。")
             .with_source(anyhow::Error::new(rejection))
     })?;
+    if request.plan_id.is_some() {
+        return Err(ApiError::invalid_reception(
+            "会員プランは店頭でスタッフが確認します。",
+        ));
+    }
     let reception = receptions::validate(request).map_err(ApiError::invalid_reception)?;
 
     // 店舗の実在確認を先にする。存在しない店舗の予算を消費させない。

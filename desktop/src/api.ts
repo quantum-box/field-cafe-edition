@@ -72,6 +72,7 @@ export interface CustomFieldDefinition {
 export interface ReceptionForm {
   receptionFields: ReceptionField[]
   customFieldDefinitions: CustomFieldDefinition[]
+  membershipPlans?: { id: string; name: string; feeJpy: number | null; active: boolean }[]
   fieldConsentItems?: FieldConsentItem[]
   courses: Course[]
   rules: Rule[]
@@ -111,6 +112,7 @@ export interface ReceptionDogInput {
 
 export interface CreateReceptionInput {
   fieldConsents?: FieldConsentAnswer[]
+  planId?: string
   owner: ReceptionOwnerInput
   dogs: ReceptionDogInput[]
   confirmedRules: string[]

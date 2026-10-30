@@ -42,6 +42,7 @@ pub struct CustomField {
 pub struct ReceptionDefinition {
     pub reception_fields: Vec<ReceptionField>,
     pub custom_field_definitions: Vec<CustomField>,
+    pub membership_plans: Vec<crate::field::MembershipPlan>,
 }
 
 #[derive(Deserialize)]
@@ -83,9 +84,19 @@ pub async fn load(
         .collect();
     custom_field_definitions
         .sort_by(|a, b| (a.sort_order, &a.field_key).cmp(&(b.sort_order, &b.field_key)));
+    let plans_enabled = fields
+        .items
+        .iter()
+        .any(|field| field.enabled && field.field_key == "plan");
+    let membership_plans = if plans_enabled {
+        field.membership_plans(credentials).await?
+    } else {
+        Vec::new()
+    };
     Ok(ReceptionDefinition {
         reception_fields: fields.items,
         custom_field_definitions,
+        membership_plans,
     })
 }
 
@@ -99,7 +110,7 @@ impl ReceptionDefinition {
             return Err("Fieldの受付項目で愛犬の対象欄を有効にしてください。ドッグラン受付には愛犬名が必要です。".into());
         }
         for f in &self.reception_fields {
-            if f.enabled && f.required && matches!(f.field_key.as_str(), "plan" | "credential") {
+            if f.enabled && f.required && f.field_key == "credential" {
                 return Err(format!("「{}」の登録はFieldの会員受付で行ってください。このドッグラン受付では会員プラン・証明書の登録に対応していません。", f.label));
             }
         }
@@ -444,6 +455,7 @@ mod tests {
                 label: "愛犬名".into(),
             }],
             custom_field_definitions: vec![],
+            membership_plans: vec![],
         };
         assert!(definition.validate(&reception).is_ok());
         definition.reception_fields.push(ReceptionField {
