@@ -17,3 +17,10 @@ it('recognizes newly sold-out items without rejecting an available cart', () => 
   expect(reconcileMenu(old, old, cart).unavailable).toBe(false)
   expect(reconcileMenu(old, { ...old, items: [{ ...old.items[0], orderable: false }] }, cart).unavailable).toBe(true)
 })
+
+it('keeps a shared cart item removable even when neither menu contains it', () => {
+  const cart = changeLineQuantity({}, 'unknown', 1)
+  const result = reconcileMenu(old, old, cart)
+  expect(result.unavailable).toBe(true)
+  expect(result.menu.items.find(item => item.id === 'unknown')).toMatchObject({ name: '販売終了の商品', orderable: false })
+})

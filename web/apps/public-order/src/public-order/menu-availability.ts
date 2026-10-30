@@ -6,7 +6,10 @@ export function reconcileMenu(previous: Menu, latest: Menu, cart: Cart): { menu:
   const unavailable = new Set(Object.values(cart)
     .filter(line => byId.get(line.productId)?.orderable === false || !byId.has(line.productId))
     .map(line => line.productId))
-  const missing = previous.items.filter(item => !byId.has(item.id) && unavailable.has(item.id))
-    .map(item => ({ ...item, orderable: false }))
+  const previousById = new Map(previous.items.map(item => [item.id, item]))
+  const missing = [...unavailable].filter(id => !byId.has(id)).map(id => ({
+    ...(previousById.get(id) ?? { id, name: '販売終了の商品', description: null, price: 0, categoryId: null }),
+    orderable: false,
+  }))
   return { menu: { ...latest, items: [...latest.items, ...missing] }, unavailable: unavailable.size > 0 }
 }

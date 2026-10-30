@@ -676,7 +676,7 @@ function ConfirmStep({
                   ＋
                 </button>
               </div>
-              <strong>{pricingReady ? formatYen(line.amount) : '確認中'}</strong>
+              <strong>{line.item.orderable === false ? '販売不可' : pricingReady ? formatYen(line.amount) : '確認中'}</strong>
               <button className="remove-line" type="button" disabled={busy || editsDisabled} aria-label={`${label}をカートから削除`} onClick={() => onRemove(line.key)}>削除</button>
               <label className="confirm-note">
                 <SharedNote
@@ -690,7 +690,7 @@ function ConfirmStep({
           )
         })}
       </ul>
-      <div className="total-row"><span>合計</span><strong>{pricingReady ? formatYen(total) : '確認中'}</strong></div>
+      <div className="total-row"><span>合計</span><strong>{lines.some(line => line.item.orderable === false) ? '確認できません' : pricingReady ? formatYen(total) : '確認中'}</strong></div>
       <label className="field-label" htmlFor="customer-name">
         お呼び出し名 <span>（任意）</span>
         <input
