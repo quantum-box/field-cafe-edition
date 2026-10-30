@@ -1,3 +1,4 @@
+import { reconcileMenu } from '../public-order/menu-availability'
 import { useCartSelections } from '../public-order/use-cart-selections'
 import { MenuStep } from '../public-order/menu-browser'
 import { Link } from '@tanstack/react-router'
@@ -225,11 +226,22 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
       setState((current) => ({ ...current, error: '商品を1つ以上選んでください。' }))
       return
     }
-    const key = idempotencyKey.current ?? newIdempotencyKey()
-    idempotencyKey.current = key
     setBusy(true)
     setState((current) => ({ ...current, error: null }))
     try {
+      // A prior attempt with an unknown result must remain retryable even if
+      // availability has changed; only a new checkout refreshes the menu.
+      if (!idempotencyKey.current && !shared.snapshot?.pending) {
+        const latest = await getPublicMenu()
+        const refreshed = reconcileMenu(menu, latest, state.cart)
+        setMenu(refreshed.menu)
+        if (refreshed.unavailable) {
+          setState(current => ({ ...current, error: '売切れまたは販売終了の商品があります。カートから削除してください。' }))
+          return
+        }
+      }
+      const key = idempotencyKey.current ?? newIdempotencyKey()
+      idempotencyKey.current = key
       const order = realtime && !isKiosk ? await shared.checkout(state.customerName) : await placePublicOrder({
         data: {
           idempotencyKey: key,
