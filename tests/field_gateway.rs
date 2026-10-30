@@ -560,6 +560,33 @@ async fn table_qrs_require_staff_and_only_creation_returns_the_token() {
 }
 
 #[tokio::test]
+async fn anonymous_physical_store_requests_never_reach_field() {
+    let (field, mut seen) = start_field_stub().await;
+    let auth_address = start_auth_stub().await;
+    let state = AppState::new(
+        RuntimeConfig::for_upstreams(format!("http://{field}"), format!("http://{auth_address}")),
+        FieldClient::new(format!("http://{field}")).expect("client should build"),
+        TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
+        db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let app_address = listener.local_addr().expect("port");
+    tokio::spawn(async move {
+        axum::serve(listener, app(state)).await.expect("app served");
+    });
+
+    for path in ["/v1/order-stores", "/v1/table-qrs"] {
+        let response = reqwest::Client::new()
+            .get(format!("http://{app_address}{path}"))
+            .send()
+            .await
+            .expect("the app should answer");
+        assert_eq!(response.status(), 401, "{path}");
+        assert!(seen.try_recv().is_err(), "Field must not have been called");
+    }
+}
+
+#[tokio::test]
 async fn a_guest_reads_the_menu_field_publishes() {
     let (field, _seen) = start_field_stub().await;
 
@@ -1028,31 +1055,4 @@ async fn readback_failure_does_not_replay_a_successful_order_action() {
         "/v1/storekit/orders/co_readback_failure"
     );
     assert!(seen.try_recv().is_err());
-}
-
-#[tokio::test]
-async fn anonymous_physical_store_requests_never_reach_field() {
-    let (field, mut seen) = start_field_stub().await;
-    let auth_address = start_auth_stub().await;
-    let state = AppState::new(
-        RuntimeConfig::for_upstreams(format!("http://{field}"), format!("http://{auth_address}")),
-        FieldClient::new(format!("http://{field}")).expect("client should build"),
-        TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
-        db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let app_address = listener.local_addr().expect("port");
-    tokio::spawn(async move {
-        axum::serve(listener, app(state)).await.expect("app served");
-    });
-
-    for path in ["/v1/order-stores", "/v1/table-qrs"] {
-        let response = reqwest::Client::new()
-            .get(format!("http://{app_address}{path}"))
-            .send()
-            .await
-            .expect("the app should answer");
-        assert_eq!(response.status(), 401, "{path}");
-        assert!(seen.try_recv().is_err(), "Field must not have been called");
-    }
 }
