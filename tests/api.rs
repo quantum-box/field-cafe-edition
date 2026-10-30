@@ -485,6 +485,10 @@ impl TestApp {
 
 /// テストごとに専用のデータベースを作り直し、Field の代役を1つ立てる。
 async fn setup(name: &str) -> Option<TestApp> {
+    setup_with_plan_guard(name, true).await
+}
+
+async fn setup_with_plan_guard(name: &str, verified: bool) -> Option<TestApp> {
     let Ok(base_url) = std::env::var("FIELD_CAFE_TEST_DATABASE_URL") else {
         eprintln!(
             "skipping {name}: FIELD_CAFE_TEST_DATABASE_URL が未設定です（tests/api.rs 冒頭の手順を参照）"
@@ -523,6 +527,7 @@ async fn setup(name: &str) -> Option<TestApp> {
         format!("http://{auth_address}"),
     );
     config.field_membership_replay_verified = true;
+    config.field_plan_guard_verified = verified;
     let state = AppState::new(
         config,
         FieldClient::new(format!("http://{field_address}")).expect("client should build"),
@@ -1293,6 +1298,10 @@ async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_p
         app.field.registrations.lock().unwrap()[0]["planId"],
         "free-plan"
     );
+    assert_eq!(
+        app.field.registrations.lock().unwrap()[0]["planIfAbsent"],
+        true
+    );
     let next_code = app.pre_register(OPERATOR_ID, &request).await;
     let (status, result) = app
         .post(
@@ -1317,6 +1326,27 @@ async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_p
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(app.field.registrations.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn free_plan_is_not_assigned_when_field_guard_is_unverified() {
+    let Some(app) = setup_with_plan_guard("pre_reception_plan_unverified", false).await else {
+        return;
+    };
+    *app.field.require_plan.lock().unwrap() = true;
+    let request = reception("090-7000-0302", 1);
+    let code = app.pre_register(OPERATOR_ID, &request).await;
+    let mut selected = request;
+    selected["planId"] = json!("free-plan");
+    let (status, body) = app
+        .post(
+            &format!("/v1/pre-receptions/{code}/confirm"),
+            &json!({"reception": selected}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(app.field.count(), 0);
+    assert!(app.field.registrations.lock().unwrap().is_empty());
 }
 
 /// 同じコードは一度しか使えない。

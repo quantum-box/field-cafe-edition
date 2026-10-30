@@ -69,6 +69,9 @@ Field が発行する session token で Field へ届きます。未設定のま�
 `FIELD_CAFE_MEMBERSHIP_REPLAY_VERIFIED=true` を設定して有効にします。既定は無効です。
 初回送信時と復旧時の両方で有効でなかった受付は自動再送せず、Field と受付履歴を
 スタッフが確認します。完了した受付の一時的な復旧データは消去されます。
+事前受付での無料プラン付与も既定では無効です。接続先 Field が `planIfAbsent` に
+よる同時付与の防止に対応していることを確認した後だけ、
+`FIELD_CAFE_PLAN_GUARD_VERIFIED=true` を設定します。
 
 ```bash
 mise run db:up

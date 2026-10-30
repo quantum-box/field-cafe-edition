@@ -538,6 +538,9 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     if new_plan.is_some() && pre_reception.is_none() {
         return Err(ApiError::invalid_reception("この受付では会員プランを安全に登録できません。Field でプランを登録してから受付してください。"));
     }
+    if new_plan.is_some() && !state.config.field_plan_guard_verified {
+        return Err(ApiError::invalid_reception("Field のプラン重複防止を確認できないため、Field でプランを登録してから受付してください。"));
+    }
     let existing_subjects = membership.map(|value| value.subjects).unwrap_or_default();
     let mut input = serde_json::json!({
         "channel": "kiosk",
@@ -548,6 +551,7 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     });
     if let Some(plan_id) = new_plan {
         input["planId"] = serde_json::json!(plan_id);
+        input["planIfAbsent"] = serde_json::json!(true);
     }
     if let Some(customer) = &existing_customer {
         input["customerId"] = serde_json::json!(customer.id);

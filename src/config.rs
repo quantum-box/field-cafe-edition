@@ -39,6 +39,8 @@ pub struct RuntimeConfig {
     /// Set only after the configured Field deployment is verified to enforce
     /// requestKey idempotency for membership registration.
     pub field_membership_replay_verified: bool,
+    /// True only when the configured Field deployment enforces planIfAbsent.
+    pub field_plan_guard_verified: bool,
     pub(crate) allowed_origins: Vec<String>,
 }
 
@@ -90,6 +92,8 @@ impl RuntimeConfig {
             )
             .as_deref()
                 == Some("true"),
+            field_plan_guard_verified: non_empty_var("FIELD_CAFE_PLAN_GUARD_VERIFIED").as_deref()
+                == Some("true"),
             allowed_origins: parse_csv_list(non_empty_var("FIELD_CAFE_ALLOWED_ORIGINS")),
         })
     }
@@ -139,6 +143,7 @@ impl Default for RuntimeConfig {
             platform_id: None,
             database_url: None,
             field_membership_replay_verified: false,
+            field_plan_guard_verified: false,
             allowed_origins: Vec::new(),
         }
     }
