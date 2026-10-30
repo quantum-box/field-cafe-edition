@@ -63,14 +63,14 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             post(stub_advance),
         )
         .route(
+            "/v1/field/order-entry-points",
+            get(stub_table_qrs).post(stub_create_table_qr),
+        )
+        .route(
             "/v1/order/products",
             get(stub_menu_items).post(stub_create_menu_item),
         )
         .route("/v1/order/products/{product_id}", get(stub_menu_item))
-        .route(
-            "/v1/field/order-entry-points",
-            get(stub_table_qrs).post(stub_create_table_qr),
-        )
         .with_state(StubState {
             seen,
             orders: Arc::default(),
