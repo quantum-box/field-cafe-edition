@@ -189,6 +189,7 @@ spec:
       readinessProof:
         path: /healthz
       worker:
+        dispatch: true
         generateConfig: true
         main: build/index.js
         compatibilityDate: "2026-09-01"
