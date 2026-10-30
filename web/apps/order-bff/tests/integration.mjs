@@ -118,6 +118,7 @@ try {
   const rejectCart = await ok('cart', owner, rejectVisit, op('reject-operation'), rejectTable)
   const attempt = await ok('checkout', owner, rejectVisit, { revision: rejectCart.revision, sessionRef: '8'.repeat(32) }, rejectTable)
   const payload = { key: attempt.pending.key, sessionRef: attempt.pending.session_ref, revision: attempt.revision }
+  assert.equal((await request('checkout-rejected', owner, rejectVisit, payload, rejectTable, { Authorization: '' })).status, 401)
   assert.equal((await request('checkout-rejected', owner, rejectVisit, { ...payload, key: 'wrong' }, rejectTable)).status, 409)
   assert.equal((await request('checkout-rejected', owner, rejectVisit, { ...payload, sessionRef: '7'.repeat(32) }, rejectTable)).status, 409)
   assert.equal((await request('checkout-rejected', owner, rejectVisit, { ...payload, revision: payload.revision - 1 }, rejectTable)).status, 409)
