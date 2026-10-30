@@ -30,3 +30,14 @@ it('does not report missing membership when the Field lookup fails', async () =>
   fireEvent.click(screen.getByRole('button', { name: 'もう一度確認' }))
   expect(await screen.findByText(/有効なプランはありません/)).toBeInTheDocument()
 })
+it('does not show a late membership response after the selected customer changes', async () => {
+  let finish!: (value: unknown) => void
+  api.fetch.mockReturnValue(new Promise(resolve => { finish = resolve }))
+  const rendered = render(<MembershipSummary key="cus_1" customerId="cus_1" />)
+  fireEvent.click(screen.getByRole('button', { name: '会員情報を確認' }))
+  rendered.rerender(<MembershipSummary key="cus_2" customerId="cus_2" />)
+  finish({ activePlan: { name: '前のお客さまのプラン' }, subjects: [], credentials: [] })
+  await Promise.resolve()
+  expect(screen.queryByText(/前のお客さまのプラン/)).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '会員情報を確認' })).toBeInTheDocument()
+})
