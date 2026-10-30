@@ -551,6 +551,8 @@ struct MembershipConsentItems {
 pub struct CustomerMembership {
     pub customer: Customer,
     pub subjects: Vec<MembershipSubject>,
+    #[serde(default)]
+    pub credentials: Vec<crate::reception_membership::MembershipCredential>,
     #[serde(default, rename = "activePlan")]
     pub active_plan: Option<MembershipPlan>,
     #[serde(default, rename = "registrationRequestKey")]

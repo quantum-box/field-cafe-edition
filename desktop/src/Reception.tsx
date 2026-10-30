@@ -63,6 +63,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   const [memberDetails, setMemberDetails] = useState<{ id: string; data: ReceptionMembershipView } | null>(null)
   const [subjectChoices, setSubjectChoices] = useState<(string | null | undefined)[]>([])
   const [subjectError, setSubjectError] = useState<string | null>(null)
+  const [confirmedCredentialIds, setConfirmedCredentialIds] = useState<string[]>([])
   const [formError, setFormError] = useState<string | null>(null)
   const [currentStep, setCurrentStep] = useState(0)
   const [dogCount, setDogCount] = useState<number | null>(null)
@@ -145,7 +146,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   useEffect(() => {
     const controller = new AbortController()
     setMemberCandidates([]); setConfirmedCustomerId(''); setMemberLookupError(null)
-    if ((!preview && currentStep !== STEPS.length - 1) || !form?.receptionFields.some(field => field.fieldKey === 'plan' && field.enabled) || !owner.phone.trim()) { setMemberLookupPending(false); return () => controller.abort() }
+    if ((!preview && currentStep !== STEPS.length - 1) || !form?.receptionFields.some(field => (field.fieldKey === 'plan' || field.fieldKey === 'credential') && field.enabled) || !owner.phone.trim()) { setMemberLookupPending(false); return () => controller.abort() }
     setMemberLookupPending(true)
     const nameKey = owner.name.replace(/\s/gu, '')
     const phoneKey = owner.phone.replace(/\D/gu, '')
@@ -157,7 +158,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
 
   useEffect(() => {
     const controller = new AbortController()
-    setMemberDetails(null); setSubjectChoices([]); setSubjectError(null)
+    setMemberDetails(null); setSubjectChoices([]); setSubjectError(null); setConfirmedCredentialIds([])
     if (confirmedCustomerId) {
       void fetchReceptionMembership(confirmedCustomerId, controller.signal).then(data => {
         if (!controller.signal.aborted) setMemberDetails({ id: confirmedCustomerId, data })
@@ -167,10 +168,12 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   }, [confirmedCustomerId, store?.id])
 
   const dogNames = JSON.stringify(dogs.map(dog => dog.name))
-  useEffect(() => { setSubjectChoices([]) }, [dogNames])
+  useEffect(() => { setSubjectChoices([]); setConfirmedCredentialIds([]) }, [dogNames])
 
   const subjectsConfirmed = !confirmedCustomerId || (memberDetails?.id === confirmedCustomerId && !subjectError && dogs.every((_, index) => subjectChoices[index] !== undefined))
-  const confirmedSubjects = () => confirmedCustomerId ? { confirmedSubjectIds: dogs.map((_, index) => subjectChoices[index] ?? null) } : {}
+  const confirmedSubjects = () => confirmedCustomerId ? { confirmedSubjectIds: dogs.map((_, index) => subjectChoices[index] ?? null), ...(confirmedCredentialIds.length ? { confirmedCredentialIds } : {}) } : {}
+  const credentialSetting = form?.receptionFields.find(field => field.fieldKey === 'credential' && field.enabled)
+  const credentialConfirmed = !credentialSetting?.required || confirmedCredentialIds.length > 0
 
   const retry = () => {
     void checkConnection()
@@ -294,6 +297,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   const submitReception = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!limits || dogCount === null) return
+    if (!credentialConfirmed) { setStepError('証明書を確認してください。登録がない場合は Field で登録してください。'); return }
     if (!subjectsConfirmed) { setStepError("愛犬の登録情報を確認し、それぞれ選択してください。"); return }
     if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setStepError('既存会員の候補を確認し、該当するお客さまを選択してください。'); return }
     const error = validateOwner(owner, limits, form ?? undefined) ?? validateDogs(dogs, limits, form ?? undefined)
@@ -407,6 +411,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
 
   const confirmCode = async () => {
     if (!preview || !fieldConsentsComplete || !limits) return
+    if (!credentialConfirmed) { setCodeError('証明書を確認してください。登録がない場合は Field で登録してください。'); return }
     if (!subjectsConfirmed) { setCodeError("愛犬の登録情報を確認し、それぞれ選択してください。"); return }
     if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setCodeError('既存会員の候補を確認し、該当するお客さまを選択してください。'); return }
     const error = validateOwner(owner, limits, form ?? undefined) ?? validateDogs(dogs, limits, form ?? undefined)
@@ -448,9 +453,14 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     {memberDetails?.id === confirmedCustomerId && dogs.map((dog, index) => <label key={index}>愛犬「{dog.name}」の登録確認
       <select aria-label={`愛犬 ${dog.name} の登録確認`} value={subjectChoices[index] === undefined ? '' : subjectChoices[index] === null ? 'new' : `existing:${subjectChoices[index]}`} onChange={event => {
         const value = event.target.value
+        setConfirmedCredentialIds([])
         setSubjectChoices(current => { const next = [...current]; next[index] = value === 'new' ? null : value.startsWith('existing:') ? value.slice(9) : undefined; return next })
       }}><option value="">選択してください</option><option value="new">新規登録する</option>{memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => <option key={subject.id} value={`existing:${subject.id}`}>{subject.name}（{subject.id}）</option>)}</select>
     </label>)}
+    {credentialSetting && <fieldset><legend>{credentialSetting.label}の確認{credentialSetting.required ? '（必須）' : '（任意）'}</legend>
+      <p>スタッフが証明書と有効期限を確認し、使用する登録済み証明書を選んでください。登録や更新が必要な場合は Field で行ってください。</p>
+      {memberDetails?.id === confirmedCustomerId && memberDetails.data.credentials.filter(item => !item.archived && (!item.subjectId || subjectChoices.includes(item.subjectId))).map(item => <label key={item.id}><input type="checkbox" checked={confirmedCredentialIds.includes(item.id)} onChange={event => setConfirmedCredentialIds(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))} />{item.label} · {memberDetails.data.subjects.find(subject => subject.id === item.subjectId)?.name ?? '会員本人'} · 有効期限: {item.expiresOn ?? '未登録'} · {item.verifiedAt ? '確認記録あり' : '確認記録なし'}</label>)}
+    </fieldset>}
   </>
 
   const renderCodeEntry = () => (

@@ -109,11 +109,6 @@ impl ReceptionDefinition {
         {
             return Err("Fieldの受付項目で愛犬の対象欄を有効にしてください。ドッグラン受付には愛犬名が必要です。".into());
         }
-        for f in &self.reception_fields {
-            if f.enabled && f.required && f.field_key == "credential" {
-                return Err(format!("「{}」の登録はFieldの会員受付で行ってください。このドッグラン受付では会員プラン・証明書の登録に対応していません。", f.label));
-            }
-        }
         for f in &self.custom_field_definitions {
             if !matches!(
                 f.field_type.as_str(),
