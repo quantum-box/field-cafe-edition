@@ -119,6 +119,15 @@ export interface NewReceptionCredential {
   verified: boolean
 }
 
+export interface ReceptionCredentialUpdate {
+  id: string
+  expectedUpdatedAt: string
+  label: string
+  issuedOn: string | null
+  expiresOn: string | null
+  verified: boolean | null
+}
+
 export interface CreateReceptionInput {
   fieldConsents?: FieldConsentAnswer[]
   planId?: string
@@ -126,6 +135,7 @@ export interface CreateReceptionInput {
   confirmedSubjectIds?: (string | null)[]
   confirmedCredentialIds?: string[]
   newCredentials?: NewReceptionCredential[]
+  credentialUpdates?: ReceptionCredentialUpdate[]
   owner: ReceptionOwnerInput
   dogs: ReceptionDogInput[]
   confirmedRules: string[]
@@ -610,7 +620,7 @@ export async function fetchPostalAddresses(postalCode: string, signal: AbortSign
 export interface ReceptionMembershipView {
   activePlan: { id: string; name: string; description: string | null; active: boolean } | null
   subjects: { id: string; subjectType: string; name: string; archived: boolean }[]
-  credentials: { id: string; subjectId: string | null; kind: string; label: string; issuedOn: string | null; expiresOn: string | null; verifiedAt: string | null; archived: boolean }[]
+  credentials: { id: string; subjectId: string | null; kind: string; label: string; issuedOn: string | null; expiresOn: string | null; verifiedAt: string | null; archived: boolean; updatedAt?: string | null }[]
 }
 export function fetchReceptionMembership(customerId: string, signal?: AbortSignal): Promise<ReceptionMembershipView> {
   return request(`/v1/reception-membership/customers/${encodeURIComponent(customerId)}`, { signal })

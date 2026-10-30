@@ -325,11 +325,11 @@ test('requires explicit customer selection to send a returning member identity',
 })
 
 test('requires staff to choose the existing certificate after choosing its dog', async () => {
-  let body: { reception?: { confirmedSubjectIds?: string[]; confirmedCredentialIds?: string[] } } | undefined
+  let body: { reception?: { confirmedSubjectIds?: string[]; confirmedCredentialIds?: string[]; credentialUpdates?: { id: string; expectedUpdatedAt: string; expiresOn: string | null }[] } } | undefined
   const routes = defaultRoutes()
   routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
   routes.unshift([/\/v1\/customers\?/, () => json({ customers: [{ ...CUSTOMER, customerId: 'cus_verified', name: '佐藤 太郎', phone: '080-9876-5432' }] })])
-  routes.unshift([/\/v1\/reception-membership\/customers\/cus_verified$/, () => json({ activePlan: null, subjects: [{ id: 'dog_verified', subjectType: 'dog', name: 'モカ', archived: false }], credentials: [{ id: 'cert_verified', subjectId: 'dog_verified', kind: 'certificate', label: '混合ワクチン', issuedOn: null, expiresOn: '2027-01-01', verifiedAt: null, archived: false }] })])
+  routes.unshift([/\/v1\/reception-membership\/customers\/cus_verified$/, () => json({ activePlan: null, subjects: [{ id: 'dog_verified', subjectType: 'dog', name: 'モカ', archived: false }], credentials: [{ id: 'cert_verified', subjectId: 'dog_verified', kind: 'certificate', label: '混合ワクチン', issuedOn: null, expiresOn: '2027-01-01', verifiedAt: null, archived: false, updatedAt: '2026-10-01T00:00:00Z' }] })])
   routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { body = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
   mockApi(routes)
   await renderConnected()
@@ -342,10 +342,13 @@ test('requires staff to choose the existing certificate after choosing its dog',
   expect(body).toBeUndefined()
   expect(screen.getByRole('alert')).toHaveTextContent('証明書')
   fireEvent.click(screen.getByRole('checkbox', { name: /混合ワクチン.*2027-01-01/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'この証明書を更新' }))
+  fireEvent.change(screen.getByLabelText('混合ワクチン の更新有効期限'), { target: { value: '2028-01-01' } })
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   await screen.findByText('RCP-0007')
   expect(body?.reception?.confirmedSubjectIds).toEqual(['dog_verified'])
   expect(body?.reception?.confirmedCredentialIds).toEqual(['cert_verified'])
+  expect(body?.reception?.credentialUpdates?.[0]).toMatchObject({ id: 'cert_verified', expectedUpdatedAt: '2026-10-01T00:00:00Z', expiresOn: '2028-01-01' })
 })
 
 test('staff can enter a new certificate when confirming a pre-reception', async () => {
