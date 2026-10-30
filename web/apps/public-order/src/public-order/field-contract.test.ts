@@ -271,3 +271,8 @@ describe("the Field API's order lines with choices", () => {
     expect(order.items[1]).toMatchObject({ variantName: null, options: [], note: null })
   })
 })
+
+it('uses the order reference Field gives the customer', () => {
+  expect(normalizeFieldOrder({ id: 'co_1', order_number: 'SK-9365b88f974fecba', items: [] }).orderNumber)
+    .toBe('SK-9365b88f974fecba')
+})
