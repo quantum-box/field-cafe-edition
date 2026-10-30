@@ -528,6 +528,7 @@ async fn setup_with_plan_guard(name: &str, verified: bool) -> Option<TestApp> {
     );
     config.field_membership_replay_verified = true;
     config.field_plan_guard_verified = verified;
+    config.field_subject_guard_verified = true;
     let state = AppState::new(
         config,
         FieldClient::new(format!("http://{field_address}")).expect("client should build"),
@@ -1300,6 +1301,10 @@ async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_p
     );
     assert_eq!(
         app.field.registrations.lock().unwrap()[0]["planIfAbsent"],
+        true
+    );
+    assert_eq!(
+        app.field.registrations.lock().unwrap()[0]["rejectDuplicateSubjects"],
         true
     );
     let next_code = app.pre_register(OPERATOR_ID, &request).await;

@@ -72,6 +72,9 @@ Field が発行する session token で Field へ届きます。未設定のま�
 事前受付での無料プラン付与も既定では無効です。接続先 Field が `planIfAbsent` に
 よる同時付与の防止に対応していることを確認した後だけ、
 `FIELD_CAFE_PLAN_GUARD_VERIFIED=true` を設定します。
+同様に、Field の `rejectDuplicateSubjects` が稼働していることを確認した場合は
+`FIELD_CAFE_SUBJECT_GUARD_VERIFIED=true` を設定し、事前受付の愛犬重複を防ぎます。
+どちらも既定では無効です。
 
 ```bash
 mise run db:up

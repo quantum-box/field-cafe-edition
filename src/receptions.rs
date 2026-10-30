@@ -570,6 +570,9 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     // After this durable transition a network failure cannot safely make the
     // code reusable: Field may have committed despite a missing response.
     if let Some((id, tenant_id, request)) = pre_reception {
+        if state.config.field_subject_guard_verified {
+            input["rejectDuplicateSubjects"] = serde_json::json!(true);
+        }
         if state.config.field_membership_replay_verified {
             input["requestKey"] = serde_json::json!(format!("cafe-pre-{}", uuid::Uuid::new_v4()));
         }

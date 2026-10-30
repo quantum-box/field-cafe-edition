@@ -680,6 +680,17 @@ pub async fn recover_pre_reception(
             "Field のプラン重複防止を確認できないため、自動復旧できません。",
         ));
     }
+    if snapshot
+        .field_input
+        .get("rejectDuplicateSubjects")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+        && !state.config.field_subject_guard_verified
+    {
+        return Err(ApiError::conflict(
+            "Field の愛犬の重複防止を確認できないため、自動復旧できません。",
+        ));
+    }
     let reception =
         receptions::validate_dynamic(snapshot.request).map_err(ApiError::invalid_reception)?;
     if reception.total_amount != snapshot.total_amount {
