@@ -226,6 +226,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
       setState((current) => ({ ...current, error: '商品を1つ以上選んでください。' }))
       return
     }
+    const checkoutRevision = shared.snapshot?.revision
     setBusy(true)
     setState((current) => ({ ...current, error: null }))
     try {
@@ -242,7 +243,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
       }
       const key = idempotencyKey.current ?? newIdempotencyKey()
       idempotencyKey.current = key
-      const order = realtime && !isKiosk ? await shared.checkout(state.customerName) : await placePublicOrder({
+      const order = realtime && !isKiosk ? await shared.checkout(state.customerName, checkoutRevision) : await placePublicOrder({
         data: {
           idempotencyKey: key,
           ...(state.customerName.trim() ? { customerName: state.customerName.trim() } : {}),
