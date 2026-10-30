@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   fetchMenu,
+  fetchReceptions,
+  type ReceptionRecord,
   fetchProductSelections,
   placeOrder,
   type Menu,
@@ -28,6 +30,7 @@ import {
   type SelectionsByProduct,
 } from './cart'
 import { currentSessionId, startNewSession } from './session'
+import { useCurrentStore } from './auth/useCurrentStore'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
@@ -51,6 +54,13 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [tableNumber, setTableNumber] = useState('')
   const [fulfillmentMethod, setFulfillmentMethod] = useState<'dine_in' | 'pickup'>('dine_in')
   const [customerName, setCustomerName] = useState('')
+  const [receptions, setReceptions] = useState<ReceptionRecord[]>([])
+  const [selectedReceptionId, setSelectedReceptionId] = useState<number | null>(null)
+  const [receptionsLoaded, setReceptionsLoaded] = useState(false)
+  const [receptionsError, setReceptionsError] = useState<string | null>(null)
+  const [receptionsLoading, setReceptionsLoading] = useState(false)
+  const receptionVersion = useRef(0)
+  const store = useCurrentStore()
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [placed, setPlaced] = useState<Order | null>(null)
@@ -75,6 +85,22 @@ export default function OrderPad({ channel }: OrderPadProps) {
     void loadMenu(controller.signal)
     return () => controller.abort()
   }, [loadMenu])
+
+  useEffect(() => {
+    receptionVersion.current++
+    setReceptions([]); setSelectedReceptionId(null); setReceptionsLoaded(false); setReceptionsError(null); setReceptionsLoading(false)
+  }, [store?.id, channel])
+
+  const loadReceptions = async () => {
+    const version = ++receptionVersion.current
+    setReceptionsLoading(true); setReceptionsError(null); setSelectedReceptionId(null)
+    try {
+      const result = await fetchReceptions({ limit: 50 })
+      if (version === receptionVersion.current) { setReceptions(result); setReceptionsLoaded(true) }
+    } catch (error) {
+      if (version === receptionVersion.current) setReceptionsError(error instanceof Error ? error.message : '受付を読み込めませんでした')
+    } finally { if (version === receptionVersion.current) setReceptionsLoading(false) }
+  }
 
   const items = menu?.items ?? []
   const grouped = useMemo(() => groupByCategory(menu), [menu])
@@ -123,6 +149,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         fulfillmentMethod: channel === 'staff' ? fulfillmentMethod : 'pickup',
         tableNumber: channel === 'staff' && fulfillmentMethod === 'pickup' ? undefined : tableNumber.trim() || undefined,
         customerName: customerName.trim() || undefined,
+        ...(channel === 'staff' && selectedReceptionId !== null ? { confirmedReceptionId: selectedReceptionId } : {}),
         items: orderLines(cart),
       })
       setPlaced(order)
@@ -140,6 +167,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setPlaced(null)
     setTableNumber('')
     setCustomerName('')
+    setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setReceptionsError(null)
     setSubmitError(null)
   }
 
@@ -154,6 +182,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
           <br />
           できあがりましたらお呼びします。
         </p>
+        {placed.customerLinkStatus === 'unconfirmed' && <p role="alert">注文は受け付けましたが、顧客との紐付けを確認できませんでした。再注文せず、Field で注文を確認してください。</p>}
         <dl>
           <div>
             <dt>点数</dt>
@@ -326,6 +355,15 @@ export default function OrderPad({ channel }: OrderPadProps) {
             />
           </label>
         </div>
+
+        {channel === 'staff' && <section aria-label="受付顧客の確認">
+          <button type="button" onClick={() => void loadReceptions()} disabled={receptionsLoading}>{receptionsLoading ? '受付を確認しています…' : '受付済みのお客さまを選ぶ'}</button>
+          {receptionsError && <p role="alert">{receptionsError}</p>}
+          {receptionsLoaded && <label>受付を確認して選択（任意）<select value={selectedReceptionId ?? ''} onChange={event => setSelectedReceptionId(event.target.value ? Number(event.target.value) : null)}>
+            <option value="">顧客を紐付けない</option>
+            {receptions.map(reception => <option key={reception.receptionId} value={reception.receptionId}>{reception.receptionNumber} · {reception.businessDate} · {reception.customer.name} · {reception.customer.phone} · {reception.dogs.map(dog => dog.name).join('、')}</option>)}
+          </select></label>}
+        </section>}
 
         {submitError && (
           <p className="step-error" role="alert">

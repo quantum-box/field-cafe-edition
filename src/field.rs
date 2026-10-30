@@ -181,7 +181,7 @@ impl FieldClient {
         credentials: FieldCredentials<'_>,
         input: &CheckoutInput<'_>,
     ) -> Result<Order, FieldError> {
-        let body = json!({
+        let mut body = json!({
             "cart_id": input.cart_id,
             // The cafe takes payment at the counter, so no payment provider is
             // involved and the order is placed straight away.
@@ -193,6 +193,9 @@ impl FieldClient {
             "table_number": input.table_number,
             "customer_name": input.customer_name,
         });
+        if let Some(customer_id) = input.customer_id {
+            body["customer_id"] = json!(customer_id);
+        }
         self.request(Method::POST, CHECKOUT_PATH, credentials, Some(body))
             .await
     }
@@ -692,6 +695,7 @@ impl OrderTransition {
 pub struct CheckoutInput<'a> {
     pub cart_id: &'a str,
     pub customer_name: Option<&'a str>,
+    pub customer_id: Option<&'a str>,
     pub fulfillment_method: &'a str,
     pub order_entry_mode: Option<&'a str>,
     /// Legacy route marker for old clients; new staff orders use order_entry_mode.
@@ -771,6 +775,8 @@ pub struct Order {
     #[serde(default)]
     pub fulfillment_method: Option<String>,
     pub customer_name: Option<String>,
+    #[serde(default)]
+    pub customer_id: Option<String>,
     /// How the order was entered: `qr`, `kiosk`, or `staff`. Public routes
     /// derive it from the entry point; authenticated staff may supply `staff`.
     ///

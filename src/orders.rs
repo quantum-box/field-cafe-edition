@@ -88,6 +88,8 @@ pub struct PlaceOrderRequest {
     pub fulfillment_method: Option<FulfillmentMethod>,
     pub table_number: Option<String>,
     pub customer_name: Option<String>,
+    #[serde(default)]
+    pub confirmed_reception_id: Option<u64>,
     pub items: Vec<PlaceOrderItem>,
 }
 
@@ -133,6 +135,9 @@ pub struct OrderResponse {
     pub channel: Option<String>,
     pub table_number: Option<String>,
     pub customer_name: Option<String>,
+    pub customer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub customer_link_status: Option<String>,
     /// Whole yen.
     pub total_amount: i64,
     pub placed_at: String,
@@ -182,7 +187,25 @@ pub async fn place_order(
     let credentials = resolve_credentials(&state, &headers).await?;
     validate_order(&request)?;
 
+    if request.confirmed_reception_id.is_some() && request.channel != OrderChannel::Staff {
+        return Err(ApiError::bad_request(
+            "顧客の選択はスタッフが行ってください。",
+        ));
+    }
     let field = credentials.as_field();
+    let selected_customer = if let Some(reception_id) = request.confirmed_reception_id {
+        let row: Option<(String, String)> = sqlx::query_as("SELECT field_customer_id, customer_name FROM receptions WHERE tenant_id = ? AND id = ?")
+            .bind(credentials.tenant_id()).bind(reception_id).fetch_optional(&state.pool).await?;
+        let (id, name) =
+            row.ok_or_else(|| ApiError::bad_request("選択した受付を確認できません。"))?;
+        let customer = state.field.get_customer(field, &id).await?;
+        if customer.id != id {
+            return Err(ApiError::bad_request("選択した顧客を確認できません。"));
+        }
+        Some((id, name))
+    } else {
+        None
+    };
     let cart = state.field.create_cart(field, &request.session_id).await?;
     for item in &request.items {
         let line = CartLineInput {
@@ -210,7 +233,11 @@ pub async fn place_order(
             field,
             &CheckoutInput {
                 cart_id: &cart.id,
-                customer_name: request.customer_name.as_deref(),
+                customer_name: selected_customer
+                    .as_ref()
+                    .map(|(_, name)| name.as_str())
+                    .or(request.customer_name.as_deref()),
+                customer_id: selected_customer.as_ref().map(|(id, _)| id.as_str()),
                 // The route alone. The seat has its own column on Field now,
                 // so it is no longer folded in as `staff/table:12`.
                 sales_channel_detail: if request.channel == OrderChannel::Staff
@@ -235,7 +262,16 @@ pub async fn place_order(
         )
         .await?;
 
-    Ok((StatusCode::CREATED, Json(into_order_response(order))))
+    let customer_link_status = selected_customer.as_ref().map(|(id, _)| {
+        if order.customer_id.as_deref() == Some(id.as_str()) {
+            "confirmed".to_owned()
+        } else {
+            "unconfirmed".to_owned()
+        }
+    });
+    let mut response = into_order_response(order);
+    response.customer_link_status = customer_link_status;
+    Ok((StatusCode::CREATED, Json(response)))
 }
 
 pub async fn list_orders(
@@ -436,6 +472,8 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
         channel,
         table_number,
         customer_name: order.customer_name,
+        customer_id: order.customer_id,
+        customer_link_status: None,
         total_amount: yen_from_nanodollar(order.total_nanodollar),
         // An order nobody has touched was last changed when it was placed.
         updated_at: order.updated_at.unwrap_or_else(|| order.created_at.clone()),
@@ -468,6 +506,7 @@ mod tests {
             fulfillment_method: None,
             table_number: Some("12".to_owned()),
             customer_name: None,
+            confirmed_reception_id: None,
             items,
         }
     }
@@ -566,6 +605,7 @@ mod tests {
             payment_status: "unpaid".to_owned(),
             fulfillment_method: None,
             customer_name: None,
+            customer_id: None,
             order_entry_mode: order_entry_mode.map(str::to_owned),
             table_number: table_number.map(str::to_owned),
             sales_channel_detail: sales_channel_detail.map(str::to_owned),

@@ -45,6 +45,8 @@ const OTHER_OPERATOR_ID: &str = "tn_01other0store000000000000";
 struct FieldStub {
     customers: Arc<Mutex<Vec<Value>>>,
     registrations: Arc<Mutex<Vec<Value>>>,
+    checkouts: Arc<Mutex<Vec<Value>>>,
+    omit_customer_id: Arc<Mutex<bool>>,
     subjects: Arc<Mutex<std::collections::HashMap<String, Vec<Value>>>>,
     fail_membership: Arc<Mutex<bool>>,
     /// 台帳への書き込みを 500 で落とす。上流の不調を再現するときに立てる。
@@ -243,9 +245,25 @@ async fn stub_register_membership(
     Ok(Json(json!({"customer": customer, "subjects": subjects})))
 }
 
+async fn stub_cart() -> Json<Value> {
+    Json(json!({"id":"cart_test"}))
+}
+async fn stub_checkout_order(
+    State(stub): State<FieldStub>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    stub.checkouts.lock().unwrap().push(body.clone());
+    Json(
+        json!({"id":"co_test", "order_number":"SK-test", "status":"placed", "payment_status":"unpaid", "customer_name":body["customer_name"], "customer_id": if *stub.omit_customer_id.lock().unwrap() { Value::Null } else { body["customer_id"].clone() }, "sales_channel_detail":"staff", "total_nanodollar":500000000i64, "created_at":"2026-10-30T00:00:00Z", "items":[]}),
+    )
+}
+
 async fn start_field_stub() -> (SocketAddr, FieldStub) {
     let stub = FieldStub::default();
     let router = Router::new()
+        .route("/v1/storekit/carts", post(stub_cart))
+        .route("/v1/storekit/carts/{cart_id}/items", post(stub_cart))
+        .route("/v1/storekit/checkout_sessions", post(stub_checkout_order))
         .route("/v1/erp/membership/reception-fields", get(|| async { Json(json!({"items": [{"fieldKey":"subject_name","label":"愛犬名","enabled":true,"required":true},{"fieldKey":"customer_name_kana","label":"ふりがな","enabled":true,"required":true},{"fieldKey":"customer_phone","label":"電話番号","enabled":true,"required":true},{"fieldKey":"subject_sex","label":"性別","enabled":true,"required":true}]})) }))
         .route("/v1/erp/custom-fields/definitions", get(|| async { Json(json!({"items": []})) }))
         .route("/v1/erp/membership/subjects/{id}", axum::routing::put(|| async { Json(json!({})) }))
@@ -530,6 +548,46 @@ fn reception(phone: &str, dogs: usize) -> Value {
 }
 
 // ── 受付 ────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn staff_order_links_only_an_explicit_reception_from_the_current_tenant() {
+    let app = test_app!("order_selected_reception");
+    let (status, reception) = app.post_reception(&reception("090-7000-0401", 1)).await;
+    assert_eq!(status, StatusCode::CREATED, "{reception}");
+    let reception_id = reception["receptionId"].as_u64().unwrap();
+    let customer_id = reception["customer"]["customerId"].as_str().unwrap();
+    let order = json!({"sessionId":"staff-session","channel":"staff","fulfillmentMethod":"dine_in","confirmedReceptionId":reception_id,"items":[{"productId":"pd_test","quantity":1}]});
+    let (status, result) = app.post("/v1/orders", &order).await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(result["customerId"], customer_id);
+    assert_eq!(result["customerLinkStatus"], "confirmed");
+    assert_eq!(
+        app.field.checkouts.lock().unwrap()[0]["customer_id"],
+        customer_id
+    );
+    assert_eq!(
+        app.post_as(OTHER_OPERATOR_ID, "/v1/orders", &order).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let mut invalid = order.clone();
+    invalid["confirmedReceptionId"] = json!(reception_id + 999);
+    assert_eq!(
+        app.post("/v1/orders", &invalid).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    invalid["confirmedReceptionId"] = json!(reception_id);
+    invalid["channel"] = json!("self");
+    assert_eq!(
+        app.post("/v1/orders", &invalid).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(app.field.checkouts.lock().unwrap().len(), 1);
+    *app.field.omit_customer_id.lock().unwrap() = true;
+    let (status, result) = app.post("/v1/orders", &order).await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(result["customerLinkStatus"], "unconfirmed");
+}
 
 #[tokio::test]
 async fn health_reports_that_the_database_is_reachable() {
