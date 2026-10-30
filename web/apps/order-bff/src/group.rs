@@ -295,6 +295,18 @@ impl OrderGroup {
                 self.broadcast(&group);
                 Response::from_json(&json!({"pending":pending,"revision":group.revision}))
             }
+            (Method::Post, "/checkout-rejected") => {
+                if let Err(message) = group.reject_order(
+                    input["key"].as_str().unwrap_or_default(),
+                    input["sessionRef"].as_str().unwrap_or_default(),
+                    input["revision"].as_u64().unwrap_or(u64::MAX),
+                ) {
+                    return error(409, message);
+                }
+                self.save(&group)?;
+                self.broadcast(&group);
+                Response::from_json(&group.snapshot())
+            }
             (Method::Post, "/checkout-result") => {
                 // An older Field read must not replace an already recorded newer observation.
                 if input["revision"].as_u64() != Some(group.revision) {

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { sharedCheckout } from './order-sync'
+import { refreshSharedOrder, sharedCheckout } from './order-sync'
 import { PublicOrderApiError } from './upstream'
 const mocks = vi.hoisted(() => ({ sessions: new Map<string, unknown>(), read: vi.fn(), write: vi.fn() }))
 vi.mock('cloudflare:workers', () => ({ env: {
@@ -78,4 +78,39 @@ it('does not allocate a replacement when the canonical KV credential is temporar
   expect(fetch).toHaveBeenCalledTimes(1)
   expect(String(fetch.mock.calls[0][0])).toContain('sync.test')
   expect(mocks.write).not.toHaveBeenCalled()
+})
+
+
+it.each([
+  { result: { state: 'not_created' }, status: 200, clears: true },
+  { result: { state: 'unresolved' }, status: 200, clears: false },
+  { result: { state: 'unexpected' }, status: 200, clears: false },
+  { result: { message: 'not found' }, status: 404, clears: false },
+])('only a durable Field rejection clears the exact pending order: $result.state', async ({result, status, clears}) => {
+  const pending = { key: 'pending-key', session_ref: 'c'.repeat(32), body: { items: [] } }
+  mocks.sessions.set(pending.session_ref, { ...context.stored, token: 'private-checkout-token' })
+  const snapshot = { revision: 5, cart: {}, pending: false, order: null, members: 2, closed: false }
+  let cleared = false
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    const parsed = new URL(url), headers = new Headers(init.headers)
+    if (parsed.pathname.endsWith('/checkout-record')) return response({ pending, order: null, revision: 4 })
+    if (parsed.pathname.endsWith('/current/order')) return response({message: 'not found'}, 404)
+    if (parsed.pathname.endsWith('/current/order-attempt')) {
+      expect(headers.get('Authorization')).toBe('OrderSession private-checkout-token')
+      expect(headers.get('Idempotency-Key')).toBe(pending.key)
+      return response(result, status)
+    }
+    if (parsed.pathname.endsWith('/checkout-rejected')) {
+      expect(headers.get('Authorization')).toBe('Bearer fixture-only-server-secret-0123456789')
+      expect(JSON.parse(String(init.body))).toEqual({key: pending.key, sessionRef: pending.session_ref, revision: 4})
+      cleared = true
+      return response(snapshot)
+    }
+    if (parsed.pathname.endsWith('/snapshot')) return response({ ...snapshot, pending: true })
+    throw new Error(`Unexpected request: ${parsed.pathname}`)
+  })
+  vi.stubGlobal('fetch', fetch)
+  if (status === 404) await expect(refreshSharedOrder(context)).rejects.toMatchObject({status: 404})
+  else await refreshSharedOrder(context)
+  expect(cleared).toBe(clears)
 })

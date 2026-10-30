@@ -6,7 +6,7 @@ import { hashPublicToken, newSessionId, readSession, writeSession } from './sess
 import { orderSyncSecret } from './order-sync-config'
 import { PublicOrderApiError, requestJson, trimOrigin } from './upstream'
 
-type Action = 'join' | 'snapshot' | 'cart' | 'checkout' | 'checkout-record' | 'checkout-result' | 'next' | 'leave' | 'events' | 'inspect' | 'end' | 'maintenance-freeze' | 'maintenance-thaw' | 'maintenance-retire'
+type Action = 'join' | 'snapshot' | 'cart' | 'checkout' | 'checkout-record' | 'checkout-result' | 'checkout-rejected' | 'next' | 'leave' | 'events' | 'inspect' | 'end' | 'maintenance-freeze' | 'maintenance-thaw' | 'maintenance-retire'
 interface PendingOrder { key: string; session_ref: string; body: Record<string, unknown> }
 interface CheckoutRecord { pending: PendingOrder | null; order: Record<string, unknown> | null; revision: number }
 const HEX_64 = /^[a-f0-9]{64}$/u
@@ -125,6 +125,16 @@ export async function refreshSharedOrder(context: FieldSessionContext): Promise<
       return await recordResult(context, record, order)
     } catch (error) {
       if (!(error instanceof PublicOrderApiError) || error.status !== 404 || record.order) throw error
+    }
+    // Only Field's explicit durable terminal state proves that no order exists.
+    // An absent order, timeout, 4xx or malformed reply is never enough.
+    const attempt = await fieldRequest('/v1/public/order-sessions/current/order-attempt', {
+      headers: { 'Idempotency-Key': record.pending.key },
+    }, token) as { state?: unknown } | null
+    if (attempt?.state === 'not_created') {
+      return syncRequest<GroupSnapshot>(context, 'checkout-rejected', {
+        key: record.pending.key, sessionRef: record.pending.session_ref, revision: record.revision,
+      })
     }
   }
   return syncRequest<GroupSnapshot>(context, 'snapshot')
