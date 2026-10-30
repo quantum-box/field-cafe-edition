@@ -630,3 +630,12 @@ export async function fetchPostalAddresses(postalCode: string, signal: AbortSign
   const response = await request<{ items: PostalAddress[] }>(withQuery('/v1/postal-code-addresses', { postalCode }), { signal })
   return response.items.map(({ state, city, address1 }) => ({ state, city, address1 }))
 }
+
+export interface ReceptionMembershipView {
+  activePlan: { id: string; name: string; description: string | null; active: boolean } | null
+  subjects: { id: string; subjectType: string; name: string; archived: boolean }[]
+  credentials: { id: string; subjectId: string | null; kind: string; label: string; issuedOn: string | null; expiresOn: string | null; verifiedAt: string | null; archived: boolean }[]
+}
+export function fetchReceptionMembership(customerId: string, signal?: AbortSignal): Promise<ReceptionMembershipView> {
+  return request(`/v1/reception-membership/customers/${encodeURIComponent(customerId)}`, { signal })
+}
