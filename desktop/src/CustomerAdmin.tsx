@@ -1,3 +1,4 @@
+import MembershipSummary from './MembershipSummary'
 import Reception from './Reception'
 import { useEffect, useState } from 'react'
 import {
@@ -325,6 +326,8 @@ export default function CustomerAdmin() {
                   </div>
                   <div><dt>Field 顧客ID</dt><dd className="field-id">{detail.customerId}</dd></div>
                 </dl>
+
+                <MembershipSummary key={`${store?.id ?? ''}:${detail.customerId}`} customerId={detail.customerId} />
 
                 <h3 className="detail-section">愛犬</h3>
                 <ul className="dog-list">

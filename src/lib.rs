@@ -29,6 +29,7 @@ pub mod postal_address;
 pub mod pre_receptions;
 pub mod pricing;
 pub mod reception_definition;
+pub mod reception_membership;
 pub mod receptions;
 pub mod records;
 pub mod rules;
@@ -95,6 +96,14 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route("/health", get(health))
         // Field consent definitions require the same staff credentials as registration.
         .route("/v1/reception-form", get(reception_form))
+        .route(
+            "/v1/reception-membership/plans",
+            get(reception_membership::plans),
+        )
+        .route(
+            "/v1/reception-membership/customers/{customer_id}",
+            get(reception_membership::customer),
+        )
         .route("/v1/postal-code-addresses", get(postal_address::search))
         .route(
             "/v1/receptions",
