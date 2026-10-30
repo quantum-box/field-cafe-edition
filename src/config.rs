@@ -41,6 +41,7 @@ pub struct RuntimeConfig {
     pub field_membership_replay_verified: bool,
     /// True only when the configured Field deployment enforces planIfAbsent.
     pub field_plan_guard_verified: bool,
+    pub field_existing_plan_verified: bool,
     /// True only for a Field deployment verified to reject duplicate subjects.
     pub field_subject_guard_verified: bool,
     pub(crate) allowed_origins: Vec<String>,
@@ -96,6 +97,9 @@ impl RuntimeConfig {
                 == Some("true"),
             field_plan_guard_verified: non_empty_var("FIELD_CAFE_PLAN_GUARD_VERIFIED").as_deref()
                 == Some("true"),
+            field_existing_plan_verified: non_empty_var("FIELD_CAFE_EXISTING_PLAN_VERIFIED")
+                .as_deref()
+                == Some("true"),
             field_subject_guard_verified: non_empty_var("FIELD_CAFE_SUBJECT_GUARD_VERIFIED")
                 .as_deref()
                 == Some("true"),
@@ -149,6 +153,7 @@ impl Default for RuntimeConfig {
             database_url: None,
             field_membership_replay_verified: false,
             field_plan_guard_verified: false,
+            field_existing_plan_verified: false,
             field_subject_guard_verified: false,
             allowed_origins: Vec::new(),
         }

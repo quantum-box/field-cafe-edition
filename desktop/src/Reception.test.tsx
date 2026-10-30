@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, test, vi } from 'vitest'
 import Reception from './Reception'
 import { selectStore } from './auth/session'
-import { RECEPTION, RECEPTION_FORM, defaultRoutes, json, mockApi } from './test/mockApi'
+import { CUSTOMER, RECEPTION, RECEPTION_FORM, defaultRoutes, json, mockApi } from './test/mockApi'
 
 afterEach(() => {
   cleanup()
@@ -290,9 +290,30 @@ test('uses the explicitly selected free Field plan when confirming a pre-recepti
   const select = await screen.findByLabelText(/会員プラン/)
   expect(screen.getByRole('option', { name: /有料会員/ })).toBeDisabled()
   fireEvent.change(select, { target: { value: 'free-plan' } })
+  await waitFor(() => expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeEnabled())
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   await screen.findByText('RCP-0007')
   expect(body?.reception?.planId).toBe('free-plan')
+})
+
+test('requires explicit customer selection to send a returning member identity', async () => {
+  let body: { reception?: { confirmedCustomerId?: string } } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM,
+    receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'plan', label: '会員プラン', enabled: true, required: true }], membershipPlans: [] })])
+  routes.unshift([/\/v1\/customers\?/, () => json({ customers: [{ ...CUSTOMER, customerId: 'cus_verified', name: '佐藤 太郎', phone: '080-9876-5432' }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { body = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes)
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  const member = await screen.findByRole('radio', { name: /cus_verified/ })
+  expect(member).not.toBeChecked()
+  fireEvent.click(member)
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(body?.reception?.confirmedCustomerId).toBe('cus_verified')
 })
 
 const fieldConsentItem = {

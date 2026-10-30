@@ -209,6 +209,12 @@ async fn stub_register_membership(
     State(stub): State<FieldStub>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
+    if *stub.require_plan.lock().unwrap()
+        && body.get("planId").is_none()
+        && body.get("reuseExistingPlanId").is_none()
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     if stub.failing() || *stub.fail_membership.lock().unwrap() {
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
@@ -248,6 +254,18 @@ async fn stub_register_membership(
         .0
     };
     let id = customer["id"].as_str().unwrap().to_owned();
+    if let Some(expected) = body["reuseExistingPlanId"].as_str() {
+        if stub
+            .plans
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|plan| plan["id"].as_str())
+            .is_none_or(|id| id != expected)
+        {
+            return Err(StatusCode::CONFLICT);
+        }
+    }
     let mut stored = stub.subjects.lock().unwrap();
     let subjects = stored.entry(id.clone()).or_default();
     if let Some(plan_id) = body["planId"].as_str() {
@@ -528,6 +546,7 @@ async fn setup_with_plan_guard(name: &str, verified: bool) -> Option<TestApp> {
     );
     config.field_membership_replay_verified = true;
     config.field_plan_guard_verified = verified;
+    config.field_existing_plan_verified = verified;
     config.field_subject_guard_verified = true;
     let state = AppState::new(
         config,
@@ -1308,6 +1327,15 @@ async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_p
         true
     );
     let next_code = app.pre_register(OPERATOR_ID, &request).await;
+    let (status, _) = app
+        .post(
+            &format!("/v1/pre-receptions/{next_code}/confirm"),
+            &json!({"reception": request}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let mut request = request;
+    request["confirmedCustomerId"] = app.field.all()[0]["id"].clone();
     let (status, result) = app
         .post(
             &format!("/v1/pre-receptions/{next_code}/confirm"),
@@ -1319,10 +1347,15 @@ async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_p
     assert!(app.field.registrations.lock().unwrap()[1]
         .get("planId")
         .is_none());
+    assert_eq!(
+        app.field.registrations.lock().unwrap()[1]["reuseExistingPlanId"],
+        "free-plan"
+    );
     let another = reception("090-7000-0301", 1);
     let next_code = app.pre_register(OPERATOR_ID, &another).await;
     let mut changed = another;
     changed["planId"] = json!("paid-plan");
+    changed["confirmedCustomerId"] = app.field.all()[0]["id"].clone();
     let (status, _) = app
         .post(
             &format!("/v1/pre-receptions/{next_code}/confirm"),
