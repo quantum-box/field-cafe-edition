@@ -122,6 +122,29 @@ impl Group {
         }
         Ok(())
     }
+    /// The trusted server may clear only the exact attempt it verified at Field.
+    pub fn reject_order(
+        &mut self,
+        key: &str,
+        session_ref: &str,
+        revision: u64,
+    ) -> Result<(), &'static str> {
+        if self.closed
+            || self.order.is_some()
+            || revision != self.revision
+            || self
+                .pending
+                .as_ref()
+                .is_none_or(|pending| pending.key != key || pending.session_ref != session_ref)
+        {
+            return Err("注文状態が更新されました。再取得してください。");
+        }
+        self.pending = None;
+        self.revision += 1;
+        self.cart_revision_floor = self.revision;
+        Ok(())
+    }
+
     pub fn next_order(&mut self, revision: u64) -> Result<(), &'static str> {
         if self.closed || revision != self.revision || self.order.is_none() {
             return Err("最新の注文内容を確認してください。");
@@ -294,6 +317,26 @@ mod tests {
         );
         assert!(g.apply(op("operation-c")).is_err());
     }
+    #[test]
+    fn rejected_attempt_requires_matching_key_session_and_revision() {
+        let mut g = group();
+        g.apply(op("operation-a")).unwrap();
+        g.checkout(1, None, "key-a".into(), "session-a".into())
+            .unwrap();
+        assert!(g.reject_order("key-a", "session-a", 1).is_err());
+        assert!(g.reject_order("key-b", "session-a", 2).is_err());
+        assert!(g.reject_order("key-a", "session-b", 2).is_err());
+        assert!(g.pending.is_some());
+        g.reject_order("key-a", "session-a", 2).unwrap();
+        assert!(g.pending.is_none());
+        assert_eq!(g.cart["coffee||"].quantity, 1);
+        assert!(g.apply(op("operation-c")).is_err()); // delayed pre-rejection operation
+        assert!(g
+            .checkout(3, None, "new-key".into(), "new-session".into())
+            .is_ok());
+        assert!(g.reject_order("key-a", "session-a", 3).is_err());
+    }
+
     #[test]
     fn public_snapshot_never_contains_credentials() {
         let snapshot = group().snapshot().to_string();
