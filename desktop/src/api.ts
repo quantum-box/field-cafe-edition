@@ -329,6 +329,10 @@ export async function fetchReceptions(
   return body.receptions
 }
 
+export async function fetchReceptionPage(params: { limit?: number; query?: string; beforeReceivedAt?: string; beforeId?: number }, signal?: AbortSignal): Promise<{ receptions: ReceptionRecord[]; hasMore: boolean }> {
+  return request(withQuery('/v1/receptions', params), { signal })
+}
+
 export async function fetchCustomers(
   params: { query?: string; limit?: number } = {},
   signal?: AbortSignal,

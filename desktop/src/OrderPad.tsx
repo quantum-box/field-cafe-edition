@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   fetchMenu,
-  fetchReceptions,
+  fetchReceptionPage,
   type ReceptionRecord,
   fetchProductSelections,
   placeOrder,
@@ -57,6 +57,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [receptions, setReceptions] = useState<ReceptionRecord[]>([])
   const [selectedReceptionId, setSelectedReceptionId] = useState<number | null>(null)
   const [receptionsLoaded, setReceptionsLoaded] = useState(false)
+  const [receptionQuery, setReceptionQuery] = useState('')
+  const [receptionsHaveMore, setReceptionsHaveMore] = useState(false)
   const [receptionsError, setReceptionsError] = useState<string | null>(null)
   const [receptionsLoading, setReceptionsLoading] = useState(false)
   const receptionVersion = useRef(0)
@@ -88,15 +90,17 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
   useEffect(() => {
     receptionVersion.current++
-    setReceptions([]); setSelectedReceptionId(null); setReceptionsLoaded(false); setReceptionsError(null); setReceptionsLoading(false)
+    setReceptions([]); setSelectedReceptionId(null); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionQuery(''); setReceptionsError(null); setReceptionsLoading(false)
   }, [store?.id, channel])
 
-  const loadReceptions = async () => {
+  const loadReceptions = async (more = false) => {
     const version = ++receptionVersion.current
-    setReceptionsLoading(true); setReceptionsError(null); setSelectedReceptionId(null)
+    setReceptionsLoading(true); setReceptionsError(null)
+    if (!more) setSelectedReceptionId(null)
+    const last = more ? receptions.at(-1) : undefined
     try {
-      const result = await fetchReceptions({ limit: 50 })
-      if (version === receptionVersion.current) { setReceptions(result); setReceptionsLoaded(true) }
+      const result = await fetchReceptionPage({ limit: 50, query: receptionQuery.trim() || undefined, ...(last ? { beforeReceivedAt: last.receivedAt, beforeId: last.receptionId } : {}) })
+      if (version === receptionVersion.current) { setReceptions(current => more ? [...current, ...result.receptions.filter(item => !current.some(existing => existing.receptionId === item.receptionId))] : result.receptions); setReceptionsHaveMore(result.hasMore); setReceptionsLoaded(true) }
     } catch (error) {
       if (version === receptionVersion.current) setReceptionsError(error instanceof Error ? error.message : '受付を読み込めませんでした')
     } finally { if (version === receptionVersion.current) setReceptionsLoading(false) }
@@ -167,7 +171,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setPlaced(null)
     setTableNumber('')
     setCustomerName('')
-    setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setReceptionsError(null)
+    setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionQuery(''); setReceptionsError(null)
     setSubmitError(null)
   }
 
@@ -357,12 +361,15 @@ export default function OrderPad({ channel }: OrderPadProps) {
         </div>
 
         {channel === 'staff' && <section aria-label="受付顧客の確認">
+          <label>受付の名前・電話番号・受付番号で検索<input value={receptionQuery} maxLength={100} onChange={event => { receptionVersion.current++; setReceptionQuery(event.target.value); setReceptions([]); setSelectedReceptionId(null); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionsError(null); setReceptionsLoading(false) }} /></label>
           <button type="button" onClick={() => void loadReceptions()} disabled={receptionsLoading}>{receptionsLoading ? '受付を確認しています…' : '受付済みのお客さまを選ぶ'}</button>
           {receptionsError && <p role="alert">{receptionsError}</p>}
           {receptionsLoaded && <label>受付を確認して選択（任意）<select value={selectedReceptionId ?? ''} onChange={event => setSelectedReceptionId(event.target.value ? Number(event.target.value) : null)}>
             <option value="">顧客を紐付けない</option>
             {receptions.map(reception => <option key={reception.receptionId} value={reception.receptionId}>{reception.receptionNumber} · {reception.businessDate} · {reception.customer.name} · {reception.customer.phone} · {reception.dogs.map(dog => dog.name).join('、')}</option>)}
           </select></label>}
+          {receptionsLoaded && receptions.length === 0 && <p>該当する受付がありません。</p>}
+          {receptionsHaveMore && <button type="button" disabled={receptionsLoading} onClick={() => void loadReceptions(true)}>さらに受付を表示</button>}
         </section>}
 
         {submitError && (

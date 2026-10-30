@@ -172,6 +172,7 @@ pub struct CreateReceptionResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ReceptionListResponse {
     pub receptions: Vec<ReceptionRecord>,
+    pub has_more: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -180,6 +181,9 @@ pub struct ListQuery {
     pub limit: Option<u32>,
     pub customer_id: Option<String>,
     pub date: Option<NaiveDate>,
+    pub query: Option<String>,
+    pub before_received_at: Option<chrono::NaiveDateTime>,
+    pub before_id: Option<u64>,
 }
 
 pub async fn create_reception(
@@ -228,13 +232,68 @@ pub async fn list_receptions(
     if let Some(date) = query.date {
         builder.push(" AND r.business_date = ").push_bind(date);
     }
+    if let Some(term) = query
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if term.chars().count() > 100 {
+            return Err(ApiError::bad_request(
+                "検索語は100文字以内で入力してください。",
+            ));
+        }
+        let escaped = term
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_");
+        let pattern = format!("%{escaped}%");
+        builder
+            .push(" AND (r.customer_name LIKE ")
+            .push_bind(pattern.clone())
+            .push(" ESCAPE '!' OR r.customer_phone LIKE ")
+            .push_bind(pattern.clone())
+            .push(" ESCAPE '!' OR r.reception_number LIKE ")
+            .push_bind(pattern)
+            .push(" ESCAPE '!'");
+        if term.chars().all(|value| {
+            value.is_ascii_digit() || value.is_whitespace() || matches!(value, '-' | '(' | ')')
+        }) {
+            let digits = db::phone_key(term);
+            if !digits.is_empty() {
+                builder.push(" OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(r.customer_phone, '-', ''), ' ', ''), '　', ''), '(', ''), ')', '') LIKE ").push_bind(format!("%{digits}%"));
+            }
+        }
+        builder.push(")");
+    }
+    match (query.before_received_at, query.before_id) {
+        (Some(at), Some(id)) => {
+            builder
+                .push(" AND (r.received_at < ")
+                .push_bind(at)
+                .push(" OR (r.received_at = ")
+                .push_bind(at)
+                .push(" AND r.id < ")
+                .push_bind(id)
+                .push("))");
+        }
+        (None, None) => {}
+        _ => return Err(ApiError::bad_request("受付一覧の続きを確認できません。")),
+    }
     builder.push(" ORDER BY r.received_at DESC, r.id DESC LIMIT ");
-    builder.push_bind(limit);
+    builder.push_bind(limit + 1);
 
-    let rows: Vec<ReceptionRow> = builder.build_query_as().fetch_all(&state.pool).await?;
+    let mut rows: Vec<ReceptionRow> = builder.build_query_as().fetch_all(&state.pool).await?;
+    let has_more = rows.len() > limit as usize;
+    if has_more {
+        rows.pop();
+    }
     let receptions = records::attach_dogs(&state.pool, rows).await?;
 
-    Ok(Json(ReceptionListResponse { receptions }))
+    Ok(Json(ReceptionListResponse {
+        receptions,
+        has_more,
+    }))
 }
 
 pub fn list_limit(requested: Option<u32>) -> Result<u32, ApiError> {
