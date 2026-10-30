@@ -243,6 +243,7 @@ impl From<FieldError> for ApiError {
             FieldError::Forbidden(_) => (StatusCode::FORBIDDEN, "field_forbidden"),
             FieldError::NotFound(_) => (StatusCode::NOT_FOUND, "field_not_found"),
             FieldError::BadRequest(_) => (StatusCode::BAD_REQUEST, "field_rejected_request"),
+            FieldError::Conflict(_) => (StatusCode::CONFLICT, "field_conflict"),
             FieldError::Transport(_) => (StatusCode::BAD_GATEWAY, "field_unavailable"),
         };
 

@@ -24,6 +24,7 @@ pub mod field;
 pub mod gateway;
 pub mod limits;
 pub mod menu;
+pub mod order_customers;
 pub mod orders;
 pub mod postal_address;
 pub mod pre_receptions;
@@ -148,6 +149,14 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route("/v1/orders", get(orders::list_orders))
         .route("/v1/orders", post(orders::place_order))
         .route("/v1/orders/{order_id}", get(orders::get_order))
+        .route(
+            "/v1/orders/{order_id}/customer",
+            get(order_customers::get_assignment).put(order_customers::assign),
+        )
+        .route(
+            "/v1/orders/{order_id}/customer-history",
+            get(order_customers::history),
+        )
         .route(
             "/v1/orders/{order_id}/{transition}",
             post(orders::advance_order),
