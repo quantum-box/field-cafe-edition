@@ -11,6 +11,7 @@ import {
   type NewReceptionCredential,
   type ReceptionCredentialUpdate,
   fetchPreReception,
+  fetchPreReceptionResult,
   fetchReceptionForm,
   type CreateReceptionResponse,
   type PreReceptionSummary,
@@ -96,6 +97,10 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   // 受付票はお客さまの手元に残る。1つの配備が複数の店舗を捌く以上、屋号は
   // いま名乗っている店舗から取る（ADR-0003）。
   const store = useCurrentStore()
+  const currentStoreId = useRef<string | undefined>(store?.id)
+  currentStoreId.current = store?.id
+  const [pendingResultMessage, setPendingResultMessage] = useState<string | null>(null)
+  const [pendingResultBusy, setPendingResultBusy] = useState(false)
 
   useEffect(() => {
     if (!store?.id) { setPendingStaffCode(null); return }
@@ -417,6 +422,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     }
     setCodeBusy(true)
     setCodeError(null)
+    const storeId = store?.id
     try {
       const found = await fetchPreReception(entered)
       setPreview(found)
@@ -439,6 +445,19 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
       setConfirmedRules(found.confirmedRules)
     } catch (error) {
       setPreview(null)
+      // A confirmed code no longer has a pending preview. Its receipt can be
+      // recovered on another staff device without submitting it again.
+      try {
+        const result = await fetchPreReceptionResult(entered)
+        if (storeId && currentStoreId.current === storeId && result.status === 'confirmed' && result.reception) {
+          if (window.localStorage.getItem(`field-cafe.pending-staff.${storeId}`) === entered) {
+            window.localStorage.removeItem(`field-cafe.pending-staff.${storeId}`)
+            setPendingStaffCode(null)
+          }
+          setReceipt({ ...result.reception, status: 'accepted' })
+          return
+        }
+      } catch { /* Keep the original lookup error. */ }
       setCodeError(error instanceof Error ? error.message : '受付コードを確認できませんでした')
     } finally {
       setCodeBusy(false)
@@ -473,9 +492,36 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     }
   }
 
+  const checkPendingResult = async () => {
+    if (!pendingStaffCode || !store?.id) return
+    const storeId = store.id
+    const savedCode = pendingStaffCode
+    setPendingResultBusy(true)
+    setPendingResultMessage(null)
+    try {
+      const result = await fetchPreReceptionResult(savedCode)
+      if (currentStoreId.current !== storeId || window.localStorage.getItem(`field-cafe.pending-staff.${storeId}`) !== savedCode) return
+      if (result.status === 'confirmed' && result.reception) {
+        window.localStorage.removeItem(`field-cafe.pending-staff.${storeId}`)
+        setPendingStaffCode(null)
+        setReceipt({ ...result.reception, status: 'accepted' })
+      } else if (result.status === 'pending') {
+        setCode(savedCode); setCodeEntryOpen(true); setPreview(null)
+        setPendingResultMessage('未受付です。受付コードを確認して内容を確認してください。')
+      } else {
+        setPendingResultMessage('受付の結果を確認中です。受付一覧で状態を確認し、必要に応じて復旧してください。')
+      }
+    } catch (error) {
+      if (currentStoreId.current === storeId) setPendingResultMessage(error instanceof Error ? error.message : '受付結果を確認できませんでした。')
+    } finally {
+      setPendingResultBusy(false)
+    }
+  }
+
   const renderPendingStaff = () => pendingStaffCode && <div role="alert">
     <p>前回の受付コード {pendingStaffCode} の結果を確認してください。受付履歴または受付一覧で状態を確認するまで、同じお客さまを再登録しないでください。</p>
-    <button type="button" onClick={() => { setCode(pendingStaffCode); setCodeEntryOpen(true); setPreview(null) }}>受付コードで確認</button>
+    <button type="button" disabled={pendingResultBusy} onClick={() => void checkPendingResult()}>受付結果を確認</button>
+    {pendingResultMessage && <p>{pendingResultMessage}</p>}
     <button type="button" onClick={() => { if (store?.id) window.localStorage.removeItem(`field-cafe.pending-staff.${store.id}`); setPendingStaffCode(null) }}>受付状況を確認して解除</button>
   </div>
 
@@ -496,7 +542,6 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   )
 
   const renderMemberConfirmation = () => <>
-    {renderPendingStaff()}
     {memberLookupError && <p role="alert">{memberLookupError}</p>}
     {memberCandidates.length > 0 && <fieldset><legend>既存会員の本人確認</legend><p>候補の情報を確認して該当するお客さまを選んでください。</p>{memberCandidates.map(candidate => <label key={candidate.customerId}><input type="radio" name="confirmed-customer" checked={confirmedCustomerId === candidate.customerId} onChange={() => setConfirmedCustomerId(candidate.customerId)} />{candidate.name} · {candidate.phone} · {candidate.customerId} · 愛犬: {candidate.dogs.map(dog => dog.name).join('、') || '登録なし'}</label>)}</fieldset>}
     {subjectError && <p role="alert">{subjectError}</p>}
@@ -801,6 +846,8 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
             <div><p className="section-code">Self check-in / {businessDate}</p><h1>ドッグラン受付</h1></div>
             <p>画面に沿って入力すると、受付票ができあがります。所要時間は約3分です。</p>
           </section>
+
+          {!receipt && renderPendingStaff()}
 
           {!receipt && !form && (
             <section className="checkin-card">

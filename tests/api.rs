@@ -1340,6 +1340,11 @@ async fn entering_the_code_at_the_terminal_completes_the_reception() {
     assert_eq!(preview["totalAmount"], 1_600);
     assert_eq!(app.field.count(), 0);
 
+    let (status, result) = app.get(&format!("/v1/pre-receptions/{code}/result")).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["status"], "pending");
+    assert!(result["reception"].is_null());
+
     let (status, body) = app
         .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
         .await;
@@ -1353,6 +1358,21 @@ async fn entering_the_code_at_the_terminal_completes_the_reception() {
     assert_eq!(body["customer"]["customerId"], app.field.all()[0]["id"]);
     assert_eq!(app.field.all()[0]["address"]["postal_code"], "1000001");
     assert_eq!(app.field.all()[0]["address"]["address2"], "テスト101");
+
+    // A lost HTTP response can be resolved without a second Field mutation.
+    let (status, result) = app.get(&format!("/v1/pre-receptions/{code}/result")).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["status"], "confirmed");
+    assert_eq!(result["reception"]["receptionId"], body["receptionId"]);
+    assert_eq!(result["reception"]["dogs"], body["dogs"]);
+    assert_eq!(app.field.count(), 1);
+    let (status, _) = app
+        .get_as(
+            OTHER_OPERATOR_ID,
+            &format!("/v1/pre-receptions/{code}/result"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (_, listed) = app.get("/v1/receptions").await;
     assert_eq!(listed["receptions"].as_array().unwrap().len(), 1);
@@ -1787,6 +1807,9 @@ async fn the_terminal_side_of_pre_receptions_requires_signing_in() {
     let (status, _) = app.get_anonymous("/v1/pre-receptions/123456").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+    let (status, _) = app.get_anonymous("/v1/pre-receptions/123456/result").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
     let (status, _) = app
         .post_anonymous("/v1/pre-receptions/123456/confirm", &json!({}))
         .await;
@@ -1820,6 +1843,11 @@ async fn a_failed_field_confirmation_is_not_automatically_retried() {
         "結果未確認の記録を一覧に残す"
     );
     assert_eq!(waiting["preReceptions"][0]["status"], "uncertain");
+
+    let (status, result) = app.get(&format!("/v1/pre-receptions/{code}/result")).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["status"], "uncertain");
+    assert!(result["reception"].is_null());
 
     app.field.set_failing(false);
     let (status, body) = app

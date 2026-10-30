@@ -40,6 +40,7 @@ use crate::{
     limits::{Limits, LIMITS},
     pricing::{self, Course},
     receptions::{self, CreateReceptionResponse, DogInput, OwnerInput, ReceptionRequest},
+    records::{self, ReceptionRecord, ReceptionRow, RECEPTION_SELECT},
     rules::{self, Rule},
     AppState,
 };
@@ -140,6 +141,13 @@ pub struct PreReceptionSummary {
 #[serde(rename_all = "camelCase")]
 pub struct PreReceptionListResponse {
     pub pre_receptions: Vec<PreReceptionSummary>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreReceptionResult {
+    pub status: String,
+    pub reception: Option<ReceptionRecord>,
 }
 
 #[derive(Debug, FromRow)]
@@ -535,6 +543,47 @@ pub async fn get_pre_reception(
     let credentials = resolve_credentials(&state, &headers).await?;
     let row = load_pending(&state, credentials.tenant_id(), &code).await?;
     Ok(Json(row.into_summary()))
+}
+
+/// Resolve a previously staged operation without sending another Field write.
+pub async fn get_pre_reception_result(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Result<Json<PreReceptionResult>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let code = code.trim();
+    if !is_code(code) {
+        return Err(ApiError::bad_request("受付コードを確認してください。"));
+    }
+    let row: Option<(String, Option<u64>)> = sqlx::query_as(
+        "SELECT status, reception_id FROM pre_receptions WHERE tenant_id = ? AND code = ?",
+    )
+    .bind(credentials.tenant_id())
+    .bind(code)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (status, reception_id) =
+        row.ok_or_else(|| ApiError::not_found("この受付コードは見つかりません。"))?;
+    let reception = if status == "confirmed" {
+        let id = reception_id.ok_or_else(|| {
+            ApiError::conflict("受付記録を確認できません。管理者にお問い合わせください。")
+        })?;
+        let row: Option<ReceptionRow> = sqlx::query_as(&format!(
+            "{RECEPTION_SELECT} WHERE r.tenant_id = ? AND r.id = ?"
+        ))
+        .bind(credentials.tenant_id())
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+        let row = row.ok_or_else(|| {
+            ApiError::conflict("受付記録を確認できません。管理者にお問い合わせください。")
+        })?;
+        records::attach_dogs(&state.pool, vec![row]).await?.pop()
+    } else {
+        None
+    };
+    Ok(Json(PreReceptionResult { status, reception }))
 }
 
 #[derive(Debug, Default, Deserialize)]
