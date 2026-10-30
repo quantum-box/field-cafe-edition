@@ -139,6 +139,11 @@ describe("the Field API's order response", () => {
     })
   })
 
+  it('uses the order reference Field gives the customer', () => {
+    expect(normalizeFieldOrder({ id: 'co_1', order_number: 'SK-9365b88f974fecba', items: [] }).orderNumber)
+      .toBe('SK-9365b88f974fecba')
+  })
+
   it('reports no calling name when reading an order back', () => {
     // Field's public order response carries no customer_name, and a later read
     // has no way to recover the one the diner typed.
@@ -270,9 +275,4 @@ describe("the Field API's order lines with choices", () => {
     // A plain line reads back as one.
     expect(order.items[1]).toMatchObject({ variantName: null, options: [], note: null })
   })
-})
-
-it('uses the order reference Field gives the customer', () => {
-  expect(normalizeFieldOrder({ id: 'co_1', order_number: 'SK-9365b88f974fecba', items: [] }).orderNumber)
-    .toBe('SK-9365b88f974fecba')
 })
