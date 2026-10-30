@@ -1,0 +1,107 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
+import { createTableQr, endTableVisitById, inspectTableVisitById, listTableQrs, maintainTableQr, tableQrUrl, type CreatedTableQr, type TableQr, type TableVisit } from './api'
+import { useCurrentStore } from './auth/useCurrentStore'
+
+export default function TableQrAdmin() {
+  const store = useCurrentStore()
+  const generation = useRef(0)
+  const [entries, setEntries] = useState<TableQr[]>([])
+  const [name, setName] = useState('')
+  const [number, setNumber] = useState('')
+  const [created, setCreated] = useState<CreatedTableQr | null>(null)
+  const [visit, setVisit] = useState<{ entry: TableQr; value: TableVisit } | null>(null)
+  const [maintenance, setMaintenance] = useState<{ entry: TableQr; action: 'stop' | 'reissue' | 'recover' } | null>(null)
+  const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [message, setMessage] = useState<string | null>(null)
+  useEffect(() => {
+    const current = ++generation.current
+    setEntries([]); setCreated(null); setVisit(null); setMaintenance(null); setConfirm(false); setError(null); setMessage(null); setBusy(false)
+    listTableQrs().then(items => { if (current === generation.current) setEntries(items) })
+      .catch(cause => { if (current === generation.current) setError(cause instanceof Error ? cause.message : '卓を取得できませんでした。') })
+    return () => { generation.current++ }
+  }, [store?.id])
+  const create = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!store?.name || !name.trim() || !number.trim()) { setError('卓名と卓番号を入力してください。'); return }
+    const current = generation.current
+    setBusy(true); setError(null); setMessage(null); setCreated(null)
+    try {
+      const entry = await createTableQr({ storeName: store.name, tableName: name.trim(), tableNumber: number.trim() })
+      tableQrUrl(entry.publicToken)
+      if (current !== generation.current) return
+      const { publicToken: _token, ...safeEntry } = entry
+      setCreated(entry); setEntries(items => [safeEntry, ...items]); setName(''); setNumber('')
+    } catch (cause) { if (current === generation.current) setError(`発行結果を確認できませんでした。再操作の前に一覧を確認してください。${cause instanceof Error ? ` ${cause.message}` : ''}`) }
+    finally { if (current === generation.current) setBusy(false) }
+  }
+  const inspect = async (entry: TableQr) => {
+    const current = generation.current
+    setBusy(true); setError(null); setMessage(null); setVisit(null); setConfirm(false)
+    try { const value = await inspectTableVisitById(entry.id); if (current === generation.current) setVisit({ entry, value }) }
+    catch (cause) { if (current === generation.current) setError(cause instanceof Error ? cause.message : '卓の状態を確認できませんでした。') }
+    finally { if (current === generation.current) setBusy(false) }
+  }
+  const end = async () => {
+    if (!visit?.value.visitId) return
+    const current = generation.current
+    setBusy(true); setError(null)
+    try {
+      await endTableVisitById(visit.entry.id, visit.value.visitId)
+      if (current !== generation.current) return
+      setVisit(null); setConfirm(false); setMessage('卓の利用を終了しました。次のお客さまは空のカートから始められます。')
+    } catch (cause) { if (current === generation.current) { setVisit(null); setConfirm(false); setError(cause instanceof Error ? cause.message : '利用を終了できませんでした。') } }
+    finally { if (current === generation.current) setBusy(false) }
+  }
+  const maintain = async () => {
+    if (!maintenance) return
+    const current = generation.current
+    const { entry, action } = maintenance
+    setBusy(true); setError(null); setMessage(null); setCreated(null); setVisit(null)
+    try {
+      const result = await maintainTableQr(entry.id, action)
+      if (current !== generation.current) return
+      if (action !== 'stop') {
+        if (!result.publicToken) throw new Error('再発行された QR を確認できません。')
+        tableQrUrl(result.publicToken)
+        setCreated({ ...entry, publicToken: result.publicToken })
+      } else setEntries(items => items.map(item => item.id === entry.id ? { ...item, enabled: false } : item))
+      setMaintenance(null)
+      setMessage(result.warning ?? (action === 'stop' ? 'QR を停止しました。' : '新しい QR を発行しました。古い QR は使えません。'))
+    } catch (cause) { if (current === generation.current) { setMaintenance(null); setError(cause instanceof Error ? cause.message : '操作結果を確認できませんでした。') } }
+    finally { if (current === generation.current) setBusy(false) }
+  }
+  return <section className="table-qr-admin">
+    <h1>卓上 QR 管理</h1><p>卓ごとの QR を発行し、会計・退店後に利用を終了します。</p>
+    <form onSubmit={event => void create(event)} className="table-qr-form">
+      <label>卓名<input value={name} onChange={event => setName(event.target.value)} required /></label>
+      <label>卓番号<input value={number} onChange={event => setNumber(event.target.value)} required /></label>
+      <button type="submit" disabled={busy}>QRを発行</button>
+    </form>
+    {error && <p role="alert" className="step-error">{error}</p>}{message && <p role="status">{message}</p>}
+    {created && <div className="qr-print-sheet"><h2>{created.storeName} · {created.tableName}</h2>
+      <QRCodeSVG value={tableQrUrl(created.publicToken)} size={256} level="M" title={`${created.tableName}の卓上QR`} />
+      <p>この QR は今だけ表示されます。印刷して卓に掲示してください。</p><p>{tableQrUrl(created.publicToken)}</p>
+      <button type="button" onClick={() => window.print()}>印刷する</button></div>}
+    <h2>卓の一覧</h2><ul>{entries.map(entry => <li key={entry.id}>
+      <strong>{entry.storeName} · {entry.tableName ?? entry.tableNumber ?? '卓'}</strong> {entry.enabled ? '有効' : '停止中'}
+      <button type="button" disabled={busy || !entry.enabled} onClick={() => void inspect(entry)}>利用状況を確認</button>
+      <button type="button" disabled={busy || !entry.enabled} onClick={() => setMaintenance({ entry, action: 'reissue' })}>QRを再発行</button>
+      <button type="button" disabled={busy || !entry.enabled} onClick={() => setMaintenance({ entry, action: 'stop' })}>QRを停止</button>
+      <button type="button" disabled={busy || !entry.enabled} onClick={() => setMaintenance({ entry, action: 'recover' })}>QRの復旧</button>
+    </li>)}</ul>
+    {maintenance && <div><p>{maintenance.entry.tableName}の QR を{maintenance.action === 'stop' ? '停止' : maintenance.action === 'recover' ? '復旧して再発行' : '再発行'}します。現在の QR と共有カートは使えなくなります。注文結果が未確認の場合は操作できません。</p>
+      <button type="button" disabled={busy} onClick={() => void maintain()}>確認して{maintenance.action === 'stop' ? '停止' : maintenance.action === 'recover' ? '復旧して再発行' : '再発行'}</button>
+      <button type="button" disabled={busy} onClick={() => setMaintenance(null)}>戻る</button></div>}
+    {visit && <div className="table-visit-result"><strong>{visit.value.storeName} · {visit.value.tableName}</strong>
+      <p>{visit.value.active ? `${visit.value.members}人が参加しています。` : '現在利用中のグループはありません。'}</p>
+      {visit.value.pending && <p role="alert">送信結果が未確認の注文があります。注文結果を確認してから終了してください。</p>}
+      {visit.value.active && !visit.value.pending && (confirm ? <div><p>会計と退店は済みましたか？ 全員の共有カートを終了します。</p>
+        <button type="button" disabled={busy} onClick={() => void end()}>この卓の利用を終了</button>
+        <button type="button" disabled={busy} onClick={() => setConfirm(false)}>戻る</button></div>
+        : <button type="button" disabled={busy} onClick={() => setConfirm(true)}>利用終了へ進む</button>)}
+    </div>}
+  </section>
+}

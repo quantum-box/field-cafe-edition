@@ -81,7 +81,16 @@ async fn dispatch(mut req: Request, env: Env) -> Result<Response> {
             "snapshot" | "checkout-record" | "events" | "inspect"
         ) | (
             Method::Post,
-            "join" | "cart" | "checkout" | "checkout-result" | "next" | "leave" | "end"
+            "join"
+                | "cart"
+                | "checkout"
+                | "checkout-result"
+                | "next"
+                | "leave"
+                | "end"
+                | "maintenance-freeze"
+                | "maintenance-thaw"
+                | "maintenance-retire"
         )
     ) {
         return error(404, "見つかりません。");

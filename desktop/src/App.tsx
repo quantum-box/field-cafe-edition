@@ -4,6 +4,7 @@ import Home from './Home'
 import MenuAdmin from './MenuAdmin'
 import OrderPad from './OrderPad'
 import OrderQueue from './OrderQueue'
+import TableQrAdmin from './TableQrAdmin'
 import Reception from './Reception'
 import { useCurrentStore } from './auth/useCurrentStore'
 import { useChooseStore } from './auth/storeSelection'
@@ -130,6 +131,7 @@ export default function App() {
         {view === 'home' && <Home onOpen={go} />}
         {view === 'staff-order' && <OrderPad channel="staff" />}
         {view === 'queue' && <OrderQueue />}
+        {view === 'table-qrs' && <TableQrAdmin />}
         {view === 'menu' && <MenuAdmin />}
         {view === 'customers' && <CustomerAdmin />}
       </main>
