@@ -146,6 +146,7 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             "/v1/menu/items/{item_id}/selections",
             get(menu::get_menu_item_selections),
         )
+        .route("/v1/order-stores", get(table_qr::list_physical_stores))
         .route("/v1/table-qrs", get(table_qr::list).post(table_qr::create))
         .route("/v1/orders", get(orders::list_orders))
         .route("/v1/orders", post(orders::place_order))

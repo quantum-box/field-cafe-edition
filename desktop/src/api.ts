@@ -266,6 +266,7 @@ async function request<T>(path: string, init?: RequestInit, includeStore = true,
 
 export interface TableQr {
   id: string
+  storeId?: string | null
   storeName: string
   tableName: string | null
   tableNumber: string | null
@@ -273,8 +274,10 @@ export interface TableQr {
   enabled: boolean
 }
 export interface CreatedTableQr extends TableQr { publicToken: string }
+export interface PhysicalOrderStore { id: string; name: string }
+export function listPhysicalOrderStores(): Promise<PhysicalOrderStore[]> { return request('/v1/order-stores') }
 export function listTableQrs(): Promise<TableQr[]> { return request('/v1/table-qrs') }
-export function createTableQr(input: { storeName: string; tableName: string; tableNumber: string }): Promise<CreatedTableQr> {
+export function createTableQr(input: { storeId: string; tableName: string; tableNumber: string }): Promise<CreatedTableQr> {
   return request('/v1/table-qrs', { method: 'POST', body: JSON.stringify(input) })
 }
 export function tableQrUrl(token: string): string {

@@ -63,6 +63,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             post(stub_advance),
         )
         .route(
+            "/v1/field/order-entry-points/stores",
+            get(stub_physical_stores),
+        )
+        .route(
             "/v1/field/order-entry-points",
             get(stub_table_qrs).post(stub_create_table_qr),
         )
@@ -102,6 +106,16 @@ fn record(state: &StubState, headers: &HeaderMap, path: &str, body: Value) {
     });
 }
 
+async fn stub_physical_stores(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        "/v1/field/order-entry-points/stores",
+        Value::Null,
+    );
+    Json(json!([{"id": "bst_test", "name": "本店", "private_note": "must-not-leak"}]))
+}
+
 async fn stub_table_qrs(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
     record(
         &state,
@@ -123,7 +137,7 @@ async fn stub_create_table_qr(
     (
         StatusCode::CREATED,
         Json(
-            json!({"id":"poe_new", "store_name":"本店", "table_name":"窓際", "table_number":"5", "mode":"qr", "enabled":true, "public_token":"one-time-token"}),
+            json!({"id":"poe_new", "store_id":"bst_test", "store_name":"本店", "table_name":"窓際", "table_number":"5", "mode":"qr", "enabled":true, "public_token":"one-time-token"}),
         ),
     )
 }
@@ -511,14 +525,38 @@ async fn table_qrs_require_staff_and_only_creation_returns_the_token() {
         field,
         "POST",
         "/v1/table-qrs",
-        Some(json!({"storeName":"本店", "tableName":"窓際", "tableNumber":"5"})),
+        Some(json!({"storeId":"bst_test", "tableName":"窓際", "tableNumber":"5"})),
     )
     .await;
     assert_eq!(status, 201);
     assert_eq!(body["publicToken"], "one-time-token");
+    assert_eq!(body["storeId"], "bst_test");
+    let stores = seen.recv().await.unwrap();
+    assert_eq!(stores.path, "/v1/field/order-entry-points/stores");
+    assert_eq!(stores.operator_id.as_deref(), Some(OPERATOR_ID));
     let created = seen.recv().await.unwrap();
     assert_eq!(created.body["mode"], "qr");
     assert_eq!(created.body["table_number"], "5");
+    assert_eq!(created.body["store_id"], "bst_test");
+    assert_eq!(created.body["store_name"], "本店");
+    let (status, body) = call(field, "GET", "/v1/order-stores", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body[0]["id"], "bst_test");
+    assert!(body[0].get("private_note").is_none());
+    seen.recv().await.unwrap();
+    let (status, _) = call(
+        field,
+        "POST",
+        "/v1/table-qrs",
+        Some(json!({"storeId":"bst_foreign", "tableName":"窓際", "tableNumber":"5"})),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        seen.recv().await.unwrap().path,
+        "/v1/field/order-entry-points/stores"
+    );
+    assert!(seen.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -648,14 +686,15 @@ async fn an_anonymous_request_is_refused_before_field_is_asked() {
         axum::serve(listener, app(state)).await.expect("app served");
     });
 
-    let response = reqwest::Client::new()
-        .get(format!("http://{app_address}/v1/menu"))
-        .send()
-        .await
-        .expect("the app should answer");
-
-    assert_eq!(response.status(), 401);
-    assert!(seen.try_recv().is_err(), "Field must not have been called");
+    for path in ["/v1/menu", "/v1/order-stores", "/v1/table-qrs"] {
+        let response = reqwest::Client::new()
+            .get(format!("http://{app_address}{path}"))
+            .send()
+            .await
+            .expect("the app should answer");
+        assert_eq!(response.status(), 401, "{path}");
+        assert!(seen.try_recv().is_err(), "Field must not have been called");
+    }
 }
 
 /// Naming a店舗 the caller does not belong to is refused, and again Field is
