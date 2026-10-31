@@ -451,7 +451,7 @@ async fn insert_pending(
 
     // 期限切れのまま放置された行は、この店舗の分だけ折を見て片付ける。
     sqlx::query("DELETE FROM pre_receptions WHERE tenant_id = ? AND status = ? AND expires_at < ?")
-        .bind(&tenant_id)
+        .bind(tenant_id)
         .bind(STATUS_PENDING)
         .bind(now - EXPIRED_RETENTION)
         .execute(&state.pool)
@@ -465,7 +465,7 @@ async fn insert_pending(
                  dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(&tenant_id)
+        .bind(tenant_id)
         .bind(&code)
         .bind(STATUS_PENDING)
         .bind(&reception.owner.name)
