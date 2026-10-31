@@ -137,6 +137,14 @@ spec:
         production: {}
         preview:
           envVars:
+            - name: TACHYON_FIELD_API_BASE_URL
+              value: https://tachyon-field-api.txcloud.app
+            - name: FIELD_CAFE_API_BASE_URL
+              value: https://fieldcafe-api.txcloud.app
+            - name: FIELD_CAFE_PLATFORM_ID
+              value: tn_01hjjn348rn3t49zz6hvmfq67p
+            - name: ORDER_STAFF_ORIGINS
+              value: https://pr75--fieldcafe-console.txcloud.app
             - name: ORDER_SYNC_SECRET
               type: credential
               valueFrom:
