@@ -2,24 +2,25 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import TableQrAdmin from './TableQrAdmin'
-const mocks = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), inspect: vi.fn(), end: vi.fn(), maintain: vi.fn(), store: { id: 'tn_test', name: 'テスト店舗' } }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), stores: vi.fn(), create: vi.fn(), inspect: vi.fn(), end: vi.fn(), maintain: vi.fn(), store: { id: 'tn_test', name: 'テスト店舗' } }))
 vi.mock('./api', () => ({
-  listTableQrs: mocks.list, createTableQr: mocks.create, inspectTableVisitById: mocks.inspect, endTableVisitById: mocks.end, maintainTableQr: mocks.maintain,
+  listPhysicalOrderStores: mocks.stores, listTableQrs: mocks.list, createTableQr: mocks.create, inspectTableVisitById: mocks.inspect, endTableVisitById: mocks.end, maintainTableQr: mocks.maintain,
   tableQrUrl: (token: string) => `https://cafe.test/o/${token}`,
 }))
 vi.mock('./auth/useCurrentStore', () => ({ useCurrentStore: () => mocks.store }))
-const entry = { id: `poe_${'1'.repeat(26)}`, storeName: 'テスト店舗', tableName: '窓際', tableNumber: '5', mode: 'qr', enabled: true }
+const entry = { id: `poe_${'1'.repeat(26)}`, storeId: 'bst_test', storeName: 'テスト店舗', tableName: '窓際', tableNumber: '5', mode: 'qr', enabled: true }
 const visit = { active: true, visitId: 'b'.repeat(32), members: 2, pending: false, storeName: 'テスト店舗', tableName: '窓際' }
-beforeEach(() => { vi.resetAllMocks(); mocks.store = { id: 'tn_test', name: 'テスト店舗' }; mocks.list.mockResolvedValue([entry]); mocks.create.mockResolvedValue({ ...entry, publicToken: 'q'.repeat(32) }); mocks.inspect.mockResolvedValue(visit); mocks.end.mockResolvedValue({ ok: true }) })
+beforeEach(() => { vi.resetAllMocks(); mocks.store = { id: 'tn_test', name: 'テスト店舗' }; mocks.list.mockResolvedValue([entry]); mocks.stores.mockResolvedValue([{ id: 'bst_test', name: '本店' }]); mocks.create.mockResolvedValue({ ...entry, publicToken: 'q'.repeat(32) }); mocks.inspect.mockResolvedValue(visit); mocks.end.mockResolvedValue({ ok: true }) })
 afterEach(cleanup)
 it('creates a printable QR without keeping the token in the list', async () => {
   render(<TableQrAdmin />)
   await screen.findByText('テスト店舗 · 窓際')
+  fireEvent.change(await screen.findByLabelText('店舗'), { target: { value: 'bst_test' } })
   fireEvent.change(screen.getByLabelText('卓名'), { target: { value: 'テラス' } })
   fireEvent.change(screen.getByLabelText('卓番号'), { target: { value: '8' } })
   fireEvent.click(screen.getByRole('button', { name: 'QRを発行' }))
   expect(await screen.findByRole('button', { name: '印刷する' })).toBeInTheDocument()
-  expect(mocks.create).toHaveBeenCalledWith({ storeName: 'テスト店舗', tableName: 'テラス', tableNumber: '8' })
+  expect(mocks.create).toHaveBeenCalledWith({ storeId: 'bst_test', tableName: 'テラス', tableNumber: '8' })
   expect(screen.getByText(/この QR は今だけ表示/)).toBeInTheDocument()
 })
 it('uses the selected entry ID and visit ID after explicit confirmation', async () => {
@@ -68,4 +69,20 @@ it('requires confirmation before recovering a held QR', async () => {
   fireEvent.click(screen.getByRole('button', { name: '確認して復旧して再発行' }))
   expect(await screen.findByRole('button', { name: '印刷する' })).toBeInTheDocument()
   expect(mocks.maintain).toHaveBeenCalledWith(entry.id, 'recover')
+})
+
+it('requires choosing a physical store before issuing a QR', async () => {
+  render(<TableQrAdmin />)
+  await screen.findByRole('option', {name: '本店'})
+  fireEvent.change(screen.getByLabelText('卓名'), {target: {value: '窓際'}})
+  fireEvent.change(screen.getByLabelText('卓番号'), {target: {value: '5'}})
+  fireEvent.submit(screen.getByRole('button', {name: 'QRを発行'}).closest('form')!)
+  expect(await screen.findByRole('alert')).toHaveTextContent('店舗・卓名・卓番号')
+  expect(mocks.create).not.toHaveBeenCalled()
+})
+
+it('warns if an existing QR has no physical store association', async () => {
+  mocks.list.mockResolvedValue([{ ...entry, storeId: null }])
+  render(<TableQrAdmin />)
+  expect(await screen.findByText(/物理店舗に紐付いていません/)).toBeInTheDocument()
 })
