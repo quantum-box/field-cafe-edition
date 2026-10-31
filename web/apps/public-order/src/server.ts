@@ -28,7 +28,11 @@ export default {
       const missingRoute = body.includes('No route for:')
       const edgeErrorCode = /error code:\s*(\d{3,5})/iu.exec(body)?.[1] ?? null
       const isNotFound = body.trim() === 'Not Found'
-      return Response.json({ fieldStatus: field.status, bffStatus: bff.status, bffContentType: bff.headers.get('content-type'), missingRoute, edgeErrorCode, isNotFound })
+      const path = `/internal/tables/${data.sync_key}/inspect`
+      const headers = { Authorization: `Bearer ${secret}` }
+      const publicBff = await fetch(`https://fieldcafe-order-bff.txcloud.app${path}`, { headers, signal: AbortSignal.timeout(15000) }).catch(() => null)
+      const workersBff = await fetch(`https://fieldcafe-order-bff.quantum-box.workers.dev${path}`, { headers, signal: AbortSignal.timeout(15000) }).catch(() => null)
+      return Response.json({ fieldStatus: field.status, bffStatus: bff.status, bffContentType: bff.headers.get('content-type'), missingRoute, edgeErrorCode, isNotFound, publicBffStatus: publicBff?.status ?? 0, workersBffStatus: workersBff?.status ?? 0 })
     }
     if (new URL(request.url).pathname.startsWith('/api/order-staff/')) return handleOrderStaff(request)
     if (new URL(request.url).pathname.startsWith('/api/order/')) {
