@@ -80,6 +80,7 @@ export interface OrderItem {
 
 export interface Order {
   orderId: string
+  orderNumber?: string
   status: string
   paymentStatus: string
   customerName: string | null

@@ -55,3 +55,5 @@
 - [受付ステップの配置とField郵便番号API連携](src/tasks/completed/v0.5.4/reception-postal-address/task.md)
 
 - [PLT-4537 共有注文の本番有効化](./src/tasks/todo/plt-4537-order-sync-production/task.md)
+
+- [PLT-4552: BFF production environment declaration](src/tasks/completed/v0.1.2/plt-4552-bff-production-environment/task.md)

@@ -143,6 +143,7 @@ export function normalizeOrder(value: unknown): Order {
 
   return {
     orderId: stringValue(pick(object, 'orderId', 'order_id', 'id')),
+    ...(nullableString(pick(object, 'orderNumber', 'order_number')) ? { orderNumber: nullableString(pick(object, 'orderNumber', 'order_number')) as string } : {}),
     status: stringValue(object.status, 'placed'),
     paymentStatus: stringValue(pick(object, 'paymentStatus', 'payment_status'), 'unpaid'),
     customerName: nullableString(pick(object, 'customerName', 'customer_name')),
