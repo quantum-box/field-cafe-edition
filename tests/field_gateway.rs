@@ -43,6 +43,11 @@ struct StubState {
 async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>) {
     let (seen, received) = mpsc::unbounded_channel();
     let router = Router::new()
+        .route("/v1/erp/membership/plans", get(stub_membership_plans))
+        .route(
+            "/v1/erp/membership/customers/{customer_id}",
+            get(stub_membership_customer),
+        )
         .route("/v1/storekit/products", get(stub_products))
         .route(
             "/v1/storekit/products/{product_id}/selections",
@@ -642,13 +647,18 @@ async fn an_anonymous_request_is_refused_before_field_is_asked() {
         axum::serve(listener, app(state)).await.expect("app served");
     });
 
-    let response = reqwest::Client::new()
-        .get(format!("http://{app_address}/v1/menu"))
-        .send()
-        .await
-        .expect("the app should answer");
-
-    assert_eq!(response.status(), 401);
+    for path in [
+        "/v1/menu",
+        "/v1/reception-membership/plans",
+        "/v1/reception-membership/customers/cus_test",
+    ] {
+        let response = reqwest::Client::new()
+            .get(format!("http://{app_address}{path}"))
+            .send()
+            .await
+            .expect("the app should answer");
+        assert_eq!(response.status(), 401, "{path}");
+    }
     assert!(seen.try_recv().is_err(), "Field must not have been called");
 }
 
@@ -670,15 +680,20 @@ async fn acting_as_someone_elses_store_is_refused() {
         axum::serve(listener, app(state)).await.expect("app served");
     });
 
-    let response = reqwest::Client::new()
-        .get(format!("http://{app_address}/v1/menu"))
-        .header("authorization", "Bearer staff-token")
-        .header("x-operator-id", "tn_01someoneelsesstore00000000")
-        .send()
-        .await
-        .expect("the app should answer");
-
-    assert_eq!(response.status(), 403);
+    for path in [
+        "/v1/menu",
+        "/v1/reception-membership/plans",
+        "/v1/reception-membership/customers/cus_test",
+    ] {
+        let response = reqwest::Client::new()
+            .get(format!("http://{app_address}{path}"))
+            .header("authorization", "Bearer staff-token")
+            .header("x-operator-id", "tn_01someoneelsesstore00000000")
+            .send()
+            .await
+            .expect("the app should answer");
+        assert_eq!(response.status(), 403, "{path}");
+    }
     assert!(seen.try_recv().is_err(), "Field must not have been called");
 }
 
@@ -984,5 +999,68 @@ async fn readback_failure_does_not_replay_a_successful_order_action() {
         seen.recv().await.unwrap().path,
         "/v1/storekit/orders/co_readback_failure"
     );
+    assert!(seen.try_recv().is_err());
+}
+
+async fn stub_membership_plans(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
+    record(&state, &headers, "/v1/erp/membership/plans", Value::Null);
+    Json(json!({"items":[
+        {"id":"mpl_active", "name":"会員", "description":null, "active":true, "feeJpy":1000},
+        {"id":"mpl_old", "name":"旧プラン", "description":null, "active":false}
+    ]}))
+}
+async fn stub_membership_customer(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/erp/membership/customers/{id}"),
+        Value::Null,
+    );
+    Json(
+        json!({"customer":{"id":id}, "activePlan":{"id":"mpl_active", "name":"会員", "description":null, "active":true},
+            "subjects":[{"id":"csj_dog", "subjectType":"dog", "name":"ポチ", "archived":false}],
+            "credentials":[{"id":"cred_1", "subjectId":"csj_dog", "kind":"vaccine", "label":"混合ワクチン", "issuedOn":"2026-01-01", "expiresOn":"2027-01-01", "verifiedAt":null, "archived":false, "note":"private"}]
+        }),
+    )
+}
+
+#[tokio::test]
+async fn staff_reads_active_membership_plans_and_existing_credentials_from_field() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, plans) = call(field, "GET", "/v1/reception-membership/plans", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(plans["items"].as_array().unwrap().len(), 1);
+    assert_eq!(plans["items"][0]["id"], "mpl_active");
+    assert!(plans["items"][0].get("feeJpy").is_none());
+    let first = seen.recv().await.unwrap();
+    assert!(first.authorization.is_some());
+    assert_eq!(first.operator_id.as_deref(), Some(OPERATOR_ID));
+    let (status, view) = call(
+        field,
+        "GET",
+        "/v1/reception-membership/customers/cus_test",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(view["activePlan"]["id"], "mpl_active");
+    assert_eq!(view["subjects"][0]["name"], "ポチ");
+    assert_eq!(view["credentials"][0]["expiresOn"], "2027-01-01");
+    assert!(view["credentials"][0].get("note").is_none());
+    let second = seen.recv().await.unwrap();
+    assert_eq!(second.path, "/v1/erp/membership/customers/cus_test");
+    assert_eq!(second.operator_id, first.operator_id);
+    let (status, _) = call(
+        field,
+        "GET",
+        "/v1/reception-membership/customers/invalid",
+        None,
+    )
+    .await;
+    assert_eq!(status, 400);
     assert!(seen.try_recv().is_err());
 }
