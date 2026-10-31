@@ -53,6 +53,8 @@ pub struct ReceptionRequest {
     pub confirmed_customer_id: Option<String>,
     #[serde(default)]
     pub confirmed_subject_ids: Option<Vec<Option<String>>>,
+    #[serde(default)]
+    pub confirmed_credential_ids: Option<Vec<String>>,
 }
 
 /// The exact Field wording the guest reviewed, plus their answer.
@@ -167,6 +169,7 @@ pub struct ValidReception {
     pub plan_id: Option<String>,
     pub confirmed_customer_id: Option<String>,
     pub confirmed_subject_ids: Option<Vec<Option<String>>>,
+    pub confirmed_credential_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -291,6 +294,7 @@ fn validate_inner(request: ReceptionRequest, legacy: bool) -> Result<ValidRecept
         plan_id: request.plan_id,
         confirmed_customer_id: request.confirmed_customer_id,
         confirmed_subject_ids: request.confirmed_subject_ids,
+        confirmed_credential_ids: request.confirmed_credential_ids,
         total_amount,
     })
 }
@@ -504,8 +508,13 @@ pub(crate) async fn register_field_reception_for_pre_reception(
         .reception_fields
         .iter()
         .find(|field| field.field_key == "plan" && field.enabled);
+    let credential_field = definition
+        .reception_fields
+        .iter()
+        .find(|field| field.field_key == "credential" && field.enabled);
+    let membership_confirmation = plan_field.is_some() || credential_field.is_some();
     if let Some(customer) = &existing_customer {
-        if plan_field.is_some()
+        if membership_confirmation
             && reception.confirmed_customer_id.as_deref() != Some(customer.id.as_str())
         {
             return Err(ApiError::invalid_reception(
@@ -576,8 +585,54 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     let reuse_plan_id = active_plan
         .filter(|_| plan_field.is_some())
         .map(|plan| plan.id.clone());
+    let membership_credentials = membership.as_ref().map(|value| &value.credentials);
+    let chosen_credentials = reception
+        .confirmed_credential_ids
+        .as_deref()
+        .unwrap_or_default();
+    if !chosen_credentials.is_empty() && credential_field.is_none() {
+        return Err(ApiError::invalid_reception(
+            "この店舗では証明書の確認が有効ではありません。",
+        ));
+    }
+    if credential_field.is_some_and(|field| field.required) && chosen_credentials.is_empty() {
+        return Err(ApiError::invalid_reception(
+            "証明書を確認してください。登録がない場合は Field で登録してください。",
+        ));
+    }
+    if !chosen_credentials.is_empty() && !state.config.field_existing_credential_verified {
+        return Err(ApiError::invalid_reception(
+            "Field の登録済み証明書確認を利用できません。Field で確認してください。",
+        ));
+    }
+    let mut seen_credentials = std::collections::HashSet::new();
+    for id in chosen_credentials {
+        let credential = membership_credentials.and_then(|values| {
+            values
+                .iter()
+                .find(|value| value.id == *id && !value.archived)
+        });
+        if !seen_credentials.insert(id)
+            || credential.is_none_or(|value| {
+                value.subject_id.as_ref().is_some_and(|subject_id| {
+                    !reception
+                        .confirmed_subject_ids
+                        .as_ref()
+                        .is_some_and(|choices| {
+                            choices
+                                .iter()
+                                .any(|choice| choice.as_ref() == Some(subject_id))
+                        })
+                })
+            })
+        {
+            return Err(ApiError::invalid_reception(
+                "選択した証明書と愛犬を確認してください。",
+            ));
+        }
+    }
     let existing_subjects = membership.map(|value| value.subjects).unwrap_or_default();
-    if plan_field.is_some() && existing_customer.is_some() {
+    if membership_confirmation && existing_customer.is_some() {
         let choices = reception.confirmed_subject_ids.as_ref().ok_or_else(|| {
             ApiError::invalid_reception("愛犬ごとに登録済みの愛犬か新規登録かを確認してください。")
         })?;
@@ -637,6 +692,9 @@ pub(crate) async fn register_field_reception_for_pre_reception(
             "consentKey": answer.consent_key, "accepted": answer.accepted,
         })).collect::<Vec<_>>(),
     });
+    if !chosen_credentials.is_empty() {
+        input["reuseExistingCredentialIds"] = serde_json::json!(chosen_credentials);
+    }
     if !selected_subjects.is_empty() {
         input["reuseExistingSubjectIds"] = serde_json::json!(selected_subjects);
     }

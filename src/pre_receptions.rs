@@ -219,6 +219,7 @@ impl PreReceptionRow {
             plan_id: None,
             confirmed_customer_id: None,
             confirmed_subject_ids: None,
+            confirmed_credential_ids: None,
         }
     }
 }
@@ -363,6 +364,7 @@ pub async fn create_pre_reception(
     if request.plan_id.is_some()
         || request.confirmed_customer_id.is_some()
         || request.confirmed_subject_ids.is_some()
+        || request.confirmed_credential_ids.is_some()
     {
         return Err(ApiError::invalid_reception(
             "会員プランは店頭でスタッフが確認します。",
@@ -683,6 +685,16 @@ pub async fn recover_pre_reception(
     {
         return Err(ApiError::conflict(
             "Field のプラン重複防止を確認できないため、自動復旧できません。",
+        ));
+    }
+    if snapshot
+        .field_input
+        .get("reuseExistingCredentialIds")
+        .is_some()
+        && !state.config.field_existing_credential_verified
+    {
+        return Err(ApiError::conflict(
+            "Field の登録済み証明書確認を利用できないため、自動復旧できません。",
         ));
     }
     if snapshot

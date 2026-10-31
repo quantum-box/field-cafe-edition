@@ -115,6 +115,7 @@ export interface CreateReceptionInput {
   planId?: string
   confirmedCustomerId?: string
   confirmedSubjectIds?: (string | null)[]
+  confirmedCredentialIds?: string[]
   owner: ReceptionOwnerInput
   dogs: ReceptionDogInput[]
   confirmedRules: string[]

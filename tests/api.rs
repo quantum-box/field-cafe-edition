@@ -50,6 +50,8 @@ struct FieldStub {
     fail_membership: Arc<Mutex<bool>>,
     fail_after_membership_commit: Arc<Mutex<bool>>,
     require_plan: Arc<Mutex<bool>>,
+    require_credential: Arc<Mutex<bool>>,
+    credentials: Arc<Mutex<std::collections::HashMap<String, Vec<Value>>>>,
     plans: Arc<Mutex<std::collections::HashMap<String, Value>>>,
     /// 台帳への書き込みを 500 で落とす。上流の不調を再現するときに立てる。
     fail_writes: Arc<Mutex<bool>>,
@@ -200,8 +202,15 @@ async fn stub_membership_view(
         .cloned()
         .unwrap_or_default();
     let active_plan = stub.plans.lock().unwrap().get(&customer_id).cloned();
+    let credentials = stub
+        .credentials
+        .lock()
+        .unwrap()
+        .get(&customer_id)
+        .cloned()
+        .unwrap_or_default();
     Ok(Json(
-        json!({"customer": customer, "subjects": subjects, "activePlan": active_plan}),
+        json!({"customer": customer, "subjects": subjects, "activePlan": active_plan, "credentials": credentials}),
     ))
 }
 
@@ -212,6 +221,14 @@ async fn stub_register_membership(
     if *stub.require_plan.lock().unwrap()
         && body.get("planId").is_none()
         && body.get("reuseExistingPlanId").is_none()
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if *stub.require_credential.lock().unwrap()
+        && body["credentials"].as_array().is_none_or(Vec::is_empty)
+        && body["reuseExistingCredentialIds"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -266,6 +283,24 @@ async fn stub_register_membership(
             return Err(StatusCode::CONFLICT);
         }
     }
+    if let Some(ids) = body["reuseExistingCredentialIds"].as_array() {
+        let all = stub.credentials.lock().unwrap();
+        let mut seen = std::collections::HashSet::new();
+        if ids.is_empty()
+            || ids.iter().any(|value| {
+                value.as_str().is_none_or(|id_value| {
+                    !seen.insert(id_value)
+                        || !all.get(&id).is_some_and(|values| {
+                            values
+                                .iter()
+                                .any(|item| item["id"] == id_value && item["archived"] == false)
+                        })
+                })
+            })
+        {
+            return Err(StatusCode::CONFLICT);
+        }
+    }
     let mut stored = stub.subjects.lock().unwrap();
     let subjects = stored.entry(id.clone()).or_default();
     if let Some(ids) = body["reuseExistingSubjectIds"].as_array() {
@@ -315,6 +350,7 @@ async fn start_field_stub() -> (SocketAddr, FieldStub) {
         .route("/v1/erp/membership/reception-fields", get(|State(stub): State<FieldStub>| async move {
             let mut items = vec![json!({"fieldKey":"subject_name","label":"愛犬名","enabled":true,"required":true}), json!({"fieldKey":"customer_name_kana","label":"ふりがな","enabled":true,"required":true}), json!({"fieldKey":"customer_phone","label":"電話番号","enabled":true,"required":true}), json!({"fieldKey":"subject_sex","label":"性別","enabled":true,"required":true})];
             if *stub.require_plan.lock().unwrap() { items.push(json!({"fieldKey":"plan","label":"会員プラン","enabled":true,"required":true})); }
+            if *stub.require_credential.lock().unwrap() { items.push(json!({"fieldKey":"credential","label":"証明書","enabled":true,"required":true})); }
             Json(json!({"items": items}))
         }))
         .route("/v1/erp/membership/plans", get(|| async { Json(json!({"items":[{"id":"free-plan","name":"無料会員","feeJpy":0,"active":true},{"id":"paid-plan","name":"有料会員","feeJpy":500,"active":true}]})) }))
@@ -563,6 +599,7 @@ async fn setup_with_plan_guard(name: &str, verified: bool) -> Option<TestApp> {
     config.field_existing_plan_verified = verified;
     config.field_subject_guard_verified = true;
     config.field_existing_subject_verified = true;
+    config.field_existing_credential_verified = true;
     let state = AppState::new(
         config,
         FieldClient::new(format!("http://{field_address}")).expect("client should build"),
@@ -1414,6 +1451,46 @@ async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_p
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(app.field.registrations.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn staff_selects_existing_dog_and_certificate_without_creating_duplicates() {
+    let app = test_app!("confirmed_certificate");
+    let request = reception("090-7000-0351", 1);
+    let (status, _) = app.post_reception(&request).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let customer_id = app.field.all()[0]["id"].as_str().unwrap().to_string();
+    app.field.credentials.lock().unwrap().insert(customer_id.clone(), vec![json!({"id":"cred_valid", "subjectId":"csj_test0", "kind":"certificate", "label":"ワクチン証明書", "issuedOn":null, "expiresOn":"2027-01-01", "verifiedAt":null, "archived":false})]);
+    *app.field.require_credential.lock().unwrap() = true;
+    let mut returning = request;
+    returning["confirmedCustomerId"] = json!(customer_id);
+    returning["confirmedSubjectIds"] = json!(["csj_test0"]);
+    let (status, _) = app.post_reception(&returning).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    returning["confirmedCredentialIds"] = json!(["wrong"]);
+    let (status, _) = app.post_reception(&returning).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    returning["confirmedCredentialIds"] = json!(["cred_valid", "cred_valid"]);
+    let (status, _) = app.post_reception(&returning).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    returning["confirmedSubjectIds"] = json!([null]);
+    returning["confirmedCredentialIds"] = json!(["cred_valid"]);
+    let (status, _) = app.post_reception(&returning).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    returning["confirmedSubjectIds"] = json!(["csj_test0"]);
+    let (status, body) = app.post_reception(&returning).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let registrations = app.field.registrations.lock().unwrap();
+    assert_eq!(registrations.len(), 2);
+    assert_eq!(
+        registrations[1]["reuseExistingCredentialIds"],
+        json!(["cred_valid"])
+    );
+    assert_eq!(
+        registrations[1]["reuseExistingSubjectIds"],
+        json!(["csj_test0"])
+    );
+    assert!(registrations[1].get("credentials").is_none());
 }
 
 #[tokio::test]

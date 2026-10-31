@@ -323,6 +323,30 @@ test('requires explicit customer selection to send a returning member identity',
   expect(body?.reception?.confirmedSubjectIds).toEqual(['dog_verified'])
 })
 
+test('requires staff to choose the existing certificate after choosing its dog', async () => {
+  let body: { reception?: { confirmedSubjectIds?: string[]; confirmedCredentialIds?: string[] } } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
+  routes.unshift([/\/v1\/customers\?/, () => json({ customers: [{ ...CUSTOMER, customerId: 'cus_verified', name: '佐藤 太郎', phone: '080-9876-5432' }] })])
+  routes.unshift([/\/v1\/reception-membership\/customers\/cus_verified$/, () => json({ activePlan: null, subjects: [{ id: 'dog_verified', subjectType: 'dog', name: 'モカ', archived: false }], credentials: [{ id: 'cert_verified', subjectId: 'dog_verified', kind: 'certificate', label: '混合ワクチン', issuedOn: null, expiresOn: '2027-01-01', verifiedAt: null, archived: false }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { body = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes)
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  fireEvent.click(await screen.findByRole('radio', { name: /cus_verified/ }))
+  fireEvent.change(await screen.findByLabelText(/愛犬 .* の登録確認/), { target: { value: 'existing:dog_verified' } })
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  expect(body).toBeUndefined()
+  expect(screen.getByRole('alert')).toHaveTextContent('証明書')
+  fireEvent.click(screen.getByRole('checkbox', { name: /混合ワクチン.*2027-01-01/ }))
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(body?.reception?.confirmedSubjectIds).toEqual(['dog_verified'])
+  expect(body?.reception?.confirmedCredentialIds).toEqual(['cert_verified'])
+})
+
 const fieldConsentItem = {
   consentKey: 'facility_terms', label: '施設利用規約に同意する', body: 'サンプル施設の利用規約です。',
   required: true, termsVersion: 'v2', active: true,
