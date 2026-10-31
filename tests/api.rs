@@ -45,6 +45,9 @@ const OTHER_OPERATOR_ID: &str = "tn_01other0store000000000000";
 struct FieldStub {
     customers: Arc<Mutex<Vec<Value>>>,
     registrations: Arc<Mutex<Vec<Value>>>,
+    checkouts: Arc<Mutex<Vec<Value>>>,
+    omit_customer_id: Arc<Mutex<bool>>,
+    assignments: Arc<Mutex<AssignmentStub>>,
     receipts: Arc<Mutex<std::collections::HashMap<String, (Value, Value)>>>,
     subjects: Arc<Mutex<std::collections::HashMap<String, Vec<Value>>>>,
     fail_membership: Arc<Mutex<bool>>,
@@ -55,6 +58,13 @@ struct FieldStub {
     plans: Arc<Mutex<std::collections::HashMap<String, Value>>>,
     /// 台帳への書き込みを 500 で落とす。上流の不調を再現するときに立てる。
     fail_writes: Arc<Mutex<bool>>,
+}
+
+#[derive(Default)]
+struct AssignmentStub {
+    customer_id: Option<String>,
+    version: u64,
+    changes: Vec<(Value, Value)>,
 }
 
 impl FieldStub {
@@ -362,9 +372,68 @@ async fn stub_register_membership(
     Ok(Json(response))
 }
 
+async fn stub_assignment(State(stub): State<FieldStub>) -> Json<Value> {
+    let assignment = stub.assignments.lock().unwrap();
+    Json(json!({"customer_id":assignment.customer_id,"version":assignment.version}))
+}
+async fn stub_assignment_history(State(stub): State<FieldStub>) -> Json<Value> {
+    let assignment = stub.assignments.lock().unwrap();
+    Json(
+        json!({"items": assignment.changes.iter().rev().map(|(_, result)| result.clone()).collect::<Vec<_>>(), "has_more":false}),
+    )
+}
+async fn stub_assign_customer(
+    State(stub): State<FieldStub>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    let mut assignment = stub.assignments.lock().unwrap();
+    if let Some((prior, result)) = assignment
+        .changes
+        .iter()
+        .find(|(prior, _)| prior["request_key"] == body["request_key"])
+    {
+        return if prior == &body {
+            Ok(Json(result.clone()))
+        } else {
+            Err(StatusCode::CONFLICT)
+        };
+    }
+    if body["expected_version"].as_u64() != Some(assignment.version) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let previous = assignment.customer_id.clone();
+    let selected = body["customer_id"].as_str().map(str::to_owned);
+    let changed = previous != selected;
+    if changed {
+        assignment.version += 1;
+        assignment.customer_id = selected.clone();
+    }
+    let result = json!({"id":assignment.changes.len() + 1,"request_key":body["request_key"],"expected_version":body["expected_version"],"result_version":assignment.version,"previous_customer_id":previous,"customer_id":selected,"actor_id":"staff-test","changed":changed,"created_at":"2026-10-30T00:00:00Z"});
+    assignment.changes.push((body, result.clone()));
+    Ok(Json(result))
+}
+
+async fn stub_cart() -> Json<Value> {
+    Json(json!({"id":"cart_test"}))
+}
+async fn stub_checkout_order(
+    State(stub): State<FieldStub>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    stub.checkouts.lock().unwrap().push(body.clone());
+    Json(
+        json!({"id":"co_test", "order_number":"SK-test", "status":"placed", "payment_status":"unpaid", "customer_name":body["customer_name"], "customer_id": if *stub.omit_customer_id.lock().unwrap() { Value::Null } else { body["customer_id"].clone() }, "sales_channel_detail":"staff", "total_nanodollar":500000000i64, "created_at":"2026-10-30T00:00:00Z", "items":[]}),
+    )
+}
+
 async fn start_field_stub() -> (SocketAddr, FieldStub) {
     let stub = FieldStub::default();
     let router = Router::new()
+        .route("/v1/storekit/orders/{order_id}/customer", get(stub_assignment).put(stub_assign_customer))
+        .route("/v1/storekit/orders/{order_id}/customer-history", get(stub_assignment_history))
+        .route("/v1/storekit/carts", post(stub_cart))
+        .route("/v1/storekit/carts/{cart_id}/items", post(stub_cart))
+        .route("/v1/storekit/checkout_sessions", post(stub_checkout_order))
         .route("/v1/erp/membership/reception-fields", get(|State(stub): State<FieldStub>| async move {
             let mut items = vec![json!({"fieldKey":"subject_name","label":"愛犬名","enabled":true,"required":true}), json!({"fieldKey":"customer_name_kana","label":"ふりがな","enabled":true,"required":true}), json!({"fieldKey":"customer_phone","label":"電話番号","enabled":true,"required":true}), json!({"fieldKey":"subject_sex","label":"性別","enabled":true,"required":true})];
             if *stub.require_plan.lock().unwrap() { items.push(json!({"fieldKey":"plan","label":"会員プラン","enabled":true,"required":true})); }
@@ -668,6 +737,100 @@ fn reception(phone: &str, dogs: usize) -> Value {
 }
 
 // ── 受付 ────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn existing_order_customer_changes_are_explicit_tenant_scoped_and_replay_safe() {
+    let app = test_app!("order_customer_change");
+    let (_, reception) = app.post_reception(&reception("090-7000-0411", 1)).await;
+    let id = reception["receptionId"].as_u64().unwrap();
+    let customer_id = reception["customer"]["customerId"].as_str().unwrap();
+    let path = "/v1/orders/co_test/customer";
+    let make = |value: &Value| {
+        Request::put(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(value.to_string()))
+            .unwrap()
+    };
+    let (status, initial) = app.get(path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(initial["customerId"], Value::Null);
+    assert_eq!(initial["version"], 0);
+    let invalid = json!({"expectedVersion":0,"requestKey":"change_one"});
+    assert_eq!(
+        app.request(make(&invalid)).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let selected = json!({"confirmedReceptionId":id,"expectedVersion":0,"requestKey":"change_one"});
+    let (status, change) = app.request(make(&selected)).await;
+    assert_eq!(status, StatusCode::OK, "{change}");
+    assert_eq!(change["customerId"], customer_id);
+    assert_eq!(change["resultVersion"], 1);
+    let (status, replay) = app.request(make(&selected)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["id"], change["id"]);
+    let stale = json!({"confirmedReceptionId":null,"expectedVersion":0,"requestKey":"change_two"});
+    let (status, conflict) = app.request(make(&stale)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(conflict["message"].as_str().unwrap().contains("確認"));
+    let other = Request::put(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-operator-id", OTHER_OPERATOR_ID)
+        .body(Body::from(selected.to_string()))
+        .unwrap();
+    assert_eq!(app.request(other).await.0, StatusCode::BAD_REQUEST);
+    let unlink =
+        json!({"confirmedReceptionId":null,"expectedVersion":1,"requestKey":"change_three"});
+    let (status, result) = app.request(make(&unlink)).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["customerId"], Value::Null);
+    assert_eq!(result["resultVersion"], 2);
+    let (status, history) = app.get("/v1/orders/co_test/customer-history").await;
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert_eq!(history["items"].as_array().unwrap().len(), 2);
+    assert_eq!(history["items"][0]["previousCustomerId"], customer_id);
+    let anonymous = app.router.clone().oneshot(make(&unlink)).await.unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn staff_order_links_only_an_explicit_reception_from_the_current_tenant() {
+    let app = test_app!("order_selected_reception");
+    let (status, reception) = app.post_reception(&reception("090-7000-0401", 1)).await;
+    assert_eq!(status, StatusCode::CREATED, "{reception}");
+    let reception_id = reception["receptionId"].as_u64().unwrap();
+    let customer_id = reception["customer"]["customerId"].as_str().unwrap();
+    let order = json!({"sessionId":"staff-session","channel":"staff","fulfillmentMethod":"dine_in","confirmedReceptionId":reception_id,"items":[{"productId":"pd_test","quantity":1}]});
+    let (status, result) = app.post("/v1/orders", &order).await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(result["customerId"], customer_id);
+    assert_eq!(result["customerLinkStatus"], "confirmed");
+    assert_eq!(
+        app.field.checkouts.lock().unwrap()[0]["customer_id"],
+        customer_id
+    );
+    assert_eq!(
+        app.post_as(OTHER_OPERATOR_ID, "/v1/orders", &order).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let mut invalid = order.clone();
+    invalid["confirmedReceptionId"] = json!(reception_id + 999);
+    assert_eq!(
+        app.post("/v1/orders", &invalid).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    invalid["confirmedReceptionId"] = json!(reception_id);
+    invalid["channel"] = json!("self");
+    assert_eq!(
+        app.post("/v1/orders", &invalid).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(app.field.checkouts.lock().unwrap().len(), 1);
+    *app.field.omit_customer_id.lock().unwrap() = true;
+    let (status, result) = app.post("/v1/orders", &order).await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(result["customerLinkStatus"], "unconfirmed");
+}
 
 #[tokio::test]
 async fn health_reports_that_the_database_is_reachable() {
@@ -980,6 +1143,48 @@ async fn filters_receptions_by_customer() {
     let receptions = body["receptions"].as_array().unwrap();
     assert_eq!(receptions.len(), 1);
     assert_eq!(receptions[0]["customer"]["customerId"], customer_id);
+}
+
+#[tokio::test]
+async fn receipt_search_and_keyset_pagination_are_scoped_to_the_store() {
+    let app = test_app!("receipt_search_pages");
+    let (_, first) = app.post_reception(&reception("090-8888-1011", 1)).await;
+    let (_, second) = app.post_reception(&reception("090-8888-1012", 1)).await;
+    let (_, third) = app.post_reception(&reception("090-8888-1013", 1)).await;
+    assert!(
+        first["receptionId"].is_number()
+            && second["receptionId"].is_number()
+            && third["receptionId"].is_number()
+    );
+    let (status, page) = app.get("/v1/receptions?limit=1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["hasMore"], true);
+    let row = &page["receptions"][0];
+    let next = format!(
+        "/v1/receptions?limit=1&beforeReceivedAt={}&beforeId={}",
+        row["receivedAt"].as_str().unwrap(),
+        row["receptionId"].as_u64().unwrap()
+    );
+    let (status, page2) = app.get(&next).await;
+    assert_eq!(status, StatusCode::OK, "{page2}");
+    assert_ne!(row["receptionId"], page2["receptions"][0]["receptionId"]);
+    let (status, _) = app.get("/v1/receptions?beforeId=1").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, found) = app.get("/v1/receptions?query=1011").await;
+    assert_eq!(found["receptions"].as_array().unwrap().len(), 1);
+    assert_eq!(found["receptions"][0]["receptionId"], first["receptionId"]);
+    let (_, normalized) = app.get("/v1/receptions?query=09088881011").await;
+    assert_eq!(normalized["receptions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        normalized["receptions"][0]["receptionId"],
+        first["receptionId"]
+    );
+    let (_, literal) = app.get("/v1/receptions?query=%25").await;
+    assert!(literal["receptions"].as_array().unwrap().is_empty());
+    let (_, other_store) = app
+        .get_as(OTHER_OPERATOR_ID, "/v1/receptions?query=1011")
+        .await;
+    assert!(other_store["receptions"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]

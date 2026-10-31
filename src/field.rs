@@ -79,6 +79,8 @@ pub enum FieldError {
     NotFound(String),
     #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
+    Conflict(String),
     /// Field was reachable but unhappy, or was not reachable at all.
     #[error("{0}")]
     Transport(String),
@@ -92,6 +94,7 @@ impl FieldError {
             StatusCode::UNAUTHORIZED => Self::Unauthorized(detail),
             StatusCode::FORBIDDEN => Self::Forbidden(detail),
             StatusCode::NOT_FOUND => Self::NotFound(detail),
+            StatusCode::CONFLICT => Self::Conflict(detail),
             status if status.is_client_error() => Self::BadRequest(detail),
             _ => Self::Transport(detail),
         }
@@ -181,17 +184,21 @@ impl FieldClient {
         credentials: FieldCredentials<'_>,
         input: &CheckoutInput<'_>,
     ) -> Result<Order, FieldError> {
-        let body = json!({
+        let mut body = json!({
             "cart_id": input.cart_id,
             // The cafe takes payment at the counter, so no payment provider is
             // involved and the order is placed straight away.
             "payment_method": "in_store",
-            "fulfillment_method": "pickup",
+            "fulfillment_method": input.fulfillment_method,
+            "order_entry_mode": input.order_entry_mode,
             "sales_channel": "physical_store",
             "sales_channel_detail": input.sales_channel_detail,
             "table_number": input.table_number,
             "customer_name": input.customer_name,
         });
+        if let Some(customer_id) = input.customer_id {
+            body["customer_id"] = json!(customer_id);
+        }
         self.request(Method::POST, CHECKOUT_PATH, credentials, Some(body))
             .await
     }
@@ -266,6 +273,20 @@ impl FieldClient {
     ) -> Result<MenuItem, FieldError> {
         let path = format!("{MENU_ITEMS_PATH}/{item_id}");
         self.request(Method::GET, &path, credentials, None).await
+    }
+
+    pub async fn get_menu_option_groups(
+        &self,
+        credentials: FieldCredentials<'_>,
+        item_id: &str,
+    ) -> Result<Vec<EditableOptionGroup>, FieldError> {
+        self.request(
+            Method::GET,
+            &format!("{MENU_ITEMS_PATH}/{item_id}/option-groups"),
+            credentials,
+            None,
+        )
+        .await
     }
 
     pub async fn create_menu_item(
@@ -738,10 +759,10 @@ impl OrderTransition {
 pub struct CheckoutInput<'a> {
     pub cart_id: &'a str,
     pub customer_name: Option<&'a str>,
-    /// Which route took the order: `self`, `staff` or `kiosk`. The storekit
-    /// checkout has no way to state an entry mode for a staff bearer (Field
-    /// resolves `order_entry_mode` only behind a public entry point), so the
-    /// route still rides here until it does. The seat no longer does.
+    pub customer_id: Option<&'a str>,
+    pub fulfillment_method: &'a str,
+    pub order_entry_mode: Option<&'a str>,
+    /// Legacy route marker for old clients; new staff orders use order_entry_mode.
     pub sales_channel_detail: Option<&'a str>,
     /// Seat a dine-in order is served to (tachyonfield#1138). A column of its
     /// own on Field's side; this app used to fold it into the detail above.
@@ -813,11 +834,17 @@ pub struct Cart {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Order {
     pub id: String,
+    #[serde(default)]
+    pub order_number: Option<String>,
     pub status: String,
     pub payment_status: String,
+    #[serde(default)]
+    pub fulfillment_method: Option<String>,
     pub customer_name: Option<String>,
-    /// How the order was entered: `qr`, `kiosk`, or `staff`. Field derives it
-    /// from the entry point behind the QR and a caller cannot state it.
+    #[serde(default)]
+    pub customer_id: Option<String>,
+    /// How the order was entered: `qr`, `kiosk`, or `staff`. Public routes
+    /// derive it from the entry point; authenticated staff may supply `staff`.
     ///
     /// Absent on orders placed before Field carried the column, and on a Field
     /// deployment that predates it — hence `default` rather than a hard
@@ -921,6 +948,28 @@ pub struct MenuItem {
     pub storefront_product_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditableOptionGroup {
+    pub id: String,
+    pub name: String,
+    pub selection_type: String,
+    pub min_select: u32,
+    pub max_select: u32,
+    pub status: String,
+    pub options: Vec<EditableOption>,
+}
+
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditableOption {
+    pub id: String,
+    pub name: String,
+    pub price_delta: i64,
+    pub currency: Option<String>,
+    pub status: String,
+}
+
 /// What the menu screen sends. `status` and `publicationStatus` are the two
 /// switches that decide whether an item is on sale, and Field requires `kind`
 /// and `billingCycle` on creation even though a cafe has one of each.
@@ -932,17 +981,19 @@ pub struct MenuItemInput {
     pub price: i64,
     pub category: Option<String>,
     pub published: bool,
-    /// Toppings and sizes. `None` leaves whatever Field has untouched; an
-    /// empty list removes every choice. Field has no route that reads these
-    /// back with their ERP ids, so every save replaces the set wholesale —
-    /// see the Field-side issue linked from the task document.
+    /// `None` leaves choices untouched; an empty list removes them.
+    /// Existing ERP IDs identify rows to preserve during replacement.
     #[serde(default)]
     pub option_groups: Option<Vec<OptionGroupInput>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionGroupInput {
+    pub id: Option<String>,
+    pub min_select: Option<u32>,
+    pub max_select: Option<u32>,
+    pub status: Option<String>,
     pub name: String,
     /// `single` (default) or `multiple`.
     #[serde(default)]
@@ -953,9 +1004,12 @@ pub struct OptionGroupInput {
     pub options: Vec<OptionInput>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionInput {
+    pub id: Option<String>,
+    pub currency: Option<String>,
+    pub status: Option<String>,
     pub name: String,
     /// Whole yen added to the unit price; negative is allowed.
     #[serde(default)]
@@ -1024,10 +1078,12 @@ fn attach_option_groups(body: &mut Value, input: &MenuItemInput) {
             let multiple = group.selection_type.as_deref() == Some("multiple");
             let option_count = group.options.len() as u32;
             json!({
+                "id": group.id,
+                "status": group.status,
                 "name": group.name,
                 "selectionType": if multiple { "multiple" } else { "single" },
-                "minSelect": u32::from(group.required),
-                "maxSelect": if multiple { option_count.max(1) } else { 1 },
+                "minSelect": group.min_select.unwrap_or(u32::from(group.required)),
+                "maxSelect": group.max_select.unwrap_or(if multiple { option_count.max(1) } else { 1 }),
                 "sortOrder": index as i32,
                 "options": group
                     .options
@@ -1035,6 +1091,9 @@ fn attach_option_groups(body: &mut Value, input: &MenuItemInput) {
                     .enumerate()
                     .map(|(index, option)| {
                         json!({
+                            "id": option.id,
+                            "currency": option.currency,
+                            "status": option.status,
                             "name": option.name,
                             "priceDelta": option.price_delta,
                             "sortOrder": index as i32,
@@ -1121,12 +1180,15 @@ mod tests {
                 OptionInput {
                     name: "牛乳".to_owned(),
                     price_delta: 0,
+                    ..Default::default()
                 },
                 OptionInput {
                     name: "オーツミルク".to_owned(),
                     price_delta: 80,
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         }])));
         let group = &body["optionGroups"][0];
         assert_eq!(group["name"], "ミルク");
@@ -1142,6 +1204,26 @@ mod tests {
     }
 
     #[test]
+    fn edited_choices_keep_erp_ids_and_unedited_metadata() {
+        let input: MenuItemInput = serde_json::from_value(json!({
+            "name": "Latte", "price": 500, "published": true,
+            "optionGroups": [{"id": "opg_existing", "name": "Milk", "selectionType": "multiple",
+                "required": true, "minSelect": 1, "maxSelect": 3, "status": "ACTIVE",
+                "options": [{"id": "opo_existing", "name": "Oat", "priceDelta": 80,
+                    "currency": "JPY", "status": "ACTIVE"}]}]
+        }))
+        .unwrap();
+        let body = update_menu_item_body(&input);
+        let group = &body["optionGroups"][0];
+        assert_eq!(group["id"], "opg_existing");
+        assert_eq!(group["minSelect"], 1);
+        assert_eq!(group["maxSelect"], 3);
+        assert_eq!(group["options"][0]["id"], "opo_existing");
+        assert_eq!(group["options"][0]["currency"], "JPY");
+        assert_eq!(group["options"][0]["status"], "ACTIVE");
+    }
+
+    #[test]
     fn a_multiple_choice_group_lets_every_option_be_picked() {
         let body = create_menu_item_body(&plain_input(Some(vec![OptionGroupInput {
             name: "トッピング".to_owned(),
@@ -1151,16 +1233,20 @@ mod tests {
                 OptionInput {
                     name: "ホイップ".to_owned(),
                     price_delta: 50,
+                    ..Default::default()
                 },
                 OptionInput {
                     name: "ショット追加".to_owned(),
                     price_delta: 100,
+                    ..Default::default()
                 },
                 OptionInput {
                     name: "シロップ".to_owned(),
                     price_delta: 30,
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         }])));
         let group = &body["optionGroups"][0];
         assert_eq!(group["minSelect"], 0);

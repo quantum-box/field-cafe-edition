@@ -382,6 +382,24 @@ export async function fetchReceptions(
   return body.receptions
 }
 
+export async function fetchReceptionPage(params: { limit?: number; query?: string; beforeReceivedAt?: string; beforeId?: number }, signal?: AbortSignal): Promise<{ receptions: ReceptionRecord[]; hasMore: boolean }> {
+  return request(withQuery('/v1/receptions', params), { signal })
+}
+
+export interface OrderCustomerAssignment { customerId: string | null; version: number }
+export interface OrderCustomerChange { id: number; requestKey: string; expectedVersion: number; resultVersion: number; previousCustomerId: string | null; customerId: string | null; actorId: string; changed: boolean; createdAt: string }
+export interface OrderCustomerHistory { items: OrderCustomerChange[]; hasMore: boolean }
+export interface AssignOrderCustomerInput { confirmedReceptionId: number | null; expectedVersion: number; requestKey: string }
+export function fetchOrderCustomer(orderId: string, signal?: AbortSignal): Promise<OrderCustomerAssignment> {
+  return request(`/v1/orders/${encodeURIComponent(orderId)}/customer`, { signal })
+}
+export function fetchOrderCustomerHistory(orderId: string, beforeId?: number, signal?: AbortSignal): Promise<OrderCustomerHistory> {
+  return request(withQuery(`/v1/orders/${encodeURIComponent(orderId)}/customer-history`, { limit: 50, beforeId }), { signal })
+}
+export function assignOrderCustomer(orderId: string, input: AssignOrderCustomerInput): Promise<OrderCustomerChange> {
+  return request(`/v1/orders/${encodeURIComponent(orderId)}/customer`, { method: 'PUT', body: JSON.stringify(input) })
+}
+
 export async function fetchCustomers(
   params: { query?: string; limit?: number } = {},
   signal?: AbortSignal,
@@ -470,8 +488,10 @@ export interface PlaceOrderLine {
 export interface PlaceOrderInput {
   sessionId: string
   channel: OrderChannel
+  fulfillmentMethod?: 'dine_in' | 'pickup'
   tableNumber?: string
   customerName?: string
+  confirmedReceptionId?: number
   items: PlaceOrderLine[]
 }
 
@@ -489,11 +509,15 @@ export interface OrderItem {
 
 export interface Order {
   orderId: string
+  orderNumber?: string
   status: string
   paymentStatus: string
+  fulfillmentMethod?: 'dine_in' | 'pickup' | null
   channel: OrderChannel | null
   tableNumber: string | null
   customerName: string | null
+  customerId?: string | null
+  customerLinkStatus?: 'confirmed' | 'unconfirmed'
   totalAmount: number
   placedAt: string
   /** When Field last touched it; the queue polls for anything newer. */
@@ -530,12 +554,26 @@ export interface ProductSelections {
   optionGroups: SelectionGroup[]
 }
 
-/** What the menu screen registers. Ids are Field's to assign. */
+/** Editable ERP choices; IDs are distinct from storefront IDs. */
 export interface OptionGroupInput {
+  id?: string
   name: string
   selectionType: 'single' | 'multiple'
   required: boolean
-  options: { name: string; priceDelta: number }[]
+  minSelect?: number
+  maxSelect?: number
+  status?: string
+  options: { id?: string; name: string; priceDelta: number; currency?: string | null; status?: string }[]
+}
+
+export interface EditableOptionGroup {
+  id: string
+  name: string
+  selectionType: 'single' | 'multiple'
+  minSelect: number
+  maxSelect: number
+  status: string
+  options: { id: string; name: string; priceDelta: number; currency: string | null; status: string }[]
 }
 
 // Field's pickup lifecycle, in the order a cafe walks through it.
@@ -609,10 +647,13 @@ export function fetchProductSelections(productId: string, signal?: AbortSignal):
 }
 
 /** The choices a master row currently offers, for the menu screen to edit. */
-export function fetchMenuItemSelections(itemId: string, signal?: AbortSignal): Promise<ProductSelections> {
-  return request<ProductSelections>(`/v1/menu/items/${encodeURIComponent(itemId)}/selections`, {
-    signal,
-  }).then(normalizeSelections)
+export function fetchMenuItemSelections(itemId: string, signal?: AbortSignal): Promise<EditableOptionGroup[]> {
+  return request<EditableOptionGroup[]>(`/v1/menu/items/${encodeURIComponent(itemId)}/selections`, { signal }).then((groups) => {
+    if (!Array.isArray(groups) || groups.some((group) => !group.id || !Array.isArray(group.options) || group.options.some((option) => !option.id))) {
+      throw new Error('選択肢のデータを読み取れませんでした。もう一度編集してください。')
+    }
+    return groups
+  })
 }
 
 export function advanceOrder(orderId: string, transition: OrderTransition): Promise<Order> {
