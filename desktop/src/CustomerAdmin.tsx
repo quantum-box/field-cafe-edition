@@ -1,3 +1,4 @@
+import MembershipSummary from './MembershipSummary'
 import Reception from './Reception'
 import { useEffect, useState } from 'react'
 import {
@@ -7,6 +8,7 @@ import {
   fetchPreReceptions,
   fetchReceptions,
   publicReceptionUrl,
+  recoverPreReception,
   type CustomerDetail,
   type CustomerRecord,
   type DashboardResponse,
@@ -16,6 +18,7 @@ import {
   type ReceptionRecord,
 } from './api'
 import { useCurrentStore } from './auth/useCurrentStore'
+import { currentStore } from './auth/session'
 import { formatDate, formatDateTime, formatSex, formatYen } from './format'
 
 type Tab = 'customers' | 'receptions' | 'pre-receptions'
@@ -49,12 +52,21 @@ export default function CustomerAdmin() {
   const [receptions, setReceptions] = useState<ReceptionRecord[]>([])
   const [preReceptions, setPreReceptions] = useState<PreReceptionSummary[]>([])
   const [confirmingCode, setConfirmingCode] = useState<string | null>(null)
+  const [recoveringCode, setRecoveringCode] = useState<string | null>(null)
+  const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const store = useCurrentStore()
+  const [visibleStoreId, setVisibleStoreId] = useState(store?.id)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detail, setDetail] = useState<CustomerDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setDashboard(null); setCustomers([]); setReceptions([]); setPreReceptions([])
+    setSelectedId(null); setDetail(null); setConfirmingCode(null); setRecoveringCode(null)
+    setRecoveryMessage(null); setError(null); setVisibleStoreId(store?.id)
+  }, [store?.id])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setAppliedSearch(search.trim()), SEARCH_DEBOUNCE_MS)
@@ -95,7 +107,7 @@ export default function CustomerAdmin() {
     })
 
     return () => controller.abort()
-  }, [appliedSearch, refreshToken])
+  }, [appliedSearch, refreshToken, store?.id])
 
   useEffect(() => {
     if (selectedId === null) {
@@ -106,18 +118,30 @@ export default function CustomerAdmin() {
     const controller = new AbortController()
     setDetail(null)
     fetchCustomer(selectedId, controller.signal)
-      .then(setDetail)
+      .then(value => { if (!controller.signal.aborted) setDetail(value) })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return
         setError(cause instanceof Error ? cause.message : '顧客の詳細を読み込めませんでした')
       })
 
     return () => controller.abort()
-  }, [selectedId, refreshToken])
+  }, [selectedId, refreshToken, store?.id])
 
   const refresh = () => setRefreshToken((token) => token + 1)
 
   const checkIn = (code: string) => setConfirmingCode(code)
+  const recover = async (code: string) => {
+    const storeId = store?.id
+    setRecoveringCode(code); setError(null); setRecoveryMessage(null)
+    try {
+      const result = await recoverPreReception(code)
+      if (currentStore()?.id !== storeId) return
+      setRecoveryMessage(`受付を復旧しました。受付番号 ${result.receptionNumber}`)
+      refresh()
+    } catch (cause) {
+      if (currentStore()?.id === storeId) setError(cause instanceof Error ? cause.message : '受付を復旧できませんでした。')
+    } finally { setRecoveringCode(null) }
+  }
 
   const receptionUrl = store ? publicReceptionUrl(store.id) : null
 
@@ -131,6 +155,8 @@ export default function CustomerAdmin() {
       setCopied(false)
     }
   }
+
+  if (visibleStoreId !== store?.id) return <p role="status">店舗を切り替えています。</p>
 
   if (confirmingCode) return <>
     <button type="button" className="back-button" onClick={() => { setConfirmingCode(null); refresh() }}>顧客管理へ戻る</button>
@@ -207,6 +233,7 @@ export default function CustomerAdmin() {
             <h2 id="pre-reception-list-title">事前受付</h2>
             <span>{preReceptions.length}件</span>
           </header>
+          {recoveryMessage && <p role="status">{recoveryMessage}</p>}
           <div className="public-url">
             <div>
               <strong>お客さま用の事前受付URL</strong>
@@ -230,6 +257,7 @@ export default function CustomerAdmin() {
                   <span className="reception-guest">
                     <strong>{entry.owner.name}</strong>
                     <small>{entry.owner.phone} · {describeDogs(entry.dogs)}</small>
+                    {entry.status !== 'pending' && <small role="status">受付結果を確認中です。再登録せず、Field と受付履歴を確認してください。</small>}
                   </span>
                   <span className="reception-amount">
                     <strong>{formatYen(entry.totalAmount)}</strong>
@@ -239,10 +267,11 @@ export default function CustomerAdmin() {
                     type="button"
                     className="check-in-button"
                     onClick={() => void checkIn(entry.code)}
-                    disabled={confirmingCode !== null}
+                    disabled={confirmingCode !== null || entry.status !== 'pending'}
                   >
                     {confirmingCode === entry.code ? '受付中…' : '受付する'}
                   </button>
+                  {entry.status === 'uncertain' && <button type="button" disabled={recoveringCode !== null} onClick={() => void recover(entry.code)}>{recoveringCode === entry.code ? '復旧中…' : '受付結果を復旧'}</button>}
                 </li>
               ))}
             </ul>
@@ -325,6 +354,8 @@ export default function CustomerAdmin() {
                   </div>
                   <div><dt>Field 顧客ID</dt><dd className="field-id">{detail.customerId}</dd></div>
                 </dl>
+
+                <MembershipSummary key={`${store?.id ?? ''}:${detail.customerId}`} customerId={detail.customerId} />
 
                 <h3 className="detail-section">愛犬</h3>
                 <ul className="dog-list">

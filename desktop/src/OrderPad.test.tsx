@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import OrderPad from './OrderPad'
-import { json, mockApi } from './test/mockApi'
+import { json, mockApi, RECEPTION } from './test/mockApi'
 
 afterEach(() => {
   cleanup()
@@ -56,6 +56,7 @@ const LATTE_CHOICES = {
 
 const PLACED = {
   orderId: 'co_01k9zzabcdef',
+    orderNumber: 'SK-1234567890abcdef',
   status: 'placed',
   paymentStatus: 'unpaid',
   channel: 'self',
@@ -82,6 +83,53 @@ async function renderPad(channel: 'self' | 'staff' = 'self') {
   render(<OrderPad channel={channel} />)
   await screen.findByText('カフェラテ')
 }
+
+test('staff explicitly selects a reception and is warned if Field does not confirm the customer', async () => {
+  let sent: { confirmedReceptionId?: number } | undefined
+  mockPad([
+    [/\/v1\/receptions\?/, () => json({ receptions: [RECEPTION] })],
+    [/\/v1\/orders$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ ...PLACED, customerLinkStatus: 'unconfirmed' }, 201) }],
+  ])
+  await renderPad('staff')
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  fireEvent.click(screen.getByRole('button', { name: '受付済みのお客さまを選ぶ' }))
+  const select = await screen.findByLabelText('受付を確認して選択（任意）')
+  expect(select).toHaveValue('')
+  expect(screen.getByRole('option', { name: /RCP-0007.*山田 花子.*モカ/ })).toBeInTheDocument()
+  fireEvent.change(select, { target: { value: '42' } })
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('SK-1234567890abcdef')
+  expect(sent?.confirmedReceptionId).toBe(42)
+  expect(screen.getByRole('alert')).toHaveTextContent('再注文せず')
+})
+
+test('staff searches and loads more receptions without automatically choosing a customer', async () => {
+  const next = { ...RECEPTION, receptionId: 41, receptionNumber: 'RCP-0006', receivedAt: '2026-08-25T09:20:00', customer: { ...RECEPTION.customer, name: '別のお客さま' } }
+  mockPad([[/\/v1\/receptions\?/, url => {
+    const text = String(url)
+    if (text.includes('query=')) return json({ receptions: [next], hasMore: false })
+    if (text.includes('beforeId=42')) return json({ receptions: [next], hasMore: false })
+    return json({ receptions: [RECEPTION], hasMore: true })
+  }]])
+  await renderPad('staff')
+  fireEvent.click(screen.getByRole('button', { name: '受付済みのお客さまを選ぶ' }))
+  const select = await screen.findByLabelText('受付を確認して選択（任意）')
+  expect(select).toHaveValue('')
+  fireEvent.change(select, { target: { value: '42' } })
+  fireEvent.click(screen.getByRole('button', { name: 'さらに受付を表示' }))
+  await screen.findByRole('option', { name: /RCP-0006.*別のお客さま/ })
+  expect(select).toHaveValue('42')
+  fireEvent.change(screen.getByLabelText('受付の名前・電話番号・受付番号で検索'), { target: { value: '別のお客さま' } })
+  expect(screen.queryByLabelText('受付を確認して選択（任意）')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '受付済みのお客さまを選ぶ' }))
+  expect(await screen.findByLabelText('受付を確認して選択（任意）')).toHaveValue('')
+})
+
+test('a guest cannot see the staff reception selector', async () => {
+  mockPad()
+  await renderPad('self')
+  expect(screen.queryByRole('button', { name: '受付済みのお客さまを選ぶ' })).not.toBeInTheDocument()
+})
 
 test('groups the menu the way Field ordered it and keeps loose items visible', async () => {
   mockPad()
@@ -115,7 +163,7 @@ test('sends the selection to the API and shows the issued order number', async (
   fireEvent.change(screen.getByLabelText(/テーブル番号/), { target: { value: '12' } })
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
 
-  expect(await screen.findByText('ABCDEF')).toBeInTheDocument()
+  expect(await screen.findByText('SK-1234567890abcdef')).toBeInTheDocument()
   expect(screen.getByText('テーブル')).toBeInTheDocument()
 
   const [, request] = fetchMock.mock.calls.find(([url]) => /\/v1\/orders$/.test(String(url))) ?? []
@@ -156,14 +204,31 @@ test('asks for size and milk when the item offers them, and sends the ids', asyn
     target: { value: '氷少なめ' },
   })
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
-  await screen.findByText('ABCDEF')
+  await screen.findByText('SK-1234567890abcdef')
 
   const [, request] = fetchMock.mock.calls.find(([url]) => /\/v1\/orders$/.test(String(url))) ?? []
   const body = JSON.parse(String(request?.body))
   expect(body.channel).toBe('staff')
+  expect(body.fulfillmentMethod).toBe('dine_in')
   expect(body.items).toEqual([
     { productId: 'pd_latte', quantity: 1, variantId: 'var_l', optionIds: ['opt_oat'], note: '氷少なめ' },
   ])
+})
+
+test('staff can choose takeaway without sending a table', async () => {
+  const fetchMock = mockPad([[/\/v1\/orders$/, () => json(PLACED, 201)]])
+  await renderPad('staff')
+  fireEvent.change(screen.getByLabelText('テーブル番号 任意'), { target: { value: '12' } })
+  fireEvent.change(screen.getByLabelText('受け渡し方法'), { target: { value: 'pickup' } })
+  expect(screen.queryByLabelText('テーブル番号 任意')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await screen.findByText('1点')
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('SK-1234567890abcdef')
+  const [, request] = fetchMock.mock.calls.find(([url]) => /\/v1\/orders$/.test(String(url))) ?? []
+  const body = JSON.parse(String(request?.body))
+  expect(body.fulfillmentMethod).toBe('pickup')
+  expect(body.tableNumber).toBeUndefined()
 })
 
 test('keeps the selection when the order cannot be sent', async () => {
