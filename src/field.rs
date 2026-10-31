@@ -79,6 +79,8 @@ pub enum FieldError {
     NotFound(String),
     #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
+    Conflict(String),
     /// Field was reachable but unhappy, or was not reachable at all.
     #[error("{0}")]
     Transport(String),
@@ -92,6 +94,7 @@ impl FieldError {
             StatusCode::UNAUTHORIZED => Self::Unauthorized(detail),
             StatusCode::FORBIDDEN => Self::Forbidden(detail),
             StatusCode::NOT_FOUND => Self::NotFound(detail),
+            StatusCode::CONFLICT => Self::Conflict(detail),
             status if status.is_client_error() => Self::BadRequest(detail),
             _ => Self::Transport(detail),
         }

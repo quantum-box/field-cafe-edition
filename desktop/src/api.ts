@@ -358,6 +358,20 @@ export async function fetchReceptionPage(params: { limit?: number; query?: strin
   return request(withQuery('/v1/receptions', params), { signal })
 }
 
+export interface OrderCustomerAssignment { customerId: string | null; version: number }
+export interface OrderCustomerChange { id: number; requestKey: string; expectedVersion: number; resultVersion: number; previousCustomerId: string | null; customerId: string | null; actorId: string; changed: boolean; createdAt: string }
+export interface OrderCustomerHistory { items: OrderCustomerChange[]; hasMore: boolean }
+export interface AssignOrderCustomerInput { confirmedReceptionId: number | null; expectedVersion: number; requestKey: string }
+export function fetchOrderCustomer(orderId: string, signal?: AbortSignal): Promise<OrderCustomerAssignment> {
+  return request(`/v1/orders/${encodeURIComponent(orderId)}/customer`, { signal })
+}
+export function fetchOrderCustomerHistory(orderId: string, beforeId?: number, signal?: AbortSignal): Promise<OrderCustomerHistory> {
+  return request(withQuery(`/v1/orders/${encodeURIComponent(orderId)}/customer-history`, { limit: 50, beforeId }), { signal })
+}
+export function assignOrderCustomer(orderId: string, input: AssignOrderCustomerInput): Promise<OrderCustomerChange> {
+  return request(`/v1/orders/${encodeURIComponent(orderId)}/customer`, { method: 'PUT', body: JSON.stringify(input) })
+}
+
 export async function fetchCustomers(
   params: { query?: string; limit?: number } = {},
   signal?: AbortSignal,

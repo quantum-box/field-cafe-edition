@@ -47,6 +47,7 @@ struct FieldStub {
     registrations: Arc<Mutex<Vec<Value>>>,
     checkouts: Arc<Mutex<Vec<Value>>>,
     omit_customer_id: Arc<Mutex<bool>>,
+    assignments: Arc<Mutex<AssignmentStub>>,
     receipts: Arc<Mutex<std::collections::HashMap<String, (Value, Value)>>>,
     subjects: Arc<Mutex<std::collections::HashMap<String, Vec<Value>>>>,
     fail_membership: Arc<Mutex<bool>>,
@@ -57,6 +58,13 @@ struct FieldStub {
     plans: Arc<Mutex<std::collections::HashMap<String, Value>>>,
     /// 台帳への書き込みを 500 で落とす。上流の不調を再現するときに立てる。
     fail_writes: Arc<Mutex<bool>>,
+}
+
+#[derive(Default)]
+struct AssignmentStub {
+    customer_id: Option<String>,
+    version: u64,
+    changes: Vec<(Value, Value)>,
 }
 
 impl FieldStub {
@@ -364,6 +372,47 @@ async fn stub_register_membership(
     Ok(Json(response))
 }
 
+async fn stub_assignment(State(stub): State<FieldStub>) -> Json<Value> {
+    let assignment = stub.assignments.lock().unwrap();
+    Json(json!({"customer_id":assignment.customer_id,"version":assignment.version}))
+}
+async fn stub_assignment_history(State(stub): State<FieldStub>) -> Json<Value> {
+    let assignment = stub.assignments.lock().unwrap();
+    Json(
+        json!({"items": assignment.changes.iter().rev().map(|(_, result)| result.clone()).collect::<Vec<_>>(), "has_more":false}),
+    )
+}
+async fn stub_assign_customer(
+    State(stub): State<FieldStub>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    let mut assignment = stub.assignments.lock().unwrap();
+    if let Some((prior, result)) = assignment
+        .changes
+        .iter()
+        .find(|(prior, _)| prior["request_key"] == body["request_key"])
+    {
+        return if prior == &body {
+            Ok(Json(result.clone()))
+        } else {
+            Err(StatusCode::CONFLICT)
+        };
+    }
+    if body["expected_version"].as_u64() != Some(assignment.version) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let previous = assignment.customer_id.clone();
+    let selected = body["customer_id"].as_str().map(str::to_owned);
+    let changed = previous != selected;
+    if changed {
+        assignment.version += 1;
+        assignment.customer_id = selected.clone();
+    }
+    let result = json!({"id":assignment.changes.len() + 1,"request_key":body["request_key"],"expected_version":body["expected_version"],"result_version":assignment.version,"previous_customer_id":previous,"customer_id":selected,"actor_id":"staff-test","changed":changed,"created_at":"2026-10-30T00:00:00Z"});
+    assignment.changes.push((body, result.clone()));
+    Ok(Json(result))
+}
+
 async fn stub_cart() -> Json<Value> {
     Json(json!({"id":"cart_test"}))
 }
@@ -380,6 +429,8 @@ async fn stub_checkout_order(
 async fn start_field_stub() -> (SocketAddr, FieldStub) {
     let stub = FieldStub::default();
     let router = Router::new()
+        .route("/v1/storekit/orders/{order_id}/customer", get(stub_assignment).put(stub_assign_customer))
+        .route("/v1/storekit/orders/{order_id}/customer-history", get(stub_assignment_history))
         .route("/v1/storekit/carts", post(stub_cart))
         .route("/v1/storekit/carts/{cart_id}/items", post(stub_cart))
         .route("/v1/storekit/checkout_sessions", post(stub_checkout_order))
@@ -686,6 +737,60 @@ fn reception(phone: &str, dogs: usize) -> Value {
 }
 
 // ── 受付 ────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn existing_order_customer_changes_are_explicit_tenant_scoped_and_replay_safe() {
+    let app = test_app!("order_customer_change");
+    let (_, reception) = app.post_reception(&reception("090-7000-0411", 1)).await;
+    let id = reception["receptionId"].as_u64().unwrap();
+    let customer_id = reception["customer"]["customerId"].as_str().unwrap();
+    let path = "/v1/orders/co_test/customer";
+    let make = |value: &Value| {
+        Request::put(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(value.to_string()))
+            .unwrap()
+    };
+    let (status, initial) = app.get(path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(initial["customerId"], Value::Null);
+    assert_eq!(initial["version"], 0);
+    let invalid = json!({"expectedVersion":0,"requestKey":"change_one"});
+    assert_eq!(
+        app.request(make(&invalid)).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let selected = json!({"confirmedReceptionId":id,"expectedVersion":0,"requestKey":"change_one"});
+    let (status, change) = app.request(make(&selected)).await;
+    assert_eq!(status, StatusCode::OK, "{change}");
+    assert_eq!(change["customerId"], customer_id);
+    assert_eq!(change["resultVersion"], 1);
+    let (status, replay) = app.request(make(&selected)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["id"], change["id"]);
+    let stale = json!({"confirmedReceptionId":null,"expectedVersion":0,"requestKey":"change_two"});
+    let (status, conflict) = app.request(make(&stale)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(conflict["message"].as_str().unwrap().contains("確認"));
+    let other = Request::put(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-operator-id", OTHER_OPERATOR_ID)
+        .body(Body::from(selected.to_string()))
+        .unwrap();
+    assert_eq!(app.request(other).await.0, StatusCode::BAD_REQUEST);
+    let unlink =
+        json!({"confirmedReceptionId":null,"expectedVersion":1,"requestKey":"change_three"});
+    let (status, result) = app.request(make(&unlink)).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["customerId"], Value::Null);
+    assert_eq!(result["resultVersion"], 2);
+    let (status, history) = app.get("/v1/orders/co_test/customer-history").await;
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert_eq!(history["items"].as_array().unwrap().len(), 2);
+    assert_eq!(history["items"][0]["previousCustomerId"], customer_id);
+    let anonymous = app.router.clone().oneshot(make(&unlink)).await.unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+}
 
 #[tokio::test]
 async fn staff_order_links_only_an_explicit_reception_from_the_current_tenant() {
