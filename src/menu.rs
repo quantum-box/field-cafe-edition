@@ -13,7 +13,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     field::{yen_from_nanodollar, MenuItem, MenuItemInput, ProductSelections, StorefrontProduct},
@@ -49,6 +49,68 @@ pub struct MenuEntryResponse {
 #[serde(rename_all = "camelCase")]
 pub struct MenuItemListResponse {
     pub items: Vec<MenuItemResponse>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProductAvailability {
+    pub sold_out: bool,
+}
+
+fn product_availability_path(product_id: &str) -> Result<String, ApiError> {
+    if !product_id.starts_with("pd_")
+        || product_id.len() > 34
+        || !product_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(ApiError::bad_request("商品 ID が正しくありません。"));
+    }
+    Ok(format!(
+        "/v1/field/order-entry-points/products/{product_id}/availability"
+    ))
+}
+
+pub async fn get_product_availability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(product_id): Path<String>,
+) -> Result<Json<ProductAvailability>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let path = product_availability_path(&product_id)?;
+    let body: serde_json::Value = state
+        .field
+        .request(reqwest::Method::GET, &path, credentials.as_field(), None)
+        .await?;
+    let sold_out = body
+        .get("sold_out")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| ApiError::bad_gateway("商品状態を読み取れませんでした。"))?;
+    Ok(Json(ProductAvailability { sold_out }))
+}
+
+pub async fn put_product_availability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(product_id): Path<String>,
+    Json(body): Json<ProductAvailability>,
+) -> Result<Json<ProductAvailability>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let path = product_availability_path(&product_id)?;
+    let value: serde_json::Value = state
+        .field
+        .request(
+            reqwest::Method::PUT,
+            &path,
+            credentials.as_field(),
+            Some(serde_json::json!({"sold_out": body.sold_out})),
+        )
+        .await?;
+    let sold_out = value
+        .get("sold_out")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| ApiError::bad_gateway("商品状態を読み取れませんでした。"))?;
+    Ok(Json(ProductAvailability { sold_out }))
 }
 
 #[derive(Debug, Serialize)]

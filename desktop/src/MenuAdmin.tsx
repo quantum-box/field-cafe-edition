@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import ProductAvailabilityControl from './ProductAvailabilityControl'
 import {
   createMenuItem,
   deleteMenuItem,
@@ -462,6 +463,7 @@ export default function MenuAdmin() {
               </p>
             </div>
             <div className="menu-admin-actions">
+              {item.published && item.storefrontProductId && <ProductAvailabilityControl productId={item.storefrontProductId} productName={item.name} />}
               <button type="button" onClick={() => void edit(item)}>
                 編集
               </button>

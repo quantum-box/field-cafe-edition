@@ -158,6 +158,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         // The manager's view of the same menu, plus its ERP master edits.
         .route("/v1/menu/items", get(menu::list_menu_items))
         .route("/v1/menu/items", post(menu::create_menu_item))
+        .route(
+            "/v1/menu/products/{product_id}/availability",
+            get(menu::get_product_availability).put(menu::put_product_availability),
+        )
         .route("/v1/menu/items/{item_id}", patch(menu::update_menu_item))
         .route("/v1/menu/items/{item_id}", delete(menu::delete_menu_item))
         .route(
