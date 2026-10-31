@@ -1455,6 +1455,39 @@ async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_p
 }
 
 #[tokio::test]
+async fn staff_stages_a_direct_reception_before_registering_a_certificate() {
+    let app = test_app!("staff_staged_certificate");
+    *app.field.require_credential.lock().unwrap() = true;
+    let mut request = reception("090-7000-0358", 1);
+    request["newCredentials"] = json!([{"dogIndex":0,"kind":"vaccination","label":"混合ワクチン","expiresOn":"2027-01-10","verified":true}]);
+    let (status, _) = app.post_anonymous("/v1/pre-receptions", &request).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, staged) = app.post("/v1/pre-receptions", &request).await;
+    assert_eq!(status, StatusCode::CREATED, "{staged}");
+    assert_eq!(app.field.count(), 0);
+    let code = staged["code"].as_str().unwrap();
+    *app.field.fail_after_membership_commit.lock().unwrap() = true;
+    let (status, _) = app
+        .post(
+            &format!("/v1/pre-receptions/{code}/confirm"),
+            &json!({"reception": request}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    *app.field.fail_after_membership_commit.lock().unwrap() = false;
+    let (status, body) = app
+        .post(&format!("/v1/pre-receptions/{code}/recover"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(app.field.count(), 1);
+    assert_eq!(app.field.registrations.lock().unwrap().len(), 1);
+    assert_eq!(
+        app.field.registrations.lock().unwrap()[0]["credentials"][0]["label"],
+        "混合ワクチン"
+    );
+}
+
+#[tokio::test]
 async fn pre_reception_registers_a_staff_entered_certificate_with_its_new_dog() {
     let app = test_app!("new_certificate_pre");
     *app.field.require_credential.lock().unwrap() = true;

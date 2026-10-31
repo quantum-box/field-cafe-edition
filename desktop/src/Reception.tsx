@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   confirmPreReception,
   createReception,
+  stageStaffReception,
   fetchHealth,
   fetchCustomers,
   fetchReceptionMembership,
@@ -66,6 +67,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   const [subjectError, setSubjectError] = useState<string | null>(null)
   const [confirmedCredentialIds, setConfirmedCredentialIds] = useState<string[]>([])
   const [newCredentials, setNewCredentials] = useState<NewReceptionCredential[]>([])
+  const [pendingStaffCode, setPendingStaffCode] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [currentStep, setCurrentStep] = useState(0)
   const [dogCount, setDogCount] = useState<number | null>(null)
@@ -92,6 +94,12 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   // 受付票はお客さまの手元に残る。1つの配備が複数の店舗を捌く以上、屋号は
   // いま名乗っている店舗から取る（ADR-0003）。
   const store = useCurrentStore()
+
+  useEffect(() => {
+    if (!store?.id) { setPendingStaffCode(null); return }
+    try { setPendingStaffCode(window.localStorage.getItem(`field-cafe.pending-staff.${store.id}`)) }
+    catch { setPendingStaffCode(null) }
+  }, [store?.id])
 
   const checkConnection = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -301,6 +309,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   const submitReception = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!limits || dogCount === null) return
+    if (!newCredentialsValid) { setStepError('証明書の種類と証明書名を確認してください。'); return }
     if (!credentialConfirmed) { setStepError('証明書を確認してください。登録がない場合は Field で登録してください。'); return }
     if (!subjectsConfirmed) { setStepError("愛犬の登録情報を確認し、それぞれ選択してください。"); return }
     if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setStepError('既存会員の候補を確認し、該当するお客さまを選択してください。'); return }
@@ -317,16 +326,33 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setSubmitting(true)
     setSubmitError(null)
     try {
-      setReceipt(
-        await createReception({
-          owner: toOwnerInput(owner, form ?? undefined),
-          dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)),
-          confirmedRules,
-          ...(confirmedCustomerId ? { confirmedCustomerId } : {}),
-          ...confirmedSubjects(),
-          ...(fieldConsentItems.length ? { fieldConsents: fieldConsentAnswers() } : {}),
-        }),
-      )
+      const input = {
+        owner: toOwnerInput(owner, form ?? undefined),
+        dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)),
+        confirmedRules,
+        ...(confirmedCustomerId ? { confirmedCustomerId } : {}),
+        ...confirmedSubjects(),
+        ...(planId ? { planId } : {}),
+        ...(newCredentials.length ? { newCredentials } : {}),
+        ...(fieldConsentItems.length ? { fieldConsents: fieldConsentAnswers() } : {}),
+      }
+      const needsStaging = form?.receptionFields.some(field => field.enabled && (field.fieldKey === 'plan' || field.fieldKey === 'credential'))
+      if (needsStaging) {
+        if (!store?.id) throw new Error('店舗を選択してから受付してください。')
+        const storageKey = `field-cafe.pending-staff.${store.id}`
+        if (window.localStorage.getItem(storageKey)) throw new Error('前回の受付結果を確認してください。')
+        const staged = await stageStaffReception(input)
+        // Save the recovery code before any Field mutation. If storage fails,
+        // leave the pending row untouched and do not send confirmation.
+        window.localStorage.setItem(storageKey, staged.code)
+        setPendingStaffCode(staged.code)
+        const result = await confirmPreReception(staged.code, fieldConsentAnswers(), input)
+        window.localStorage.removeItem(storageKey)
+        setPendingStaffCode(null)
+        setReceipt(result)
+      } else {
+        setReceipt(await createReception(input))
+      }
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : '受付を登録できませんでした')
     } finally {
@@ -429,13 +455,25 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setCodeBusy(true)
     setCodeError(null)
     try {
-      setReceipt(await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(confirmedCustomerId ? { confirmedCustomerId } : {}), ...confirmedSubjects(), ...(newCredentials.length ? { newCredentials } : {}) }))
+      const result = await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(confirmedCustomerId ? { confirmedCustomerId } : {}), ...confirmedSubjects(), ...(newCredentials.length ? { newCredentials } : {}) })
+      if (store?.id && window.localStorage.getItem(`field-cafe.pending-staff.${store.id}`) === preview.code) {
+        window.localStorage.removeItem(`field-cafe.pending-staff.${store.id}`); setPendingStaffCode(null)
+      }
+      setReceipt(result)
     } catch (error) {
       setCodeError(error instanceof Error ? error.message : '受付を登録できませんでした')
     } finally {
       setCodeBusy(false)
     }
   }
+
+  const renderPendingStaff = () => pendingStaffCode && <div role="alert">
+    <p>前回の受付コード {pendingStaffCode} の結果を確認してください。受付履歴または受付一覧で状態を確認するまで、同じお客さまを再登録しないでください。</p>
+    <button type="button" onClick={() => { setCode(pendingStaffCode); setCodeEntryOpen(true); setPreview(null) }}>受付コードで確認</button>
+    <button type="button" onClick={() => { if (store?.id) window.localStorage.removeItem(`field-cafe.pending-staff.${store.id}`); setPendingStaffCode(null) }}>受付状況を確認して解除</button>
+  </div>
+
+  const renderPlanSelection = () => form?.receptionFields.some(field => field.fieldKey === 'plan' && field.enabled) && <label className="field"><span>会員プラン（登録済みの場合は選択不要）</span><select value={planId} onChange={event => setPlanId(event.target.value)}><option value="">登録済み、または選択しない</option>{(form.membershipPlans ?? []).map(plan => <option key={plan.id} value={plan.id} disabled={plan.feeJpy !== 0}>{plan.name}{plan.feeJpy !== 0 ? '（Field で料金・登録を確認）' : ''}</option>)}</select></label>
 
   const renderFieldConsents = () => fieldConsentItems.length > 0 && (
     <fieldset className="rules-list field-consents">
@@ -452,6 +490,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   )
 
   const renderMemberConfirmation = () => <>
+    {renderPendingStaff()}
     {memberLookupError && <p role="alert">{memberLookupError}</p>}
     {memberCandidates.length > 0 && <fieldset><legend>既存会員の本人確認</legend><p>候補の情報を確認して該当するお客さまを選んでください。</p>{memberCandidates.map(candidate => <label key={candidate.customerId}><input type="radio" name="confirmed-customer" checked={confirmedCustomerId === candidate.customerId} onChange={() => setConfirmedCustomerId(candidate.customerId)} />{candidate.name} · {candidate.phone} · {candidate.customerId} · 愛犬: {candidate.dogs.map(dog => dog.name).join('、') || '登録なし'}</label>)}</fieldset>}
     {subjectError && <p role="alert">{subjectError}</p>}
@@ -464,9 +503,9 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
       }}><option value="">選択してください</option><option value="new">新規登録する</option>{memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => <option key={subject.id} value={`existing:${subject.id}`}>{subject.name}（{subject.id}）</option>)}</select>
     </label>)}
     {credentialSetting && <fieldset><legend>{credentialSetting.label}の確認{credentialSetting.required ? '（必須）' : '（任意）'}</legend>
-      <p>スタッフが証明書と有効期限を確認してください。{preview ? '新しい証明書はここで登録できます。更新は Field で行ってください。' : '登録や更新は Field で行ってください。'}</p>
+      <p>スタッフが証明書と有効期限を確認してください。新しい証明書はここで登録できます。更新は Field で行ってください。</p>
       {memberDetails?.id === confirmedCustomerId && memberDetails.data.credentials.filter(item => !item.archived && (!item.subjectId || subjectChoices.includes(item.subjectId))).map(item => <label key={item.id}><input type="checkbox" checked={confirmedCredentialIds.includes(item.id)} onChange={event => setConfirmedCredentialIds(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))} />{item.label} · {memberDetails.data.subjects.find(subject => subject.id === item.subjectId)?.name ?? '会員本人'} · 有効期限: {item.expiresOn ?? '未登録'} · {item.verifiedAt ? '確認記録あり' : '確認記録なし'}</label>)}
-      {preview && <><button type="button" onClick={() => setNewCredentials(current => [...current, { dogIndex: 0, kind: '', label: '', verified: false }])}>証明書を新規登録</button>
+      {<><button type="button" onClick={() => setNewCredentials(current => [...current, { dogIndex: 0, kind: '', label: '', verified: false }])}>証明書を新規登録</button>
         {newCredentials.map((item, index) => <div key={index}>
           <label>対象の愛犬<select aria-label={`証明書 ${index + 1} の愛犬`} value={item.dogIndex} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, dogIndex: Number(event.target.value) } : entry))}>{dogs.map((dog, dogIndex) => <option key={dogIndex} value={dogIndex}>{dog.name}</option>)}</select></label>
           <label>証明書の種類コード<input aria-label={`証明書 ${index + 1} の種類コード`} value={item.kind} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, kind: event.target.value } : entry))} /></label>
@@ -545,7 +584,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
             {form && <>
               <h3>お客さま情報の確認・追加入力</h3>
               {renderMemberConfirmation()}
-              {form.receptionFields.some(field => field.fieldKey === 'plan' && field.enabled) && <label className="field"><span>会員プラン（登録済みの場合は選択不要）</span><select value={planId} onChange={event => setPlanId(event.target.value)}><option value="">登録済み、または選択しない</option>{(form.membershipPlans ?? []).map(plan => <option key={plan.id} value={plan.id} disabled={plan.feeJpy !== 0}>{plan.name}{plan.feeJpy !== 0 ? '（Field で料金・登録を確認）' : ''}</option>)}</select></label>}
+              {renderPlanSelection()}
               <OwnerFields form={form} owner={owner} onChange={setOwner} />
               {dogs.map((dog, index) => <fieldset className="dog-card" key={index}>
                 <legend>{dog.name}の追加入力</legend>
@@ -715,6 +754,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
           ))}
         </fieldset>
         {renderMemberConfirmation()}
+        {renderPlanSelection()}
         {renderFieldConsents()}
       </>
     )
