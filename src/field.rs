@@ -551,8 +551,31 @@ struct MembershipConsentItems {
 pub struct CustomerMembership {
     pub customer: Customer,
     pub subjects: Vec<MembershipSubject>,
+    #[serde(default, rename = "activePlan")]
+    pub active_plan: Option<MembershipPlan>,
     #[serde(default, rename = "registrationRequestKey")]
     pub registration_request_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MembershipPlan {
+    pub id: String,
+    pub name: String,
+    pub fee_jpy: Option<i64>,
+    pub active: bool,
+}
+
+impl FieldClient {
+    pub async fn membership_plans(
+        &self,
+        credentials: FieldCredentials<'_>,
+    ) -> Result<Vec<MembershipPlan>, FieldError> {
+        let list: StoreKitList<MembershipPlan> = self
+            .request(Method::GET, "/v1/erp/membership/plans", credentials, None)
+            .await?;
+        Ok(list.items.into_iter().filter(|plan| plan.active).collect())
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]

@@ -49,6 +49,8 @@ struct FieldStub {
     subjects: Arc<Mutex<std::collections::HashMap<String, Vec<Value>>>>,
     fail_membership: Arc<Mutex<bool>>,
     fail_after_membership_commit: Arc<Mutex<bool>>,
+    require_plan: Arc<Mutex<bool>>,
+    plans: Arc<Mutex<std::collections::HashMap<String, Value>>>,
     /// 台帳への書き込みを 500 で落とす。上流の不調を再現するときに立てる。
     fail_writes: Arc<Mutex<bool>>,
 }
@@ -197,7 +199,10 @@ async fn stub_membership_view(
         .get(&customer_id)
         .cloned()
         .unwrap_or_default();
-    Ok(Json(json!({"customer": customer, "subjects": subjects})))
+    let active_plan = stub.plans.lock().unwrap().get(&customer_id).cloned();
+    Ok(Json(
+        json!({"customer": customer, "subjects": subjects, "activePlan": active_plan}),
+    ))
 }
 
 async fn stub_register_membership(
@@ -244,7 +249,13 @@ async fn stub_register_membership(
     };
     let id = customer["id"].as_str().unwrap().to_owned();
     let mut stored = stub.subjects.lock().unwrap();
-    let subjects = stored.entry(id).or_default();
+    let subjects = stored.entry(id.clone()).or_default();
+    if let Some(plan_id) = body["planId"].as_str() {
+        stub.plans.lock().unwrap().insert(
+            id,
+            json!({"id":plan_id,"name":"無料会員","feeJpy":0,"active":true}),
+        );
+    }
     for subject in body["subjects"].as_array().unwrap() {
         let mut subject = subject.clone();
         subject["id"] = json!(format!("csj_test{}", subjects.len()));
@@ -269,7 +280,12 @@ async fn stub_register_membership(
 async fn start_field_stub() -> (SocketAddr, FieldStub) {
     let stub = FieldStub::default();
     let router = Router::new()
-        .route("/v1/erp/membership/reception-fields", get(|| async { Json(json!({"items": [{"fieldKey":"subject_name","label":"愛犬名","enabled":true,"required":true},{"fieldKey":"customer_name_kana","label":"ふりがな","enabled":true,"required":true},{"fieldKey":"customer_phone","label":"電話番号","enabled":true,"required":true},{"fieldKey":"subject_sex","label":"性別","enabled":true,"required":true}]})) }))
+        .route("/v1/erp/membership/reception-fields", get(|State(stub): State<FieldStub>| async move {
+            let mut items = vec![json!({"fieldKey":"subject_name","label":"愛犬名","enabled":true,"required":true}), json!({"fieldKey":"customer_name_kana","label":"ふりがな","enabled":true,"required":true}), json!({"fieldKey":"customer_phone","label":"電話番号","enabled":true,"required":true}), json!({"fieldKey":"subject_sex","label":"性別","enabled":true,"required":true})];
+            if *stub.require_plan.lock().unwrap() { items.push(json!({"fieldKey":"plan","label":"会員プラン","enabled":true,"required":true})); }
+            Json(json!({"items": items}))
+        }))
+        .route("/v1/erp/membership/plans", get(|| async { Json(json!({"items":[{"id":"free-plan","name":"無料会員","feeJpy":0,"active":true},{"id":"paid-plan","name":"有料会員","feeJpy":500,"active":true}]})) }))
         .route("/v1/erp/custom-fields/definitions", get(|| async { Json(json!({"items": []})) }))
         .route("/v1/erp/membership/subjects/{id}", axum::routing::put(|| async { Json(json!({})) }))
         .route(
@@ -469,6 +485,10 @@ impl TestApp {
 
 /// テストごとに専用のデータベースを作り直し、Field の代役を1つ立てる。
 async fn setup(name: &str) -> Option<TestApp> {
+    setup_with_plan_guard(name, true).await
+}
+
+async fn setup_with_plan_guard(name: &str, verified: bool) -> Option<TestApp> {
     let Ok(base_url) = std::env::var("FIELD_CAFE_TEST_DATABASE_URL") else {
         eprintln!(
             "skipping {name}: FIELD_CAFE_TEST_DATABASE_URL が未設定です（tests/api.rs 冒頭の手順を参照）"
@@ -507,6 +527,8 @@ async fn setup(name: &str) -> Option<TestApp> {
         format!("http://{auth_address}"),
     );
     config.field_membership_replay_verified = true;
+    config.field_plan_guard_verified = verified;
+    config.field_subject_guard_verified = true;
     let state = AppState::new(
         config,
         FieldClient::new(format!("http://{field_address}")).expect("client should build"),
@@ -1243,6 +1265,93 @@ async fn entering_the_code_at_the_terminal_completes_the_reception() {
 
     let (_, listed) = app.get("/v1/receptions").await;
     assert_eq!(listed["receptions"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_paid_plans() {
+    let app = test_app!("pre_reception_plan");
+    *app.field.require_plan.lock().unwrap() = true;
+    let request = reception("090-7000-0301", 1);
+    let code = app.pre_register(OPERATOR_ID, &request).await;
+    let (status, form) = app.get("/v1/reception-form").await;
+    assert_eq!(status, StatusCode::OK, "{form}");
+    assert_eq!(form["membershipPlans"].as_array().unwrap().len(), 2);
+    let mut paid = request.clone();
+    paid["planId"] = json!("paid-plan");
+    let (status, _) = app
+        .post(
+            &format!("/v1/pre-receptions/{code}/confirm"),
+            &json!({"reception": paid}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(app.field.count(), 0);
+    let mut free = request.clone();
+    free["planId"] = json!("free-plan");
+    let (status, result) = app
+        .post(
+            &format!("/v1/pre-receptions/{code}/confirm"),
+            &json!({"reception": free}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(
+        app.field.registrations.lock().unwrap()[0]["planId"],
+        "free-plan"
+    );
+    assert_eq!(
+        app.field.registrations.lock().unwrap()[0]["planIfAbsent"],
+        true
+    );
+    assert_eq!(
+        app.field.registrations.lock().unwrap()[0]["rejectDuplicateSubjects"],
+        true
+    );
+    let next_code = app.pre_register(OPERATOR_ID, &request).await;
+    let (status, result) = app
+        .post(
+            &format!("/v1/pre-receptions/{next_code}/confirm"),
+            &json!({"reception": request}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(app.field.count(), 1);
+    assert!(app.field.registrations.lock().unwrap()[1]
+        .get("planId")
+        .is_none());
+    let another = reception("090-7000-0301", 1);
+    let next_code = app.pre_register(OPERATOR_ID, &another).await;
+    let mut changed = another;
+    changed["planId"] = json!("paid-plan");
+    let (status, _) = app
+        .post(
+            &format!("/v1/pre-receptions/{next_code}/confirm"),
+            &json!({"reception": changed}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(app.field.registrations.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn free_plan_is_not_assigned_when_field_guard_is_unverified() {
+    let Some(app) = setup_with_plan_guard("pre_reception_plan_unverified", false).await else {
+        return;
+    };
+    *app.field.require_plan.lock().unwrap() = true;
+    let request = reception("090-7000-0302", 1);
+    let code = app.pre_register(OPERATOR_ID, &request).await;
+    let mut selected = request;
+    selected["planId"] = json!("free-plan");
+    let (status, body) = app
+        .post(
+            &format!("/v1/pre-receptions/{code}/confirm"),
+            &json!({"reception": selected}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(app.field.count(), 0);
+    assert!(app.field.registrations.lock().unwrap().is_empty());
 }
 
 /// 同じコードは一度しか使えない。

@@ -47,6 +47,8 @@ pub struct ReceptionRequest {
     pub confirmed_rules: Vec<String>,
     #[serde(default)]
     pub field_consents: Vec<FieldConsentAnswer>,
+    #[serde(default)]
+    pub plan_id: Option<String>,
 }
 
 /// The exact Field wording the guest reviewed, plus their answer.
@@ -158,6 +160,7 @@ pub struct ValidReception {
     pub confirmed_rules: Vec<&'static str>,
     pub field_consents: Vec<FieldConsentAnswer>,
     pub total_amount: u32,
+    pub plan_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -279,6 +282,7 @@ fn validate_inner(request: ReceptionRequest, legacy: bool) -> Result<ValidRecept
         dogs,
         confirmed_rules,
         field_consents: request.field_consents,
+        plan_id: request.plan_id,
         total_amount,
     })
 }
@@ -470,16 +474,74 @@ pub(crate) async fn register_field_reception_for_pre_reception(
         .validate(reception)
         .map_err(ApiError::invalid_reception)?;
     let existing_customer = find_customer(state, credentials, &reception.owner).await?;
-    let existing_subjects = match &existing_customer {
-        Some(customer) => {
+    let membership = match &existing_customer {
+        Some(customer) => Some(
             state
                 .field
                 .customer_membership(credentials, &customer.id)
-                .await?
-                .subjects
-        }
-        None => Vec::new(),
+                .await?,
+        ),
+        None => None,
     };
+    let active_plan = membership
+        .as_ref()
+        .and_then(|value| value.active_plan.as_ref());
+    let plan_field = definition
+        .reception_fields
+        .iter()
+        .find(|field| field.field_key == "plan" && field.enabled);
+    let requested_plan = reception
+        .plan_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    if requested_plan.is_some() && plan_field.is_none() {
+        return Err(ApiError::invalid_reception(
+            "この店舗では会員プランの入力が有効ではありません。",
+        ));
+    }
+    if let (Some(existing), Some(requested)) = (active_plan, requested_plan) {
+        if existing.id != requested {
+            return Err(ApiError::invalid_reception(
+                "登録済みの会員プランと異なります。Field で契約内容を確認してください。",
+            ));
+        }
+    }
+    if plan_field.is_some_and(|field| field.required)
+        && active_plan.is_none()
+        && requested_plan.is_none()
+    {
+        return Err(ApiError::invalid_reception(
+            "会員プランを選択してください。",
+        ));
+    }
+    let new_plan = if active_plan.is_none() {
+        match requested_plan {
+            Some(id) => {
+                let plan = definition
+                    .membership_plans
+                    .iter()
+                    .find(|plan| plan.id == id)
+                    .ok_or_else(|| {
+                        ApiError::invalid_reception("選択した会員プランを確認できません。")
+                    })?;
+                if plan.fee_jpy != Some(0) {
+                    return Err(ApiError::invalid_reception("料金がある、または料金未確認のプランは Field で会計と登録を確認してください。"));
+                }
+                Some(plan.id.as_str())
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    if new_plan.is_some() && pre_reception.is_none() {
+        return Err(ApiError::invalid_reception("この受付では会員プランを安全に登録できません。Field でプランを登録してから受付してください。"));
+    }
+    if new_plan.is_some() && !state.config.field_plan_guard_verified {
+        return Err(ApiError::invalid_reception("Field のプラン重複防止を確認できないため、Field でプランを登録してから受付してください。"));
+    }
+    let existing_subjects = membership.map(|value| value.subjects).unwrap_or_default();
     let mut input = serde_json::json!({
         "channel": "kiosk",
         "subjects": membership_subjects(&reception.dogs, &existing_subjects),
@@ -487,6 +549,10 @@ pub(crate) async fn register_field_reception_for_pre_reception(
             "consentKey": answer.consent_key, "accepted": answer.accepted,
         })).collect::<Vec<_>>(),
     });
+    if let Some(plan_id) = new_plan {
+        input["planId"] = serde_json::json!(plan_id);
+        input["planIfAbsent"] = serde_json::json!(true);
+    }
     if let Some(customer) = &existing_customer {
         input["customerId"] = serde_json::json!(customer.id);
     } else {
@@ -504,6 +570,9 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     // After this durable transition a network failure cannot safely make the
     // code reusable: Field may have committed despite a missing response.
     if let Some((id, tenant_id, request)) = pre_reception {
+        if state.config.field_subject_guard_verified {
+            input["rejectDuplicateSubjects"] = serde_json::json!(true);
+        }
         if state.config.field_membership_replay_verified {
             input["requestKey"] = serde_json::json!(format!("cafe-pre-{}", uuid::Uuid::new_v4()));
         }

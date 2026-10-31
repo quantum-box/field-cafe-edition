@@ -274,6 +274,27 @@ test('explains a code that is not found and lets the guest try again', async () 
   expect(screen.getByRole('heading', { name: '利用コースを選ぶ' })).toBeInTheDocument()
 })
 
+test('uses the explicitly selected free Field plan when confirming a pre-reception', async () => {
+  let body: { reception?: { planId?: string } } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM,
+    receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'plan', label: '会員プラン', enabled: true, required: true }],
+    membershipPlans: [{ id: 'free-plan', name: '無料会員', feeJpy: 0, active: true }, { id: 'paid-plan', name: '有料会員', feeJpy: 500, active: true }],
+  })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { body = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes)
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  const select = await screen.findByLabelText(/会員プラン/)
+  expect(screen.getByRole('option', { name: /有料会員/ })).toBeDisabled()
+  fireEvent.change(select, { target: { value: 'free-plan' } })
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(body?.reception?.planId).toBe('free-plan')
+})
+
 const fieldConsentItem = {
   consentKey: 'facility_terms', label: '施設利用規約に同意する', body: 'サンプル施設の利用規約です。',
   required: true, termsVersion: 'v2', active: true,
