@@ -14,7 +14,7 @@ const ENTRY_POINTS: &str = "/v1/field/order-entry-points";
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateTableQr {
-    pub store_name: String,
+    pub store_id: String,
     pub table_name: String,
     pub table_number: String,
 }
@@ -23,6 +23,8 @@ pub struct CreateTableQr {
 #[serde(rename_all(serialize = "camelCase"))]
 pub struct TableQr {
     pub id: String,
+    #[serde(default)]
+    pub store_id: Option<String>,
     pub store_name: String,
     pub table_name: Option<String>,
     pub table_number: Option<String>,
@@ -36,6 +38,26 @@ pub struct CreatedTableQr {
     #[serde(flatten)]
     pub entry: TableQr,
     pub public_token: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PhysicalStore {
+    pub id: String,
+    pub name: String,
+}
+
+const PHYSICAL_STORES: &str = "/v1/field/order-entry-points/stores";
+
+pub async fn list_physical_stores(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<PhysicalStore>>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let stores = state
+        .field
+        .request(Method::GET, PHYSICAL_STORES, credentials.as_field(), None)
+        .await?;
+    Ok(Json(stores))
 }
 
 pub async fn list(
@@ -61,7 +83,7 @@ pub async fn create(
     Json(input): Json<CreateTableQr>,
 ) -> Result<(StatusCode, Json<CreatedTableQr>), ApiError> {
     let credentials = resolve_credentials(&state, &headers).await?;
-    if input.store_name.trim().is_empty()
+    if input.store_id.trim().is_empty()
         || input.table_name.trim().is_empty()
         || input.table_number.trim().is_empty()
     {
@@ -69,6 +91,16 @@ pub async fn create(
             "店舗名・卓名・卓番号を入力してください",
         ));
     }
+    let stores: Vec<PhysicalStore> = state
+        .field
+        .request(Method::GET, PHYSICAL_STORES, credentials.as_field(), None)
+        .await?;
+    let store = stores
+        .into_iter()
+        .find(|store| store.id == input.store_id)
+        .ok_or_else(|| {
+            ApiError::bad_request("選択した店舗を確認できません。店舗を選び直してください。")
+        })?;
     let entry = state
         .field
         .request(
@@ -76,7 +108,7 @@ pub async fn create(
             ENTRY_POINTS,
             credentials.as_field(),
             Some(json!({
-                "store_name": input.store_name.trim(), "table_name": input.table_name.trim(),
+                "store_id": store.id, "store_name": store.name, "table_name": input.table_name.trim(),
                 "table_number": input.table_number.trim(), "mode": "qr"
             })),
         )

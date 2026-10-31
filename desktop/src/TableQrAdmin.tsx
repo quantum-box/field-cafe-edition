@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { createTableQr, endTableVisitById, inspectTableVisitById, listTableQrs, maintainTableQr, tableQrUrl, type CreatedTableQr, type TableQr, type TableVisit } from './api'
+import { createTableQr, endTableVisitById, inspectTableVisitById, listPhysicalOrderStores, listTableQrs, maintainTableQr, tableQrUrl, type CreatedTableQr, type PhysicalOrderStore, type TableQr, type TableVisit } from './api'
 import { useCurrentStore } from './auth/useCurrentStore'
 
 export default function TableQrAdmin() {
   const store = useCurrentStore()
   const generation = useRef(0)
   const [entries, setEntries] = useState<TableQr[]>([])
+  const [physicalStores, setPhysicalStores] = useState<PhysicalOrderStore[]>([])
+  const [physicalStoreId, setPhysicalStoreId] = useState('')
   const [name, setName] = useState('')
   const [number, setNumber] = useState('')
   const [created, setCreated] = useState<CreatedTableQr | null>(null)
@@ -18,18 +20,20 @@ export default function TableQrAdmin() {
   const [message, setMessage] = useState<string | null>(null)
   useEffect(() => {
     const current = ++generation.current
-    setEntries([]); setCreated(null); setVisit(null); setMaintenance(null); setConfirm(false); setError(null); setMessage(null); setBusy(false)
+    setEntries([]); setPhysicalStores([]); setPhysicalStoreId(''); setCreated(null); setVisit(null); setMaintenance(null); setConfirm(false); setError(null); setMessage(null); setBusy(false)
+    listPhysicalOrderStores().then(items => { if (current === generation.current) setPhysicalStores(items) })
+      .catch(cause => { if (current === generation.current) setError(cause instanceof Error ? cause.message : '店舗を取得できませんでした。') })
     listTableQrs().then(items => { if (current === generation.current) setEntries(items) })
       .catch(cause => { if (current === generation.current) setError(cause instanceof Error ? cause.message : '卓を取得できませんでした。') })
     return () => { generation.current++ }
   }, [store?.id])
   const create = async (event: FormEvent) => {
     event.preventDefault()
-    if (!store?.name || !name.trim() || !number.trim()) { setError('卓名と卓番号を入力してください。'); return }
+    if (!physicalStores.some(item => item.id === physicalStoreId) || !name.trim() || !number.trim()) { setError('店舗・卓名・卓番号を選択してください。'); return }
     const current = generation.current
     setBusy(true); setError(null); setMessage(null); setCreated(null)
     try {
-      const entry = await createTableQr({ storeName: store.name, tableName: name.trim(), tableNumber: number.trim() })
+      const entry = await createTableQr({ storeId: physicalStoreId, tableName: name.trim(), tableNumber: number.trim() })
       tableQrUrl(entry.publicToken)
       if (current !== generation.current) return
       const { publicToken: _token, ...safeEntry } = entry
@@ -76,6 +80,11 @@ export default function TableQrAdmin() {
   return <section className="table-qr-admin">
     <h1>卓上 QR 管理</h1><p>卓ごとの QR を発行し、会計・退店後に利用を終了します。</p>
     <form onSubmit={event => void create(event)} className="table-qr-form">
+      <label>店舗<select value={physicalStoreId} onChange={event => setPhysicalStoreId(event.target.value)} required>
+        <option value="">店舗を選択してください</option>
+        {physicalStores.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select></label>
+      {physicalStores.length === 0 && <p>利用可能な店舗を取得できません。Field の店舗設定をご確認ください。</p>}
       <label>卓名<input value={name} onChange={event => setName(event.target.value)} required /></label>
       <label>卓番号<input value={number} onChange={event => setNumber(event.target.value)} required /></label>
       <button type="submit" disabled={busy}>QRを発行</button>
@@ -87,6 +96,7 @@ export default function TableQrAdmin() {
       <button type="button" onClick={() => window.print()}>印刷する</button></div>}
     <h2>卓の一覧</h2><ul>{entries.map(entry => <li key={entry.id}>
       <strong>{entry.storeName} · {entry.tableName ?? entry.tableNumber ?? '卓'}</strong> {entry.enabled ? '有効' : '停止中'}
+      {!entry.storeId && <p role="status">この QR は物理店舗に紐付いていません。利用を終了して停止し、店舗を選んで新しい QR を発行してください。</p>}
       <button type="button" disabled={busy || !entry.enabled} onClick={() => void inspect(entry)}>利用状況を確認</button>
       <button type="button" disabled={busy || !entry.enabled} onClick={() => setMaintenance({ entry, action: 'reissue' })}>QRを再発行</button>
       <button type="button" disabled={busy || !entry.enabled} onClick={() => setMaintenance({ entry, action: 'stop' })}>QRを停止</button>
