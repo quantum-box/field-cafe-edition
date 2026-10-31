@@ -138,7 +138,7 @@ spec:
         preview:
           envVars:
             - name: TACHYON_FIELD_API_BASE_URL
-              value: https://tachyon-field-api.txcloud.app
+              value: https://jauf3evr2z3uppwy2ssdlsltzi0jsfpd.lambda-url.ap-northeast-1.on.aws
             - name: FIELD_CAFE_API_BASE_URL
               value: http://127.0.0.1:1
             - name: FIELD_CAFE_PLATFORM_ID
