@@ -140,7 +140,7 @@ spec:
             - name: TACHYON_FIELD_API_BASE_URL
               value: https://tachyon-field-api.txcloud.app
             - name: FIELD_CAFE_API_BASE_URL
-              value: https://fieldcafe-api.txcloud.app
+              value: http://127.0.0.1:1
             - name: FIELD_CAFE_PLATFORM_ID
               value: tn_01hjjn348rn3t49zz6hvmfq67p
             - name: ORDER_STAFF_ORIGINS
