@@ -26,7 +26,9 @@ export default {
       })
       const body = bff.status === 404 ? await bff.text() : ''
       const missingRoute = body.includes('No route for:')
-      return Response.json({ fieldStatus: field.status, bffStatus: bff.status, bffContentType: bff.headers.get('content-type'), missingRoute })
+      const edgeErrorCode = /error code:\s*(\d{3,5})/iu.exec(body)?.[1] ?? null
+      const isNotFound = body.trim() === 'Not Found'
+      return Response.json({ fieldStatus: field.status, bffStatus: bff.status, bffContentType: bff.headers.get('content-type'), missingRoute, edgeErrorCode, isNotFound })
     }
     if (new URL(request.url).pathname.startsWith('/api/order-staff/')) return handleOrderStaff(request)
     if (new URL(request.url).pathname.startsWith('/api/order/')) {
