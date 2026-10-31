@@ -85,6 +85,7 @@ async fn dispatch(mut req: Request, env: Env) -> Result<Response> {
                 | "cart"
                 | "checkout"
                 | "checkout-result"
+                | "checkout-rejected"
                 | "next"
                 | "leave"
                 | "end"
