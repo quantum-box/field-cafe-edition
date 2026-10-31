@@ -343,6 +343,22 @@ impl FieldClient {
         Ok(list.items)
     }
 
+    /// A page for identity matching. Missing pagination metadata is an error:
+    /// treating a truncated candidate list as complete can merge two people.
+    pub async fn customer_candidates_page(
+        &self,
+        credentials: FieldCredentials<'_>,
+        query: CustomerQuery<'_>,
+    ) -> Result<(Vec<Customer>, bool), FieldError> {
+        let list: StoreKitList<Customer> = self
+            .request(Method::GET, &customers_path(&query), credentials, None)
+            .await?;
+        let has_more = list.has_more.ok_or_else(|| {
+            FieldError::Transport("顧客候補の続きがあるか確認できません。".into())
+        })?;
+        Ok((list.items, has_more))
+    }
+
     pub async fn get_customer(
         &self,
         credentials: FieldCredentials<'_>,
@@ -535,9 +551,36 @@ struct MembershipConsentItems {
 pub struct CustomerMembership {
     pub customer: Customer,
     pub subjects: Vec<MembershipSubject>,
+    #[serde(default)]
+    pub credentials: Vec<crate::reception_membership::MembershipCredential>,
+    #[serde(default, rename = "activePlan")]
+    pub active_plan: Option<MembershipPlan>,
+    #[serde(default, rename = "registrationRequestKey")]
+    pub registration_request_key: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MembershipPlan {
+    pub id: String,
+    pub name: String,
+    pub fee_jpy: Option<i64>,
+    pub active: bool,
+}
+
+impl FieldClient {
+    pub async fn membership_plans(
+        &self,
+        credentials: FieldCredentials<'_>,
+    ) -> Result<Vec<MembershipPlan>, FieldError> {
+        let list: StoreKitList<MembershipPlan> = self
+            .request(Method::GET, "/v1/erp/membership/plans", credentials, None)
+            .await?;
+        Ok(list.items.into_iter().filter(|plan| plan.active).collect())
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MembershipSubject {
     pub id: String,
@@ -575,6 +618,7 @@ pub struct CustomerQuery<'a> {
     pub phone: Option<&'a str>,
     pub email: Option<&'a str>,
     pub limit: Option<u32>,
+    pub offset: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -648,6 +692,9 @@ fn customers_path(query: &CustomerQuery<'_>) -> String {
             pairs.append_pair("email", email);
         }
         pairs.append_pair("limit", &limit.to_string());
+        if let Some(offset) = query.offset {
+            pairs.append_pair("offset", &offset.to_string());
+        }
     }
 
     match url.query() {
@@ -736,6 +783,8 @@ impl CartLineInput<'_> {
 #[derive(Debug, Deserialize)]
 struct StoreKitList<T> {
     items: Vec<T>,
+    #[serde(default)]
+    has_more: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
