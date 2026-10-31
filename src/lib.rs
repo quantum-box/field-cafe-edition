@@ -29,6 +29,7 @@ pub mod postal_address;
 pub mod pre_receptions;
 pub mod pricing;
 pub mod reception_definition;
+pub mod reception_membership;
 pub mod receptions;
 pub mod records;
 pub mod rules;
@@ -95,6 +96,14 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route("/health", get(health))
         // Field consent definitions require the same staff credentials as registration.
         .route("/v1/reception-form", get(reception_form))
+        .route(
+            "/v1/reception-membership/plans",
+            get(reception_membership::plans),
+        )
+        .route(
+            "/v1/reception-membership/customers/{customer_id}",
+            get(reception_membership::customer),
+        )
         .route("/v1/postal-code-addresses", get(postal_address::search))
         .route(
             "/v1/receptions",
@@ -119,15 +128,23 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         // サインイン済み。受付コードを入力した店頭端末が、ここで受付にする。
         .route(
             "/v1/pre-receptions",
-            get(pre_receptions::list_pre_receptions),
+            get(pre_receptions::list_pre_receptions).post(pre_receptions::stage_staff_reception),
         )
         .route(
             "/v1/pre-receptions/{code}",
             get(pre_receptions::get_pre_reception),
         )
         .route(
+            "/v1/pre-receptions/{code}/result",
+            get(pre_receptions::get_pre_reception_result),
+        )
+        .route(
             "/v1/pre-receptions/{code}/confirm",
             post(pre_receptions::confirm_pre_reception),
+        )
+        .route(
+            "/v1/pre-receptions/{code}/recover",
+            post(pre_receptions::recover_pre_reception),
         )
         // What a guest sees on their phone, and what a staff member taps.
         .route("/v1/menu", get(menu::get_menu))
