@@ -44,6 +44,8 @@ pub struct RuntimeConfig {
     pub field_existing_plan_verified: bool,
     /// True only for a Field deployment verified to reject duplicate subjects.
     pub field_subject_guard_verified: bool,
+    /// True only after Field validates selected existing subjects transactionally.
+    pub field_existing_subject_verified: bool,
     pub(crate) allowed_origins: Vec<String>,
 }
 
@@ -103,6 +105,9 @@ impl RuntimeConfig {
             field_subject_guard_verified: non_empty_var("FIELD_CAFE_SUBJECT_GUARD_VERIFIED")
                 .as_deref()
                 == Some("true"),
+            field_existing_subject_verified: non_empty_var("FIELD_CAFE_EXISTING_SUBJECT_VERIFIED")
+                .as_deref()
+                == Some("true"),
             allowed_origins: parse_csv_list(non_empty_var("FIELD_CAFE_ALLOWED_ORIGINS")),
         })
     }
@@ -155,6 +160,7 @@ impl Default for RuntimeConfig {
             field_plan_guard_verified: false,
             field_existing_plan_verified: false,
             field_subject_guard_verified: false,
+            field_existing_subject_verified: false,
             allowed_origins: Vec::new(),
         }
     }

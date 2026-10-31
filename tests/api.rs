@@ -268,6 +268,20 @@ async fn stub_register_membership(
     }
     let mut stored = stub.subjects.lock().unwrap();
     let subjects = stored.entry(id.clone()).or_default();
+    if let Some(ids) = body["reuseExistingSubjectIds"].as_array() {
+        let mut seen = std::collections::HashSet::new();
+        if ids.is_empty()
+            || ids.iter().any(|id| {
+                let Some(id) = id.as_str() else { return true };
+                !seen.insert(id)
+                    || !subjects
+                        .iter()
+                        .any(|subject| subject["id"] == id && subject["archived"] == false)
+            })
+        {
+            return Err(StatusCode::CONFLICT);
+        }
+    }
     if let Some(plan_id) = body["planId"].as_str() {
         stub.plans.lock().unwrap().insert(
             id,
@@ -548,6 +562,7 @@ async fn setup_with_plan_guard(name: &str, verified: bool) -> Option<TestApp> {
     config.field_plan_guard_verified = verified;
     config.field_existing_plan_verified = verified;
     config.field_subject_guard_verified = true;
+    config.field_existing_subject_verified = true;
     let state = AppState::new(
         config,
         FieldClient::new(format!("http://{field_address}")).expect("client should build"),
@@ -1336,6 +1351,22 @@ async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_p
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let mut request = request;
     request["confirmedCustomerId"] = app.field.all()[0]["id"].clone();
+    let (status, _) = app
+        .post(
+            &format!("/v1/pre-receptions/{next_code}/confirm"),
+            &json!({"reception": request}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    request["confirmedSubjectIds"] = json!(["unrelated_subject"]);
+    let (status, _) = app
+        .post(
+            &format!("/v1/pre-receptions/{next_code}/confirm"),
+            &json!({"reception": request}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    request["confirmedSubjectIds"] = json!(["csj_test0"]);
     let (status, result) = app
         .post(
             &format!("/v1/pre-receptions/{next_code}/confirm"),
@@ -1344,6 +1375,25 @@ async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_p
         .await;
     assert_eq!(status, StatusCode::CREATED, "{result}");
     assert_eq!(app.field.count(), 1);
+    assert_eq!(
+        app.field.registrations.lock().unwrap()[1]["subjects"],
+        json!([])
+    );
+    assert_eq!(
+        app.field.registrations.lock().unwrap()[1]["reuseExistingSubjectIds"],
+        json!(["csj_test0"])
+    );
+    assert_eq!(
+        app.field
+            .subjects
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(app.field.registrations.lock().unwrap()[1]
         .get("planId")
         .is_none());

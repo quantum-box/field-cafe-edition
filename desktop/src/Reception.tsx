@@ -5,6 +5,8 @@ import {
   createReception,
   fetchHealth,
   fetchCustomers,
+  fetchReceptionMembership,
+  type ReceptionMembershipView,
   fetchPreReception,
   fetchReceptionForm,
   type CreateReceptionResponse,
@@ -58,6 +60,9 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   const [confirmedCustomerId, setConfirmedCustomerId] = useState('')
   const [memberLookupError, setMemberLookupError] = useState<string | null>(null)
   const [memberLookupPending, setMemberLookupPending] = useState(false)
+  const [memberDetails, setMemberDetails] = useState<{ id: string; data: ReceptionMembershipView } | null>(null)
+  const [subjectChoices, setSubjectChoices] = useState<(string | null | undefined)[]>([])
+  const [subjectError, setSubjectError] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [currentStep, setCurrentStep] = useState(0)
   const [dogCount, setDogCount] = useState<number | null>(null)
@@ -149,6 +154,23 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     }).catch(cause => { if (!controller.signal.aborted) setMemberLookupError(cause instanceof Error ? cause.message : '会員候補を確認できません。') }).finally(() => { if (!controller.signal.aborted) setMemberLookupPending(false) })
     return () => controller.abort()
   }, [preview, currentStep, form, owner.name, owner.phone, store?.id])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setMemberDetails(null); setSubjectChoices([]); setSubjectError(null)
+    if (confirmedCustomerId) {
+      void fetchReceptionMembership(confirmedCustomerId, controller.signal).then(data => {
+        if (!controller.signal.aborted) setMemberDetails({ id: confirmedCustomerId, data })
+      }).catch(cause => { if (!controller.signal.aborted) setSubjectError(cause instanceof Error ? cause.message : '愛犬の登録情報を確認できません。') })
+    }
+    return () => controller.abort()
+  }, [confirmedCustomerId, store?.id])
+
+  const dogNames = JSON.stringify(dogs.map(dog => dog.name))
+  useEffect(() => { setSubjectChoices([]) }, [dogNames])
+
+  const subjectsConfirmed = !confirmedCustomerId || (memberDetails?.id === confirmedCustomerId && !subjectError && dogs.every((_, index) => subjectChoices[index] !== undefined))
+  const confirmedSubjects = () => confirmedCustomerId ? { confirmedSubjectIds: dogs.map((_, index) => subjectChoices[index] ?? null) } : {}
 
   const retry = () => {
     void checkConnection()
@@ -272,6 +294,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   const submitReception = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!limits || dogCount === null) return
+    if (!subjectsConfirmed) { setStepError("愛犬の登録情報を確認し、それぞれ選択してください。"); return }
     if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setStepError('既存会員の候補を確認し、該当するお客さまを選択してください。'); return }
     const error = validateOwner(owner, limits, form ?? undefined) ?? validateDogs(dogs, limits, form ?? undefined)
     if (error || !allRulesConfirmed || !fieldConsentsComplete) {
@@ -292,6 +315,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
           dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)),
           confirmedRules,
           ...(confirmedCustomerId ? { confirmedCustomerId } : {}),
+          ...confirmedSubjects(),
           ...(fieldConsentItems.length ? { fieldConsents: fieldConsentAnswers() } : {}),
         }),
       )
@@ -383,6 +407,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
 
   const confirmCode = async () => {
     if (!preview || !fieldConsentsComplete || !limits) return
+    if (!subjectsConfirmed) { setCodeError("愛犬の登録情報を確認し、それぞれ選択してください。"); return }
     if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setCodeError('既存会員の候補を確認し、該当するお客さまを選択してください。'); return }
     const error = validateOwner(owner, limits, form ?? undefined) ?? validateDogs(dogs, limits, form ?? undefined)
     if (error) { setCodeError(error); return }
@@ -393,7 +418,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setCodeBusy(true)
     setCodeError(null)
     try {
-      setReceipt(await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(confirmedCustomerId ? { confirmedCustomerId } : {}) }))
+      setReceipt(await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(confirmedCustomerId ? { confirmedCustomerId } : {}), ...confirmedSubjects() }))
     } catch (error) {
       setCodeError(error instanceof Error ? error.message : '受付を登録できませんでした')
     } finally {
@@ -418,6 +443,14 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   const renderMemberConfirmation = () => <>
     {memberLookupError && <p role="alert">{memberLookupError}</p>}
     {memberCandidates.length > 0 && <fieldset><legend>既存会員の本人確認</legend><p>候補の情報を確認して該当するお客さまを選んでください。</p>{memberCandidates.map(candidate => <label key={candidate.customerId}><input type="radio" name="confirmed-customer" checked={confirmedCustomerId === candidate.customerId} onChange={() => setConfirmedCustomerId(candidate.customerId)} />{candidate.name} · {candidate.phone} · {candidate.customerId} · 愛犬: {candidate.dogs.map(dog => dog.name).join('、') || '登録なし'}</label>)}</fieldset>}
+    {subjectError && <p role="alert">{subjectError}</p>}
+    {confirmedCustomerId && !memberDetails && !subjectError && <p role="status">愛犬の登録情報を確認しています…</p>}
+    {memberDetails?.id === confirmedCustomerId && dogs.map((dog, index) => <label key={index}>愛犬「{dog.name}」の登録確認
+      <select aria-label={`愛犬 ${dog.name} の登録確認`} value={subjectChoices[index] === undefined ? '' : subjectChoices[index] === null ? 'new' : `existing:${subjectChoices[index]}`} onChange={event => {
+        const value = event.target.value
+        setSubjectChoices(current => { const next = [...current]; next[index] = value === 'new' ? null : value.startsWith('existing:') ? value.slice(9) : undefined; return next })
+      }}><option value="">選択してください</option><option value="new">新規登録する</option>{memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => <option key={subject.id} value={`existing:${subject.id}`}>{subject.name}（{subject.id}）</option>)}</select>
+    </label>)}
   </>
 
   const renderCodeEntry = () => (

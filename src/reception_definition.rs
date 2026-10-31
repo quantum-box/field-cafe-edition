@@ -336,11 +336,20 @@ pub async fn save_existing_answers(
                 .await?;
         }
     }
-    for dog in &reception.dogs {
+    for (index, dog) in reception.dogs.iter().enumerate() {
+        let selected_id = reception
+            .confirmed_subject_ids
+            .as_ref()
+            .and_then(|choices| choices.get(index))
+            .and_then(Option::as_deref);
         if let Some(subject) = subjects.iter().find(|s| {
             !s.archived
                 && s.subject_type == "dog"
-                && crate::receptions::name_key(&s.name) == crate::receptions::name_key(&dog.name)
+                && if reception.confirmed_subject_ids.is_some() {
+                    selected_id == Some(s.id.as_str())
+                } else {
+                    crate::receptions::name_key(&s.name) == crate::receptions::name_key(&dog.name)
+                }
         }) {
             merge_values(
                 &state.field,
