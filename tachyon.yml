@@ -55,6 +55,12 @@ spec:
         engine: mysql
         envVar: FIELD_CAFE_DATABASE_URL
       environments:
+        # Field 本番で同一顧客の愛犬再利用と、別顧客・重複・無効化済み対象の
+        # 拒否を検証済み。確認済みの既存愛犬だけを受付で再利用する。
+        production:
+          envVars:
+            - name: FIELD_CAFE_EXISTING_SUBJECT_VERIFIED
+              value: "true"
         # PR preview は本番と同じ DB を触らせない。未 merge の migration が
         # 本番 schema に当たり、PR 同士でも衝突するため（ADR-0049）。この宣言で
         # (app, PR) ごとに DB と user が払い出され、同じ envVar に PR 専用の
