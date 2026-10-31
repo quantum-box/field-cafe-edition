@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import OrderPad from './OrderPad'
-import { json, mockApi } from './test/mockApi'
+import { json, mockApi, RECEPTION } from './test/mockApi'
 
 afterEach(() => {
   cleanup()
@@ -83,6 +83,31 @@ async function renderPad(channel: 'self' | 'staff' = 'self') {
   render(<OrderPad channel={channel} />)
   await screen.findByText('カフェラテ')
 }
+
+test('staff explicitly selects a reception and is warned if Field does not confirm the customer', async () => {
+  let sent: { confirmedReceptionId?: number } | undefined
+  mockPad([
+    [/\/v1\/receptions\?/, () => json({ receptions: [RECEPTION] })],
+    [/\/v1\/orders$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ ...PLACED, customerLinkStatus: 'unconfirmed' }, 201) }],
+  ])
+  await renderPad('staff')
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  fireEvent.click(screen.getByRole('button', { name: '受付済みのお客さまを選ぶ' }))
+  const select = await screen.findByLabelText('受付を確認して選択（任意）')
+  expect(select).toHaveValue('')
+  expect(screen.getByRole('option', { name: /RCP-0007.*山田 花子.*モカ/ })).toBeInTheDocument()
+  fireEvent.change(select, { target: { value: '42' } })
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('SK-1234567890abcdef')
+  expect(sent?.confirmedReceptionId).toBe(42)
+  expect(screen.getByRole('alert')).toHaveTextContent('再注文せず')
+})
+
+test('a guest cannot see the staff reception selector', async () => {
+  mockPad()
+  await renderPad('self')
+  expect(screen.queryByRole('button', { name: '受付済みのお客さまを選ぶ' })).not.toBeInTheDocument()
+})
 
 test('groups the menu the way Field ordered it and keeps loose items visible', async () => {
   mockPad()

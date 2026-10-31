@@ -445,6 +445,7 @@ export interface PlaceOrderInput {
   fulfillmentMethod?: 'dine_in' | 'pickup'
   tableNumber?: string
   customerName?: string
+  confirmedReceptionId?: number
   items: PlaceOrderLine[]
 }
 
@@ -469,6 +470,8 @@ export interface Order {
   channel: OrderChannel | null
   tableNumber: string | null
   customerName: string | null
+  customerId?: string | null
+  customerLinkStatus?: 'confirmed' | 'unconfirmed'
   totalAmount: number
   placedAt: string
   /** When Field last touched it; the queue polls for anything newer. */
