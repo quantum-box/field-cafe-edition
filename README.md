@@ -74,7 +74,8 @@ Field が発行する session token で Field へ届きます。未設定のま�
 `FIELD_CAFE_PLAN_GUARD_VERIFIED=true` を設定します。
 同様に、Field の `rejectDuplicateSubjects` が稼働していることを確認した場合は
 `FIELD_CAFE_SUBJECT_GUARD_VERIFIED=true` を設定し、事前受付の愛犬重複を防ぎます。
-どちらも既定では無効です。
+既存プランを再利用する場合は、Field の `reuseExistingPlanId` の動作を確認した後だけ
+`FIELD_CAFE_EXISTING_PLAN_VERIFIED=true` を設定します。いずれも既定では無効です。
 
 ```bash
 mise run db:up

@@ -49,6 +49,8 @@ pub struct ReceptionRequest {
     pub field_consents: Vec<FieldConsentAnswer>,
     #[serde(default)]
     pub plan_id: Option<String>,
+    #[serde(default)]
+    pub confirmed_customer_id: Option<String>,
 }
 
 /// The exact Field wording the guest reviewed, plus their answer.
@@ -161,6 +163,7 @@ pub struct ValidReception {
     pub field_consents: Vec<FieldConsentAnswer>,
     pub total_amount: u32,
     pub plan_id: Option<String>,
+    pub confirmed_customer_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -283,6 +286,7 @@ fn validate_inner(request: ReceptionRequest, legacy: bool) -> Result<ValidRecept
         confirmed_rules,
         field_consents: request.field_consents,
         plan_id: request.plan_id,
+        confirmed_customer_id: request.confirmed_customer_id,
         total_amount,
     })
 }
@@ -473,7 +477,13 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     definition
         .validate(reception)
         .map_err(ApiError::invalid_reception)?;
-    let existing_customer = find_customer(state, credentials, &reception.owner).await?;
+    let existing_customer = find_customer(
+        state,
+        credentials,
+        &reception.owner,
+        reception.confirmed_customer_id.as_deref(),
+    )
+    .await?;
     let membership = match &existing_customer {
         Some(customer) => Some(
             state
@@ -490,6 +500,19 @@ pub(crate) async fn register_field_reception_for_pre_reception(
         .reception_fields
         .iter()
         .find(|field| field.field_key == "plan" && field.enabled);
+    if let Some(customer) = &existing_customer {
+        if plan_field.is_some()
+            && reception.confirmed_customer_id.as_deref() != Some(customer.id.as_str())
+        {
+            return Err(ApiError::invalid_reception(
+                "既存会員の本人をスタッフが確認して選択してください。",
+            ));
+        }
+    } else if reception.confirmed_customer_id.is_some() {
+        return Err(ApiError::invalid_reception(
+            "選択した顧客を確認できません。もう一度選択してください。",
+        ));
+    }
     let requested_plan = reception
         .plan_id
         .as_deref()
@@ -541,6 +564,14 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     if new_plan.is_some() && !state.config.field_plan_guard_verified {
         return Err(ApiError::invalid_reception("Field のプラン重複防止を確認できないため、Field でプランを登録してから受付してください。"));
     }
+    if active_plan.is_some() && plan_field.is_some() && !state.config.field_existing_plan_verified {
+        return Err(ApiError::invalid_reception(
+            "Field の登録済みプラン確認を利用できません。Field で確認してください。",
+        ));
+    }
+    let reuse_plan_id = active_plan
+        .filter(|_| plan_field.is_some())
+        .map(|plan| plan.id.clone());
     let existing_subjects = membership.map(|value| value.subjects).unwrap_or_default();
     let mut input = serde_json::json!({
         "channel": "kiosk",
@@ -552,6 +583,9 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     if let Some(plan_id) = new_plan {
         input["planId"] = serde_json::json!(plan_id);
         input["planIfAbsent"] = serde_json::json!(true);
+    }
+    if let Some(plan_id) = reuse_plan_id {
+        input["reuseExistingPlanId"] = serde_json::json!(plan_id);
     }
     if let Some(customer) = &existing_customer {
         input["customerId"] = serde_json::json!(customer.id);
@@ -701,6 +735,7 @@ async fn find_customer(
     state: &AppState,
     credentials: FieldCredentials<'_>,
     owner: &ValidOwner,
+    confirmed_id: Option<&str>,
 ) -> Result<Option<Customer>, ApiError> {
     if owner.phone.trim().is_empty() {
         return Ok(None);
@@ -740,6 +775,9 @@ async fn find_customer(
                 .is_some_and(|value| value == phone_key)
                 && name_key(&candidate.name) == owner_name_key
             {
+                if confirmed_id.is_some_and(|id| id != candidate.id) {
+                    continue;
+                }
                 if matched.is_some() {
                     return Err(ApiError::conflict(
                         "同じ氏名と電話番号の顧客が複数います。顧客情報を確認してください。",
@@ -1238,6 +1276,25 @@ mod field_reception_tests {
     }
 
     #[tokio::test]
+    async fn confirmed_customer_selects_exact_match_on_later_page() {
+        let (state, stub, server) = state().await;
+        let mut first = vec![
+            json!({"id":"cus_one", "name":"テスト 花子", "phone":"090-1234-5678", "email":""}),
+        ];
+        first.extend((0..99).map(|i| json!({"id": format!("cus_other_{i}"), "name":"別の方", "phone":"09012345678", "email":""})));
+        stub.lock().unwrap().customer_pages = vec![
+            first,
+            vec![json!({"id":"cus_two", "name":"テスト花子", "phone":"09012345678", "email":""})],
+        ];
+        let matched = find_customer(&state, credentials(), &reception().owner, Some("cus_two"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.id, "cus_two");
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn customer_match_on_later_page_is_found() {
         let (state, stub, server) = state().await;
         let first = (0..100).map(|i| json!({"id": format!("cus_other_{i}"), "name":"別の方", "phone":"09012345678", "email":""})).collect();
@@ -1245,7 +1302,7 @@ mod field_reception_tests {
             first,
             vec![json!({"id":"cus_test", "name":"テスト花子", "phone":"09012345678", "email":""})],
         ];
-        let matched = find_customer(&state, credentials(), &reception().owner)
+        let matched = find_customer(&state, credentials(), &reception().owner, None)
             .await
             .unwrap()
             .unwrap();
