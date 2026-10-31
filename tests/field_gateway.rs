@@ -362,6 +362,7 @@ fn cart_json() -> Value {
 fn order_json(status: &str) -> Value {
     json!({
         "id": format!("co_{status}"),
+        "order_number": format!("SK-reference-{status}"),
         "tenant_id": OPERATOR_ID,
         "status": status,
         "payment_status": "unpaid",
@@ -513,6 +514,7 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
 
     assert_eq!(status, 201);
     assert_eq!(body["orderId"], "co_placed");
+    assert_eq!(body["orderNumber"], "SK-reference-placed");
     assert_eq!(body["totalAmount"], 560);
     assert_eq!(body["tableNumber"], "12");
     assert_eq!(body["channel"], "self");
@@ -703,6 +705,7 @@ async fn the_counter_queue_hides_orders_it_has_finished() {
     assert_eq!(status, 200);
     assert_eq!(open["orders"].as_array().expect("orders").len(), 1);
     assert_eq!(open["orders"][0]["status"], "placed");
+    assert_eq!(open["orders"][0]["orderNumber"], "SK-reference-placed");
 
     let (_, all) = call(field, "GET", "/v1/orders?scope=all", None).await;
     assert_eq!(all["orders"].as_array().expect("orders").len(), 2);

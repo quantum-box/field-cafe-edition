@@ -11,6 +11,7 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
     field::{yen_from_nanodollar, CartLineInput, CheckoutInput, Order, OrderTransition},
@@ -125,6 +126,7 @@ pub struct PlaceOrderItem {
 #[serde(rename_all = "camelCase")]
 pub struct OrderResponse {
     pub order_id: String,
+    pub order_number: String,
     pub status: String,
     pub payment_status: String,
     pub fulfillment_method: Option<String>,
@@ -410,8 +412,24 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
             order.fulfillment_method
         };
 
+    // Field's public reference is shared with the guest and POS reconciliation.
+    // Older Field versions omitted it, but use the same stable derivation.
+    let order_number = order
+        .order_number
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let digest = format!(
+                "{:x}",
+                Sha256::digest(format!("field-order:{}", order.id).as_bytes())
+            );
+            format!("SK-{}", &digest[..16])
+        });
     OrderResponse {
         order_id: order.id,
+        order_number,
         status: order.status,
         payment_status: order.payment_status,
         fulfillment_method,
@@ -543,6 +561,7 @@ mod tests {
     ) -> Order {
         Order {
             id: "co_1".to_owned(),
+            order_number: None,
             status: "placed".to_owned(),
             payment_status: "unpaid".to_owned(),
             fulfillment_method: None,
@@ -555,6 +574,17 @@ mod tests {
             updated_at: None,
             items: Vec::new(),
         }
+    }
+
+    #[test]
+    fn counter_uses_field_public_number_and_matches_legacy_derivation() {
+        let mut order = field_order(Some("qr"), Some("12"), None);
+        assert_eq!(
+            into_order_response(field_order(Some("qr"), Some("12"), None)).order_number,
+            "SK-9365b88f974fecba"
+        );
+        order.order_number = Some("SK-from-field".into());
+        assert_eq!(into_order_response(order).order_number, "SK-from-field");
     }
 
     #[test]

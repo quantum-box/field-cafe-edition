@@ -152,7 +152,7 @@ export default function OrderQueue() {
           return (
             <li key={order.orderId} className={`queue-card status-${order.status}`}>
               <header>
-                <strong>{orderNumber(order.orderId)}</strong>
+                <strong>{order.orderNumber || '注文番号を取得できません'}</strong>
                 <span className={`queue-status status-${order.status}`}>
                   {STATUS_LABELS[order.status] ?? order.status}
                 </span>
@@ -164,6 +164,7 @@ export default function OrderQueue() {
                 {order.tableNumber && <span>テーブル {order.tableNumber}</span>}
                 {order.customerName && <span>{order.customerName} 様</span>}
                 <span>{formatYen(order.totalAmount)}</span>
+                <span>会計: {paymentLabel(order.paymentStatus)}</span>
               </p>
               <ul className="queue-items">
                 {order.items.map((item, index) => {
@@ -175,7 +176,7 @@ export default function OrderQueue() {
                         {choices && <small className="queue-line-choices">{choices}</small>}
                         {item.note && <small className="queue-line-note">備考: {item.note}</small>}
                       </span>
-                      <span>× {item.quantity}</span>
+                      <span>× {item.quantity} · {formatYen(item.amount)}</span>
                     </li>
                   )
                 })}
@@ -224,6 +225,12 @@ function channelLabel(channel: Order['channel']): string {
   }
 }
 
-function orderNumber(orderId: string): string {
-  return orderId.replace(/^co_/, '').slice(-6).toUpperCase()
+function paymentLabel(status: string): string {
+  switch (status) {
+    case 'paid': return '支払済み'
+    case 'unpaid': return '未確認'
+    case 'refunded': return '返金済み'
+    case 'partially_refunded': return '一部返金'
+    default: return '状態を確認してください'
+  }
 }
