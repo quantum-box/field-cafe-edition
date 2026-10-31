@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   createMenuItem,
   deleteMenuItem,
@@ -8,7 +8,7 @@ import {
   type MenuItem,
   type MenuItemInput,
   type OptionGroupInput,
-  type ProductSelections,
+  type EditableOptionGroup,
 } from './api'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
@@ -45,13 +45,12 @@ const NEW_GROUP: OptionGroupInput = {
   options: [{ name: '', priceDelta: 0 }],
 }
 
-/** What the storefront offers, as something the editor can change. */
-function draftGroups(selections: ProductSelections): OptionGroupInput[] {
-  return selections.optionGroups.map((group) => ({
-    name: group.name,
-    selectionType: group.selectionType,
-    required: group.required,
-    options: group.options.map((option) => ({ name: option.name, priceDelta: option.priceDelta })),
+/** Keep ERP IDs and fields that the editor does not change. */
+function draftGroups(groups: EditableOptionGroup[]): OptionGroupInput[] {
+  return groups.map((group) => ({
+    ...group,
+    required: group.minSelect > 0,
+    options: group.options.map((option) => ({ ...option })),
   }))
 }
 
@@ -72,6 +71,8 @@ export default function MenuAdmin() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [loadingChoices, setLoadingChoices] = useState(false)
+  const [choicesFailed, setChoicesFailed] = useState(false)
+  const editingRequest = useRef(0)
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -101,15 +102,14 @@ export default function MenuAdmin() {
       ...group,
       name: group.name.trim(),
       options: group.options
-        .map((option) => ({ name: option.name.trim(), priceDelta: Math.trunc(option.priceDelta) || 0 }))
-        .filter((option) => option.name !== ''),
+        .map((option) => ({ ...option, name: option.name.trim(), priceDelta: Math.trunc(option.priceDelta) || 0 })),
     }))
     const nameless = groups.find((group) => group.name === '')
     if (nameless) {
       setError('選択肢のグループ名を入力してください。')
       return
     }
-    const empty = groups.find((group) => group.options.length === 0)
+    const empty = groups.find((group) => group.options.length === 0 || group.options.some((option) => !option.name))
     if (empty) {
       setError(`「${empty.name}」に選択肢を1つ以上入力してください。`)
       return
@@ -143,6 +143,8 @@ export default function MenuAdmin() {
   }
 
   const edit = async (item: MenuItem) => {
+    const requestId = ++editingRequest.current
+    setChoicesFailed(false)
     setEditingId(item.id)
     setDraft({
       name: item.name,
@@ -154,19 +156,19 @@ export default function MenuAdmin() {
       optionGroupsTouched: false,
     })
     setError(null)
-    // The choices come from the storefront twin; a row Field has not
-    // projected has none, and the editor starts empty either way.
-    if (!item.storefrontProductId) return
     setLoadingChoices(true)
     try {
       const selections = await fetchMenuItemSelections(item.id)
-      setDraft((current) =>
-        current.optionGroupsTouched ? current : { ...current, optionGroups: draftGroups(selections) },
-      )
+      if (requestId === editingRequest.current) {
+        setDraft((current) => ({ ...current, optionGroups: draftGroups(selections) }))
+      }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : '選択肢を取得できませんでした')
+      if (requestId === editingRequest.current) {
+        setChoicesFailed(true)
+        setError(caught instanceof Error ? caught.message : '選択肢を取得できませんでした')
+      }
     } finally {
-      setLoadingChoices(false)
+      if (requestId === editingRequest.current) setLoadingChoices(false)
     }
   }
 
@@ -192,6 +194,9 @@ export default function MenuAdmin() {
       await deleteMenuItem(item.id)
       setItems((current) => current.filter((entry) => entry.id !== item.id))
       if (editingId === item.id) {
+        editingRequest.current++
+        setLoadingChoices(false)
+        setChoicesFailed(false)
         setEditingId(null)
         setDraft(EMPTY_DRAFT)
       }
@@ -294,7 +299,7 @@ export default function MenuAdmin() {
           </label>
         </div>
 
-        <fieldset className="option-editor">
+        <fieldset className="option-editor" disabled={loadingChoices || choicesFailed}>
           <legend>
             選択肢 <em>任意</em>
           </legend>
@@ -320,6 +325,8 @@ export default function MenuAdmin() {
                     onChange={(event) =>
                       updateGroup(groupIndex, {
                         selectionType: event.target.value === 'multiple' ? 'multiple' : 'single',
+                        maxSelect: event.target.value === 'multiple' ? undefined : 1,
+                        minSelect: group.required ? 1 : 0,
                       })
                     }
                   >
@@ -331,7 +338,7 @@ export default function MenuAdmin() {
                   <input
                     type="checkbox"
                     checked={group.required}
-                    onChange={(event) => updateGroup(groupIndex, { required: event.target.checked })}
+                    onChange={(event) => updateGroup(groupIndex, { required: event.target.checked, minSelect: event.target.checked ? 1 : 0 })}
                   />
                   <span>必須</span>
                 </label>
@@ -413,6 +420,9 @@ export default function MenuAdmin() {
               type="button"
               className="back-button"
               onClick={() => {
+                editingRequest.current++
+                setLoadingChoices(false)
+                setChoicesFailed(false)
                 setEditingId(null)
                 setDraft(EMPTY_DRAFT)
               }}
@@ -422,7 +432,7 @@ export default function MenuAdmin() {
           ) : (
             <span />
           )}
-          <button type="submit" className="primary-button" disabled={saving}>
+          <button type="submit" className="primary-button" disabled={saving || loadingChoices}>
             {saving ? '保存中…' : editingId ? '変更を保存する' : 'メニューに追加する'}
           </button>
         </footer>

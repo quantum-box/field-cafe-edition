@@ -275,6 +275,20 @@ impl FieldClient {
         self.request(Method::GET, &path, credentials, None).await
     }
 
+    pub async fn get_menu_option_groups(
+        &self,
+        credentials: FieldCredentials<'_>,
+        item_id: &str,
+    ) -> Result<Vec<EditableOptionGroup>, FieldError> {
+        self.request(
+            Method::GET,
+            &format!("{MENU_ITEMS_PATH}/{item_id}/option-groups"),
+            credentials,
+            None,
+        )
+        .await
+    }
+
     pub async fn create_menu_item(
         &self,
         credentials: FieldCredentials<'_>,
@@ -348,6 +362,22 @@ impl FieldClient {
             .request(Method::GET, &customers_path(&query), credentials, None)
             .await?;
         Ok(list.items)
+    }
+
+    /// A page for identity matching. Missing pagination metadata is an error:
+    /// treating a truncated candidate list as complete can merge two people.
+    pub async fn customer_candidates_page(
+        &self,
+        credentials: FieldCredentials<'_>,
+        query: CustomerQuery<'_>,
+    ) -> Result<(Vec<Customer>, bool), FieldError> {
+        let list: StoreKitList<Customer> = self
+            .request(Method::GET, &customers_path(&query), credentials, None)
+            .await?;
+        let has_more = list.has_more.ok_or_else(|| {
+            FieldError::Transport("顧客候補の続きがあるか確認できません。".into())
+        })?;
+        Ok((list.items, has_more))
     }
 
     pub async fn get_customer(
@@ -542,9 +572,36 @@ struct MembershipConsentItems {
 pub struct CustomerMembership {
     pub customer: Customer,
     pub subjects: Vec<MembershipSubject>,
+    #[serde(default)]
+    pub credentials: Vec<crate::reception_membership::MembershipCredential>,
+    #[serde(default, rename = "activePlan")]
+    pub active_plan: Option<MembershipPlan>,
+    #[serde(default, rename = "registrationRequestKey")]
+    pub registration_request_key: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MembershipPlan {
+    pub id: String,
+    pub name: String,
+    pub fee_jpy: Option<i64>,
+    pub active: bool,
+}
+
+impl FieldClient {
+    pub async fn membership_plans(
+        &self,
+        credentials: FieldCredentials<'_>,
+    ) -> Result<Vec<MembershipPlan>, FieldError> {
+        let list: StoreKitList<MembershipPlan> = self
+            .request(Method::GET, "/v1/erp/membership/plans", credentials, None)
+            .await?;
+        Ok(list.items.into_iter().filter(|plan| plan.active).collect())
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MembershipSubject {
     pub id: String,
@@ -582,6 +639,7 @@ pub struct CustomerQuery<'a> {
     pub phone: Option<&'a str>,
     pub email: Option<&'a str>,
     pub limit: Option<u32>,
+    pub offset: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -655,6 +713,9 @@ fn customers_path(query: &CustomerQuery<'_>) -> String {
             pairs.append_pair("email", email);
         }
         pairs.append_pair("limit", &limit.to_string());
+        if let Some(offset) = query.offset {
+            pairs.append_pair("offset", &offset.to_string());
+        }
     }
 
     match url.query() {
@@ -743,6 +804,8 @@ impl CartLineInput<'_> {
 #[derive(Debug, Deserialize)]
 struct StoreKitList<T> {
     items: Vec<T>,
+    #[serde(default)]
+    has_more: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -885,6 +948,28 @@ pub struct MenuItem {
     pub storefront_product_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditableOptionGroup {
+    pub id: String,
+    pub name: String,
+    pub selection_type: String,
+    pub min_select: u32,
+    pub max_select: u32,
+    pub status: String,
+    pub options: Vec<EditableOption>,
+}
+
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditableOption {
+    pub id: String,
+    pub name: String,
+    pub price_delta: i64,
+    pub currency: Option<String>,
+    pub status: String,
+}
+
 /// What the menu screen sends. `status` and `publicationStatus` are the two
 /// switches that decide whether an item is on sale, and Field requires `kind`
 /// and `billingCycle` on creation even though a cafe has one of each.
@@ -896,17 +981,19 @@ pub struct MenuItemInput {
     pub price: i64,
     pub category: Option<String>,
     pub published: bool,
-    /// Toppings and sizes. `None` leaves whatever Field has untouched; an
-    /// empty list removes every choice. Field has no route that reads these
-    /// back with their ERP ids, so every save replaces the set wholesale —
-    /// see the Field-side issue linked from the task document.
+    /// `None` leaves choices untouched; an empty list removes them.
+    /// Existing ERP IDs identify rows to preserve during replacement.
     #[serde(default)]
     pub option_groups: Option<Vec<OptionGroupInput>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionGroupInput {
+    pub id: Option<String>,
+    pub min_select: Option<u32>,
+    pub max_select: Option<u32>,
+    pub status: Option<String>,
     pub name: String,
     /// `single` (default) or `multiple`.
     #[serde(default)]
@@ -917,9 +1004,12 @@ pub struct OptionGroupInput {
     pub options: Vec<OptionInput>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionInput {
+    pub id: Option<String>,
+    pub currency: Option<String>,
+    pub status: Option<String>,
     pub name: String,
     /// Whole yen added to the unit price; negative is allowed.
     #[serde(default)]
@@ -988,10 +1078,12 @@ fn attach_option_groups(body: &mut Value, input: &MenuItemInput) {
             let multiple = group.selection_type.as_deref() == Some("multiple");
             let option_count = group.options.len() as u32;
             json!({
+                "id": group.id,
+                "status": group.status,
                 "name": group.name,
                 "selectionType": if multiple { "multiple" } else { "single" },
-                "minSelect": u32::from(group.required),
-                "maxSelect": if multiple { option_count.max(1) } else { 1 },
+                "minSelect": group.min_select.unwrap_or(u32::from(group.required)),
+                "maxSelect": group.max_select.unwrap_or(if multiple { option_count.max(1) } else { 1 }),
                 "sortOrder": index as i32,
                 "options": group
                     .options
@@ -999,6 +1091,9 @@ fn attach_option_groups(body: &mut Value, input: &MenuItemInput) {
                     .enumerate()
                     .map(|(index, option)| {
                         json!({
+                            "id": option.id,
+                            "currency": option.currency,
+                            "status": option.status,
                             "name": option.name,
                             "priceDelta": option.price_delta,
                             "sortOrder": index as i32,
@@ -1085,12 +1180,15 @@ mod tests {
                 OptionInput {
                     name: "牛乳".to_owned(),
                     price_delta: 0,
+                    ..Default::default()
                 },
                 OptionInput {
                     name: "オーツミルク".to_owned(),
                     price_delta: 80,
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         }])));
         let group = &body["optionGroups"][0];
         assert_eq!(group["name"], "ミルク");
@@ -1106,6 +1204,26 @@ mod tests {
     }
 
     #[test]
+    fn edited_choices_keep_erp_ids_and_unedited_metadata() {
+        let input: MenuItemInput = serde_json::from_value(json!({
+            "name": "Latte", "price": 500, "published": true,
+            "optionGroups": [{"id": "opg_existing", "name": "Milk", "selectionType": "multiple",
+                "required": true, "minSelect": 1, "maxSelect": 3, "status": "ACTIVE",
+                "options": [{"id": "opo_existing", "name": "Oat", "priceDelta": 80,
+                    "currency": "JPY", "status": "ACTIVE"}]}]
+        }))
+        .unwrap();
+        let body = update_menu_item_body(&input);
+        let group = &body["optionGroups"][0];
+        assert_eq!(group["id"], "opg_existing");
+        assert_eq!(group["minSelect"], 1);
+        assert_eq!(group["maxSelect"], 3);
+        assert_eq!(group["options"][0]["id"], "opo_existing");
+        assert_eq!(group["options"][0]["currency"], "JPY");
+        assert_eq!(group["options"][0]["status"], "ACTIVE");
+    }
+
+    #[test]
     fn a_multiple_choice_group_lets_every_option_be_picked() {
         let body = create_menu_item_body(&plain_input(Some(vec![OptionGroupInput {
             name: "トッピング".to_owned(),
@@ -1115,16 +1233,20 @@ mod tests {
                 OptionInput {
                     name: "ホイップ".to_owned(),
                     price_delta: 50,
+                    ..Default::default()
                 },
                 OptionInput {
                     name: "ショット追加".to_owned(),
                     price_delta: 100,
+                    ..Default::default()
                 },
                 OptionInput {
                     name: "シロップ".to_owned(),
                     price_delta: 30,
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         }])));
         let group = &body["optionGroups"][0];
         assert_eq!(group["minSelect"], 0);

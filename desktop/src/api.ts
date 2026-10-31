@@ -72,6 +72,7 @@ export interface CustomFieldDefinition {
 export interface ReceptionForm {
   receptionFields: ReceptionField[]
   customFieldDefinitions: CustomFieldDefinition[]
+  membershipPlans?: { id: string; name: string; feeJpy: number | null; active: boolean }[]
   fieldConsentItems?: FieldConsentItem[]
   courses: Course[]
   rules: Rule[]
@@ -109,8 +110,32 @@ export interface ReceptionDogInput {
   sex: DogSex | ''
 }
 
+export interface NewReceptionCredential {
+  dogIndex: number
+  kind: string
+  label: string
+  issuedOn?: string
+  expiresOn?: string
+  verified: boolean
+}
+
+export interface ReceptionCredentialUpdate {
+  id: string
+  expectedUpdatedAt: string
+  label: string
+  issuedOn: string | null
+  expiresOn: string | null
+  verified: boolean | null
+}
+
 export interface CreateReceptionInput {
   fieldConsents?: FieldConsentAnswer[]
+  planId?: string
+  confirmedCustomerId?: string
+  confirmedSubjectIds?: (string | null)[]
+  confirmedCredentialIds?: string[]
+  newCredentials?: NewReceptionCredential[]
+  credentialUpdates?: ReceptionCredentialUpdate[]
   owner: ReceptionOwnerInput
   dogs: ReceptionDogInput[]
   confirmedRules: string[]
@@ -366,6 +391,11 @@ export function fetchDashboard(signal?: AbortSignal): Promise<DashboardResponse>
   return request<DashboardResponse>('/v1/dashboard', { signal })
 }
 
+/** Staff-only: persist a recoverable pending reception before a Field write. */
+export function stageStaffReception(reception: CreateReceptionInput): Promise<{ code: string }> {
+  return request('/v1/pre-receptions', { method: 'POST', body: JSON.stringify(reception) })
+}
+
 /** この店舗で受付を待っている事前受付。 */
 export async function fetchPreReceptions(signal?: AbortSignal): Promise<PreReceptionSummary[]> {
   const body = await request<{ preReceptions: PreReceptionSummary[] }>('/v1/pre-receptions', {
@@ -378,6 +408,10 @@ export function fetchPreReception(code: string, signal?: AbortSignal): Promise<P
   return request<PreReceptionSummary>(`/v1/pre-receptions/${encodeURIComponent(code)}`, { signal })
 }
 
+export function fetchPreReceptionResult(code: string): Promise<{ status: string; reception: ReceptionRecord | null }> {
+  return request(`/v1/pre-receptions/${encodeURIComponent(code)}/result`)
+}
+
 /**
  * 受付コードを受付にする。このときに Field の台帳への登録と受付番号の採番が
  * 起きる。応答は `createReception` と同じ形。
@@ -387,6 +421,10 @@ export function confirmPreReception(code: string, fieldConsents: FieldConsentAns
     method: 'POST',
     body: JSON.stringify({ fieldConsents, ...(reception ? { reception } : {}) }),
   })
+}
+
+export function recoverPreReception(code: string): Promise<CreateReceptionResponse> {
+  return request<CreateReceptionResponse>(`/v1/pre-receptions/${encodeURIComponent(code)}/recover`, { method: 'POST' })
 }
 
 export interface MenuCategory {
@@ -488,12 +526,26 @@ export interface ProductSelections {
   optionGroups: SelectionGroup[]
 }
 
-/** What the menu screen registers. Ids are Field's to assign. */
+/** Editable ERP choices; IDs are distinct from storefront IDs. */
 export interface OptionGroupInput {
+  id?: string
   name: string
   selectionType: 'single' | 'multiple'
   required: boolean
-  options: { name: string; priceDelta: number }[]
+  minSelect?: number
+  maxSelect?: number
+  status?: string
+  options: { id?: string; name: string; priceDelta: number; currency?: string | null; status?: string }[]
+}
+
+export interface EditableOptionGroup {
+  id: string
+  name: string
+  selectionType: 'single' | 'multiple'
+  minSelect: number
+  maxSelect: number
+  status: string
+  options: { id: string; name: string; priceDelta: number; currency: string | null; status: string }[]
 }
 
 // Field's pickup lifecycle, in the order a cafe walks through it.
@@ -567,10 +619,13 @@ export function fetchProductSelections(productId: string, signal?: AbortSignal):
 }
 
 /** The choices a master row currently offers, for the menu screen to edit. */
-export function fetchMenuItemSelections(itemId: string, signal?: AbortSignal): Promise<ProductSelections> {
-  return request<ProductSelections>(`/v1/menu/items/${encodeURIComponent(itemId)}/selections`, {
-    signal,
-  }).then(normalizeSelections)
+export function fetchMenuItemSelections(itemId: string, signal?: AbortSignal): Promise<EditableOptionGroup[]> {
+  return request<EditableOptionGroup[]>(`/v1/menu/items/${encodeURIComponent(itemId)}/selections`, { signal }).then((groups) => {
+    if (!Array.isArray(groups) || groups.some((group) => !group.id || !Array.isArray(group.options) || group.options.some((option) => !option.id))) {
+      throw new Error('選択肢のデータを読み取れませんでした。もう一度編集してください。')
+    }
+    return groups
+  })
 }
 
 export function advanceOrder(orderId: string, transition: OrderTransition): Promise<Order> {
@@ -605,4 +660,13 @@ export interface PostalAddress {
 export async function fetchPostalAddresses(postalCode: string, signal: AbortSignal): Promise<PostalAddress[]> {
   const response = await request<{ items: PostalAddress[] }>(withQuery('/v1/postal-code-addresses', { postalCode }), { signal })
   return response.items.map(({ state, city, address1 }) => ({ state, city, address1 }))
+}
+
+export interface ReceptionMembershipView {
+  activePlan: { id: string; name: string; description: string | null; active: boolean } | null
+  subjects: { id: string; subjectType: string; name: string; archived: boolean }[]
+  credentials: { id: string; subjectId: string | null; kind: string; label: string; issuedOn: string | null; expiresOn: string | null; verifiedAt: string | null; archived: boolean; updatedAt?: string | null }[]
+}
+export function fetchReceptionMembership(customerId: string, signal?: AbortSignal): Promise<ReceptionMembershipView> {
+  return request(`/v1/reception-membership/customers/${encodeURIComponent(customerId)}`, { signal })
 }
