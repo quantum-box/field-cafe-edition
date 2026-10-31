@@ -221,6 +221,7 @@ impl PreReceptionRow {
             confirmed_subject_ids: None,
             confirmed_credential_ids: None,
             new_credentials: Vec::new(),
+            credential_updates: Vec::new(),
         }
     }
 }
@@ -367,6 +368,7 @@ pub async fn create_pre_reception(
         || request.confirmed_subject_ids.is_some()
         || request.confirmed_credential_ids.is_some()
         || !request.new_credentials.is_empty()
+        || !request.credential_updates.is_empty()
     {
         return Err(ApiError::invalid_reception(
             "会員プランは店頭でスタッフが確認します。",
@@ -717,6 +719,16 @@ pub async fn recover_pre_reception(
     {
         return Err(ApiError::conflict(
             "Field のプラン重複防止を確認できないため、自動復旧できません。",
+        ));
+    }
+    if snapshot
+        .field_input
+        .get("updateExistingCredentials")
+        .is_some()
+        && !state.config.field_credential_update_verified
+    {
+        return Err(ApiError::conflict(
+            "Field の証明書更新を確認できないため、自動復旧できません。",
         ));
     }
     if snapshot

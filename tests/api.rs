@@ -301,6 +301,24 @@ async fn stub_register_membership(
             return Err(StatusCode::CONFLICT);
         }
     }
+    if let Some(updates) = body["updateExistingCredentials"].as_array() {
+        let mut records = stub.credentials.lock().unwrap();
+        let all = records.get_mut(&id).ok_or(StatusCode::CONFLICT)?;
+        for update in updates {
+            let record = all
+                .iter_mut()
+                .find(|value| {
+                    value["id"] == update["id"]
+                        && value["archived"] == false
+                        && value["updatedAt"] == update["expectedUpdatedAt"]
+                })
+                .ok_or(StatusCode::CONFLICT)?;
+            record["label"] = update["label"].clone();
+            record["issuedOn"] = update["issuedOn"].clone();
+            record["expiresOn"] = update["expiresOn"].clone();
+            record["updatedAt"] = json!("2026-11-01T00:00:00Z");
+        }
+    }
     let mut stored = stub.subjects.lock().unwrap();
     let subjects = stored.entry(id.clone()).or_default();
     if let Some(ids) = body["reuseExistingSubjectIds"].as_array() {
@@ -601,6 +619,7 @@ async fn setup_with_plan_guard(name: &str, verified: bool) -> Option<TestApp> {
     config.field_existing_subject_verified = true;
     config.field_existing_credential_verified = true;
     config.field_credential_guard_verified = true;
+    config.field_credential_update_verified = true;
     let state = AppState::new(
         config,
         FieldClient::new(format!("http://{field_address}")).expect("client should build"),
@@ -1452,6 +1471,53 @@ async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_p
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(app.field.registrations.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn staff_updates_confirmed_certificate_and_recovers_a_lost_response() {
+    let app = test_app!("staff_update_certificate");
+    let original = reception("090-7000-0359", 1);
+    assert_eq!(app.post_reception(&original).await.0, StatusCode::CREATED);
+    let customer_id = app.field.all()[0]["id"].as_str().unwrap().to_string();
+    app.field.credentials.lock().unwrap().insert(customer_id.clone(), vec![json!({"id":"cred_update", "subjectId":"csj_test0", "kind":"vaccination", "label":"旧証明書", "issuedOn":null, "expiresOn":"2026-01-01", "verifiedAt":null, "archived":false, "updatedAt":"2026-10-01T00:00:00Z"})]);
+    *app.field.require_credential.lock().unwrap() = true;
+    let mut request = original;
+    request["confirmedCustomerId"] = json!(customer_id);
+    request["confirmedSubjectIds"] = json!(["csj_test0"]);
+    request["confirmedCredentialIds"] = json!(["cred_update"]);
+    request["credentialUpdates"] = json!([{"id":"cred_update","expectedUpdatedAt":"stale","label":"更新証明書","issuedOn":null,"expiresOn":"2027-01-01","verified":true}]);
+    let (status, staged) = app.post("/v1/pre-receptions", &request).await;
+    assert_eq!(status, StatusCode::CREATED, "{staged}");
+    let code = staged["code"].as_str().unwrap();
+    assert_eq!(
+        app.post(
+            &format!("/v1/pre-receptions/{code}/confirm"),
+            &json!({"reception": request})
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    request["credentialUpdates"][0]["expectedUpdatedAt"] = json!("2026-10-01T00:00:00Z");
+    *app.field.fail_after_membership_commit.lock().unwrap() = true;
+    assert_eq!(
+        app.post(
+            &format!("/v1/pre-receptions/{code}/confirm"),
+            &json!({"reception": request})
+        )
+        .await
+        .0,
+        StatusCode::BAD_GATEWAY
+    );
+    *app.field.fail_after_membership_commit.lock().unwrap() = false;
+    let (status, body) = app
+        .post(&format!("/v1/pre-receptions/{code}/recover"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(app.field.registrations.lock().unwrap().len(), 2);
+    let all = app.field.credentials.lock().unwrap();
+    assert_eq!(all.values().next().unwrap()[0]["label"], "更新証明書");
+    assert_eq!(all.values().next().unwrap()[0]["expiresOn"], "2027-01-01");
 }
 
 #[tokio::test]

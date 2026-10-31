@@ -57,6 +57,8 @@ pub struct ReceptionRequest {
     pub confirmed_credential_ids: Option<Vec<String>>,
     #[serde(default)]
     pub new_credentials: Vec<NewCredentialInput>,
+    #[serde(default)]
+    pub credential_updates: Vec<CredentialUpdateInput>,
 }
 
 /// Staff-entered document information. Dog index refers to the reception, not Field.
@@ -70,6 +72,17 @@ pub struct NewCredentialInput {
     pub expires_on: Option<String>,
     #[serde(default)]
     pub verified: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialUpdateInput {
+    pub id: String,
+    pub expected_updated_at: String,
+    pub label: String,
+    pub issued_on: Option<String>,
+    pub expires_on: Option<String>,
+    pub verified: Option<bool>,
 }
 
 /// The exact Field wording the guest reviewed, plus their answer.
@@ -186,6 +199,7 @@ pub struct ValidReception {
     pub confirmed_subject_ids: Option<Vec<Option<String>>>,
     pub confirmed_credential_ids: Option<Vec<String>>,
     pub new_credentials: Vec<NewCredentialInput>,
+    pub credential_updates: Vec<CredentialUpdateInput>,
 }
 
 #[derive(Debug, Serialize)]
@@ -312,6 +326,7 @@ fn validate_inner(request: ReceptionRequest, legacy: bool) -> Result<ValidRecept
         confirmed_subject_ids: request.confirmed_subject_ids,
         confirmed_credential_ids: request.confirmed_credential_ids,
         new_credentials: request.new_credentials,
+        credential_updates: request.credential_updates,
         total_amount,
     })
 }
@@ -653,6 +668,37 @@ pub(crate) async fn register_field_reception_for_pre_reception(
             ));
         }
     }
+    if !reception.credential_updates.is_empty() {
+        if pre_reception.is_none() || !state.config.field_credential_update_verified {
+            return Err(ApiError::invalid_reception(
+                "Field の証明書更新を確認できません。Field で更新してください。",
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for update in &reception.credential_updates {
+            let credential = membership_credentials.and_then(|values| {
+                values
+                    .iter()
+                    .find(|value| value.id == update.id && !value.archived)
+            });
+            if !seen.insert(&update.id)
+                || !chosen_credentials.contains(&update.id)
+                || credential.is_none_or(|value| {
+                    value.updated_at.as_deref() != Some(update.expected_updated_at.as_str())
+                })
+            {
+                return Err(ApiError::invalid_reception(
+                    "証明書の内容が変わりました。確認し直してください。",
+                ));
+            }
+            required(&update.label, "証明書名", MAX_NAME_LEN)
+                .map_err(ApiError::invalid_reception)?;
+            crate::reception_definition::validate_date(update.issued_on.as_deref())
+                .map_err(ApiError::invalid_reception)?;
+            crate::reception_definition::validate_date(update.expires_on.as_deref())
+                .map_err(ApiError::invalid_reception)?;
+        }
+    }
     let existing_subjects = membership.map(|value| value.subjects).unwrap_or_default();
     if membership_confirmation && existing_customer.is_some() {
         let choices = reception.confirmed_subject_ids.as_ref().ok_or_else(|| {
@@ -787,6 +833,13 @@ pub(crate) async fn register_field_reception_for_pre_reception(
         input["credentials"] = serde_json::json!(drafts);
         input["rejectDuplicateCredentials"] = serde_json::json!(true);
         input["rejectDuplicateSubjects"] = serde_json::json!(true);
+    }
+    if !reception.credential_updates.is_empty() {
+        input["updateExistingCredentials"] = serde_json::json!(reception.credential_updates.iter().map(|update| serde_json::json!({
+            "id":update.id, "expectedUpdatedAt":update.expected_updated_at, "label":update.label.trim(),
+            "issuedOn":update.issued_on.as_deref().filter(|value| !value.trim().is_empty()),
+            "expiresOn":update.expires_on.as_deref().filter(|value| !value.trim().is_empty()), "verified":update.verified,
+        })).collect::<Vec<_>>());
     }
     if !chosen_credentials.is_empty() {
         input["reuseExistingCredentialIds"] = serde_json::json!(chosen_credentials);

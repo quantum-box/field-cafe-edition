@@ -40,6 +40,8 @@ pub struct MembershipCredential {
     pub expires_on: Option<String>,
     pub verified_at: Option<String>,
     pub archived: bool,
+    #[serde(default)]
+    pub updated_at: Option<String>,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -48,6 +48,7 @@ pub struct RuntimeConfig {
     pub field_existing_subject_verified: bool,
     pub field_existing_credential_verified: bool,
     pub field_credential_guard_verified: bool,
+    pub field_credential_update_verified: bool,
     pub(crate) allowed_origins: Vec<String>,
 }
 
@@ -118,6 +119,11 @@ impl RuntimeConfig {
             field_credential_guard_verified: non_empty_var("FIELD_CAFE_CREDENTIAL_GUARD_VERIFIED")
                 .as_deref()
                 == Some("true"),
+            field_credential_update_verified: non_empty_var(
+                "FIELD_CAFE_CREDENTIAL_UPDATE_VERIFIED",
+            )
+            .as_deref()
+                == Some("true"),
             allowed_origins: parse_csv_list(non_empty_var("FIELD_CAFE_ALLOWED_ORIGINS")),
         })
     }
@@ -173,6 +179,7 @@ impl Default for RuntimeConfig {
             field_existing_subject_verified: false,
             field_existing_credential_verified: false,
             field_credential_guard_verified: false,
+            field_credential_update_verified: false,
             allowed_origins: Vec::new(),
         }
     }
