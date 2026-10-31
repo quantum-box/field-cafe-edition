@@ -1532,7 +1532,7 @@ button { border-radius: 0; }
 .table-visit-control p { line-height: 1.65; }
 .table-visit-form label { display: block; font-size: .875rem; margin-bottom: .4rem; }
 .table-visit-form > div, .table-visit-actions { display: flex; gap: .65rem; flex-wrap: wrap; }
-.table-visit-form input { flex: 1 1 16rem; min-width: 0; padding: .7rem; border: 1px solid #bbb6aa; border-radius: 6px; background: white; }
+.table-visit-form select { flex: 1 1 16rem; min-width: 0; padding: .7rem; border: 1px solid #bbb6aa; border-radius: 6px; background: white; }
 .table-visit-control button { padding: .65rem 1rem; border: 1px solid #bbb6aa; border-radius: 6px; background: white; cursor: pointer; }
 .table-visit-control button:disabled { opacity: .5; cursor: default; }
 .table-visit-result { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #dcd8ce; }
