@@ -4,7 +4,7 @@ import { fieldRequest, prepareFieldSession } from './field-client'
 import type { FieldSessionContext } from './field-backend'
 import { hashPublicToken, newSessionId, readSession, writeSession } from './session-store'
 import { orderSyncSecret } from './order-sync-config'
-import { PublicOrderApiError, requestJson, trimOrigin } from './upstream'
+import { fetchUpstream, PublicOrderApiError, requestJson, trimOrigin } from './upstream'
 
 type Action = 'join' | 'snapshot' | 'cart' | 'checkout' | 'checkout-record' | 'checkout-result' | 'checkout-rejected' | 'next' | 'leave' | 'events' | 'inspect' | 'end' | 'maintenance-freeze' | 'maintenance-thaw' | 'maintenance-retire'
 interface PendingOrder { key: string; session_ref: string; body: Record<string, unknown> }
@@ -63,7 +63,7 @@ export async function syncEvents(context: FieldSessionContext): Promise<Response
   const sync = context.stored.sync
   if (!sync) throw noGroup()
   const { url, init } = await transport(sync.tableId, 'events', await hashPublicToken(context.id), sync.visitId)
-  return fetch(url, init)
+  return fetchUpstream(url, init)
 }
 
 async function checkoutToken(context: FieldSessionContext, pending: PendingOrder): Promise<string> {
