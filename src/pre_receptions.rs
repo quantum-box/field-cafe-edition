@@ -40,6 +40,7 @@ use crate::{
     limits::{Limits, LIMITS},
     pricing::{self, Course},
     receptions::{self, CreateReceptionResponse, DogInput, OwnerInput, ReceptionRequest},
+    records::{self, ReceptionRecord, ReceptionRow, RECEPTION_SELECT},
     rules::{self, Rule},
     AppState,
 };
@@ -72,7 +73,8 @@ const MAX_CACHED_STORES: usize = 256;
 const DEFAULT_LIST_LIMIT: u32 = 100;
 
 const STATUS_PENDING: &str = "pending";
-const STATUS_CONFIRMED: &str = "confirmed";
+const STATUS_CONFIRMING: &str = "confirming";
+const STATUS_UNCERTAIN: &str = "uncertain";
 
 // ── 応答 ────────────────────────────────────────────────────────────────
 
@@ -139,6 +141,13 @@ pub struct PreReceptionSummary {
 #[serde(rename_all = "camelCase")]
 pub struct PreReceptionListResponse {
     pub pre_receptions: Vec<PreReceptionSummary>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreReceptionResult {
+    pub status: String,
+    pub reception: Option<ReceptionRecord>,
 }
 
 #[derive(Debug, FromRow)]
@@ -215,6 +224,12 @@ impl PreReceptionRow {
             dogs,
             confirmed_rules: serde_json::from_str(&self.confirmed_rules).unwrap_or_default(),
             field_consents: Vec::new(),
+            plan_id: None,
+            confirmed_customer_id: None,
+            confirmed_subject_ids: None,
+            confirmed_credential_ids: None,
+            new_credentials: Vec::new(),
+            credential_updates: Vec::new(),
         }
     }
 }
@@ -356,6 +371,17 @@ pub async fn create_pre_reception(
         ApiError::invalid_reception("受付内容を読み取れませんでした。入力内容をご確認ください。")
             .with_source(anyhow::Error::new(rejection))
     })?;
+    if request.plan_id.is_some()
+        || request.confirmed_customer_id.is_some()
+        || request.confirmed_subject_ids.is_some()
+        || request.confirmed_credential_ids.is_some()
+        || !request.new_credentials.is_empty()
+        || !request.credential_updates.is_empty()
+    {
+        return Err(ApiError::invalid_reception(
+            "会員プランは店頭でスタッフが確認します。",
+        ));
+    }
     let reception = receptions::validate(request).map_err(ApiError::invalid_reception)?;
 
     // 店舗の実在確認を先にする。存在しない店舗の予算を消費させない。
@@ -365,6 +391,47 @@ pub async fn create_pre_reception(
         .await?;
     state.public_reception.spend(&tenant_id)?;
 
+    let (code, expires_at, dog_count) = insert_pending(&state, &tenant_id, &reception).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(PreReceptionCreatedResponse {
+            status: STATUS_PENDING,
+            code,
+            store_name,
+            owner_name: reception.owner.name,
+            dog_count,
+            total_amount: reception.total_amount,
+            expires_at,
+        }),
+    ))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaffStagedReception {
+    pub code: String,
+}
+
+/// Stage a staff-entered reception before any Field mutation so an uncertain
+/// result can be found and recovered using the same durable confirmation path.
+pub async fn stage_staff_reception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    payload: Result<Json<ReceptionRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<StaffStagedReception>), ApiError> {
+    let Json(request) =
+        payload.map_err(|_| ApiError::invalid_reception("受付内容を読み取れませんでした。"))?;
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let reception = receptions::validate_dynamic(request).map_err(ApiError::invalid_reception)?;
+    let (code, _, _) = insert_pending(&state, credentials.tenant_id(), &reception).await?;
+    Ok((StatusCode::CREATED, Json(StaffStagedReception { code })))
+}
+
+async fn insert_pending(
+    state: &AppState,
+    tenant_id: &str,
+    reception: &receptions::ValidReception,
+) -> Result<(String, NaiveDateTime, u8), ApiError> {
     let now = clock::naive_now();
     let expires_at = now + PRE_RECEPTION_TTL;
     let dogs: Vec<PreReceptionDog> = reception
@@ -425,18 +492,7 @@ pub async fn create_pre_reception(
         }
     }
 
-    Ok((
-        StatusCode::CREATED,
-        Json(PreReceptionCreatedResponse {
-            status: STATUS_PENDING,
-            code,
-            store_name,
-            owner_name: reception.owner.name,
-            dog_count,
-            total_amount: reception.total_amount,
-            expires_at,
-        }),
-    ))
+    Ok((code, expires_at, dog_count))
 }
 
 /// 6桁の受付コード。`uuid` の乱数をそのまま使い、新しい依存を増やさない。
@@ -460,7 +516,7 @@ pub async fn list_pre_receptions(
     let credentials = resolve_credentials(&state, &headers).await?;
 
     let rows: Vec<PreReceptionRow> = sqlx::query_as(&format!(
-        "{PRE_RECEPTION_SELECT} WHERE tenant_id = ? AND status = ? AND expires_at > ?
+        "{PRE_RECEPTION_SELECT} WHERE tenant_id = ? AND ((status = ? AND expires_at > ?) OR status IN ('confirming', 'uncertain', 'recovering'))
          ORDER BY created_at DESC, id DESC LIMIT ?"
     ))
     .bind(credentials.tenant_id())
@@ -487,6 +543,47 @@ pub async fn get_pre_reception(
     let credentials = resolve_credentials(&state, &headers).await?;
     let row = load_pending(&state, credentials.tenant_id(), &code).await?;
     Ok(Json(row.into_summary()))
+}
+
+/// Resolve a previously staged operation without sending another Field write.
+pub async fn get_pre_reception_result(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Result<Json<PreReceptionResult>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let code = code.trim();
+    if !is_code(code) {
+        return Err(ApiError::bad_request("受付コードを確認してください。"));
+    }
+    let row: Option<(String, Option<u64>)> = sqlx::query_as(
+        "SELECT status, reception_id FROM pre_receptions WHERE tenant_id = ? AND code = ?",
+    )
+    .bind(credentials.tenant_id())
+    .bind(code)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (status, reception_id) =
+        row.ok_or_else(|| ApiError::not_found("この受付コードは見つかりません。"))?;
+    let reception = if status == "confirmed" {
+        let id = reception_id.ok_or_else(|| {
+            ApiError::conflict("受付記録を確認できません。管理者にお問い合わせください。")
+        })?;
+        let row: Option<ReceptionRow> = sqlx::query_as(&format!(
+            "{RECEPTION_SELECT} WHERE r.tenant_id = ? AND r.id = ?"
+        ))
+        .bind(credentials.tenant_id())
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+        let row = row.ok_or_else(|| {
+            ApiError::conflict("受付記録を確認できません。管理者にお問い合わせください。")
+        })?;
+        records::attach_dogs(&state.pool, vec![row]).await?.pop()
+    } else {
+        None
+    };
+    Ok(Json(PreReceptionResult { status, reception }))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -517,7 +614,7 @@ pub async fn confirm_pre_reception(
     let claimed = sqlx::query(
         "UPDATE pre_receptions SET status = ?, confirmed_at = ? WHERE id = ? AND status = ?",
     )
-    .bind(STATUS_CONFIRMED)
+    .bind(STATUS_CONFIRMING)
     .bind(clock::naive_now())
     .bind(pre_reception_id)
     .bind(STATUS_PENDING)
@@ -543,34 +640,42 @@ pub async fn confirm_pre_reception(
                 request.field_consents = input.field_consents;
             }
         }
+        let request_snapshot = serde_json::to_value(&request).map_err(ApiError::internal)?;
         let reception =
             receptions::validate_dynamic(request).map_err(ApiError::invalid_reception)?;
-        let customer =
-            receptions::register_field_reception(&state, credentials.as_field(), &reception)
-                .await?;
-        receptions::persist_with_retry(&state.pool, credentials.tenant_id(), &customer, &reception)
-            .await
+        let customer = receptions::register_field_reception_for_pre_reception(
+            &state,
+            credentials.as_field(),
+            &reception,
+            Some((pre_reception_id, credentials.tenant_id(), request_snapshot)),
+        )
+        .await?;
+        receptions::persist_with_retry_for_pre_reception(
+            &state.pool,
+            credentials.tenant_id(),
+            &customer,
+            &reception,
+            Some(pre_reception_id),
+        )
+        .await
     }
     .await;
 
     let record = match outcome {
         Ok(record) => record,
         Err(error) => {
-            // 受付にできなかったので、コードは使えるまま戻す。
-            sqlx::query("UPDATE pre_receptions SET status = ?, confirmed_at = NULL WHERE id = ?")
+            // Only a failure before the Field write began can be retried. Once
+            // sent, a missing response or local DB failure is ambiguous.
+            sqlx::query("UPDATE pre_receptions SET status = ?, confirmed_at = NULL WHERE id = ? AND tenant_id = ? AND status = ?")
                 .bind(STATUS_PENDING)
                 .bind(pre_reception_id)
+                .bind(credentials.tenant_id())
+                .bind(STATUS_CONFIRMING)
                 .execute(&state.pool)
                 .await?;
             return Err(error);
         }
     };
-
-    sqlx::query("UPDATE pre_receptions SET reception_id = ? WHERE id = ?")
-        .bind(record.reception_id)
-        .bind(pre_reception_id)
-        .execute(&state.pool)
-        .await?;
 
     Ok((
         StatusCode::CREATED,
@@ -607,6 +712,14 @@ async fn load_pending(
     let row = row.ok_or_else(|| {
         ApiError::not_found("この受付コードは見つかりません。番号をもう一度ご確認ください。")
     })?;
+    if row.status == STATUS_UNCERTAIN
+        || row.status == STATUS_CONFIRMING
+        || row.status == "recovering"
+    {
+        return Err(ApiError::conflict(
+            "事前受付の登録結果を確認中です。再登録せず、スタッフにお知らせください。",
+        ));
+    }
     if row.status != STATUS_PENDING {
         return Err(already_used());
     }
@@ -616,6 +729,175 @@ async fn load_pending(
         ));
     }
     Ok(row)
+}
+
+/// Staff-only recovery replays the exact Field payload saved before dispatch.
+/// A separate database lock serializes recoveries and is released on a crash.
+pub async fn recover_pre_reception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Result<(StatusCode, Json<CreateReceptionResponse>), ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let code = code.trim();
+    if !is_code(code) {
+        return Err(ApiError::bad_request("受付コードを確認してください。"));
+    }
+    let row: Option<(u64, Option<sqlx::types::Json<receptions::ConfirmationSnapshot>>)> = sqlx::query_as(
+        "SELECT id, confirmation_snapshot FROM pre_receptions WHERE tenant_id = ? AND code = ? AND status = 'uncertain'"
+    ).bind(credentials.tenant_id()).bind(code).fetch_optional(&state.pool).await?;
+    let (id, snapshot) = row.ok_or_else(|| {
+        ApiError::conflict("復旧できる事前受付がありません。受付状況を確認してください。")
+    })?;
+    let snapshot = snapshot
+        .ok_or_else(|| {
+            ApiError::conflict(
+                "復旧に必要な登録内容がありません。Field と受付履歴を確認してください。",
+            )
+        })?
+        .0;
+    if !snapshot.replay_safe || !state.config.field_membership_replay_verified {
+        return Err(ApiError::conflict("Field の安全な再送が確認できないため、自動復旧できません。Field と受付履歴を確認してください。"));
+    }
+    if snapshot
+        .field_input
+        .get("planIfAbsent")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+        && !state.config.field_plan_guard_verified
+    {
+        return Err(ApiError::conflict(
+            "Field のプラン重複防止を確認できないため、自動復旧できません。",
+        ));
+    }
+    if snapshot
+        .field_input
+        .get("updateExistingCredentials")
+        .is_some()
+        && !state.config.field_credential_update_verified
+    {
+        return Err(ApiError::conflict(
+            "Field の証明書更新を確認できないため、自動復旧できません。",
+        ));
+    }
+    if snapshot
+        .field_input
+        .get("rejectDuplicateCredentials")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+        && !state.config.field_credential_guard_verified
+    {
+        return Err(ApiError::conflict(
+            "Field の証明書の重複防止を確認できないため、自動復旧できません。",
+        ));
+    }
+    if snapshot
+        .field_input
+        .get("reuseExistingCredentialIds")
+        .is_some()
+        && !state.config.field_existing_credential_verified
+    {
+        return Err(ApiError::conflict(
+            "Field の登録済み証明書確認を利用できないため、自動復旧できません。",
+        ));
+    }
+    if snapshot
+        .field_input
+        .get("reuseExistingSubjectIds")
+        .is_some()
+        && !state.config.field_existing_subject_verified
+    {
+        return Err(ApiError::conflict(
+            "Field の登録済み愛犬確認を利用できないため、自動復旧できません。",
+        ));
+    }
+    if snapshot.field_input.get("reuseExistingPlanId").is_some()
+        && !state.config.field_existing_plan_verified
+    {
+        return Err(ApiError::conflict(
+            "Field の登録済みプラン確認を利用できないため、自動復旧できません。",
+        ));
+    }
+    if snapshot
+        .field_input
+        .get("rejectDuplicateSubjects")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+        && !state.config.field_subject_guard_verified
+    {
+        return Err(ApiError::conflict(
+            "Field の愛犬の重複防止を確認できないため、自動復旧できません。",
+        ));
+    }
+    let reception =
+        receptions::validate_dynamic(snapshot.request).map_err(ApiError::invalid_reception)?;
+    if reception.total_amount != snapshot.total_amount {
+        return Err(ApiError::conflict(
+            "受付時から料金設定が変わったため自動復旧できません。スタッフに確認してください。",
+        ));
+    }
+    if !snapshot
+        .field_input
+        .get("requestKey")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|key| key.starts_with("cafe-pre-") && key.len() <= 128)
+    {
+        return Err(ApiError::conflict(
+            "復旧用の登録キーがないため自動復旧できません。",
+        ));
+    }
+    let _permit = state
+        .pre_reception_recovery_limit
+        .acquire()
+        .await
+        .map_err(|_| ApiError::not_configured("事前受付の復旧を一時的に利用できません。"))?;
+    let mut recovery_lock = state.pool.begin().await?;
+    sqlx::query("INSERT INTO pre_reception_recovery_locks (tenant_id, pre_reception_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE pre_reception_id = VALUES(pre_reception_id)")
+        .bind(credentials.tenant_id()).bind(id).execute(&mut *recovery_lock).await?;
+    let still_uncertain: Option<(u64,)> = sqlx::query_as(
+        "SELECT id FROM pre_receptions WHERE id = ? AND tenant_id = ? AND status = 'uncertain'",
+    )
+    .bind(id)
+    .bind(credentials.tenant_id())
+    .fetch_optional(&state.pool)
+    .await?;
+    if still_uncertain.is_none() {
+        return Err(ApiError::conflict(
+            "事前受付の状態が変わりました。受付状況を確認してください。",
+        ));
+    }
+    let outcome = async {
+        let customer = receptions::finish_prepared_registration(
+            &state,
+            credentials.as_field(),
+            &reception,
+            snapshot.field_input,
+            snapshot.existing_customer,
+            snapshot.existing_subjects,
+            snapshot.custom_field_definitions,
+        )
+        .await?;
+        receptions::persist_with_retry_for_pre_reception(
+            &state.pool,
+            credentials.tenant_id(),
+            &customer,
+            &reception,
+            Some(id),
+        )
+        .await
+    }
+    .await;
+    recovery_lock.commit().await?;
+    match outcome {
+        Ok(record) => Ok((
+            StatusCode::CREATED,
+            Json(CreateReceptionResponse {
+                status: "accepted",
+                reception: record,
+            }),
+        )),
+        Err(error) => Err(error),
+    }
 }
 
 fn already_used() -> ApiError {
