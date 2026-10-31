@@ -20,6 +20,10 @@ spec:
         installCommand: npm --prefix ../../desktop ci
         command: npm --prefix ../../desktop run build
         outputDirectory: desktop/dist
+      d1Databases:
+        - binding: CANARY_DB
+          databaseName: fieldcafe-wfp-canary
+          migrationsDir: migrations
       envVars:
         - name: VITE_FIELD_CAFE_API_BASE_URL
           value: http://127.0.0.1:1
