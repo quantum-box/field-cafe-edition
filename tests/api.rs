@@ -1505,6 +1505,28 @@ async fn a_pre_reception_issues_a_code_and_writes_nothing_to_field() {
     assert!(listed["receptions"].as_array().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn public_pre_reception_allows_omitting_kana_but_still_validates_phone() {
+    let app = test_app!("pre_reception_optional_kana");
+    let mut request = reception("090-7000-0099", 1);
+    request["owner"]["nameKana"] = json!("");
+    let (status, body) = app
+        .post_anonymous(
+            &format!("{}/pre-receptions", public_reception_url(OPERATOR_ID)),
+            &request,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    request["owner"]["phone"] = json!("");
+    let (status, _) = app
+        .post_anonymous(
+            &format!("{}/pre-receptions", public_reception_url(OPERATOR_ID)),
+            &request,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 /// 公開経路でも、内容の検証は店頭端末と同じで、理由は日本語で返る。
 #[tokio::test]
 async fn the_phone_gets_the_same_japanese_validation_as_the_terminal() {

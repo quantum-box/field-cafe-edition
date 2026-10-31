@@ -351,14 +351,24 @@ pub fn list_limit(requested: Option<u32>) -> Result<u32, ApiError> {
 
 /// 受付内容の検証。エラーはそのまま来場者へ表示できる日本語にする。
 pub fn validate(request: ReceptionRequest) -> Result<ValidReception, String> {
-    validate_inner(request, true)
+    validate_inner(request, true, true)
+}
+
+/// The public form can collect kana, but staff can fill it in at confirmation
+/// when the tenant requires it. The public form keeps its phone and dog checks.
+pub fn validate_public(request: ReceptionRequest) -> Result<ValidReception, String> {
+    validate_inner(request, true, false)
 }
 
 pub fn validate_dynamic(request: ReceptionRequest) -> Result<ValidReception, String> {
-    validate_inner(request, false)
+    validate_inner(request, false, false)
 }
 
-fn validate_inner(request: ReceptionRequest, legacy: bool) -> Result<ValidReception, String> {
+fn validate_inner(
+    request: ReceptionRequest,
+    legacy: bool,
+    require_kana: bool,
+) -> Result<ValidReception, String> {
     let Some(total_amount) = pricing::amount_for(request.dogs.len()) else {
         return Err(format!(
             "ご利用いただけるのは愛犬{}頭です。頭数を選び直してください。",
@@ -366,7 +376,7 @@ fn validate_inner(request: ReceptionRequest, legacy: bool) -> Result<ValidRecept
         ));
     };
 
-    let owner = validate_owner(request.owner, legacy)?;
+    let owner = validate_owner(request.owner, legacy, require_kana)?;
     let dogs = request
         .dogs
         .into_iter()
@@ -390,9 +400,13 @@ fn validate_inner(request: ReceptionRequest, legacy: bool) -> Result<ValidRecept
     })
 }
 
-fn validate_owner(owner: OwnerInput, legacy: bool) -> Result<ValidOwner, String> {
+fn validate_owner(
+    owner: OwnerInput,
+    legacy: bool,
+    require_kana: bool,
+) -> Result<ValidOwner, String> {
     let name = required(&owner.name, "お名前", MAX_NAME_LEN)?;
-    let name_kana = if legacy {
+    let name_kana = if require_kana {
         required(&owner.name_kana, "ふりがな", MAX_NAME_LEN)?
     } else {
         optional(Some(&owner.name_kana), "ふりがな", MAX_NAME_LEN)?.unwrap_or_default()

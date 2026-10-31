@@ -360,8 +360,8 @@ pub async fn public_reception(
 
 /// `POST /v1/public/reception/{tenant_id}/pre-receptions` — 事前受付を預かる。
 ///
-/// 検証は店頭端末からの受付と同じ [`receptions::validate`] に通す。ここで通った
-/// 内容は、店頭で受付コードを入力したときにもう一度同じ検証を通る。
+/// 事前受付ではふりがなを任意とし、店舗が必須とする場合は店頭で補う。
+/// 店頭確定時には Field の最新の受付設定で再検証する。
 pub async fn create_pre_reception(
     State(state): State<AppState>,
     Path(tenant_id): Path<String>,
@@ -382,7 +382,7 @@ pub async fn create_pre_reception(
             "会員プランは店頭でスタッフが確認します。",
         ));
     }
-    let reception = receptions::validate(request).map_err(ApiError::invalid_reception)?;
+    let reception = receptions::validate_public(request).map_err(ApiError::invalid_reception)?;
 
     // 店舗の実在確認を先にする。存在しない店舗の予算を消費させない。
     let store_name = state

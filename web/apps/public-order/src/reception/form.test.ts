@@ -9,8 +9,9 @@ describe('the reception form checks the same things the API does', () => {
   it('names the owner field that is still missing', () => {
     expect(validateOwner(EMPTY_OWNER, LIMITS)).toBe('お名前を入力してください。')
     expect(validateOwner({ ...EMPTY_OWNER, name: '山田 花子' }, LIMITS)).toBe(
-      'ふりがなを入力してください。',
+      '電話番号を入力してください。',
     )
+    expect(validateOwner({ ...EMPTY_OWNER, name: '山田 花子', phone: '090-1234-5678' }, LIMITS)).toBeNull()
   })
 
   it('reads the phone digit range from the limits the API sent', () => {

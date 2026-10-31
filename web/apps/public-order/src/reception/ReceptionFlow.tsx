@@ -247,8 +247,9 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
                 <input autoComplete="name" value={owner.name} onChange={(event) => updateOwner('name', event.target.value)} placeholder="山田 花子" />
               </label>
               <label className="rc-field">
-                <span>ふりがな <b>必須</b></span>
+                <span>ふりがな <em>任意</em></span>
                 <input value={owner.nameKana} onChange={(event) => updateOwner('nameKana', event.target.value)} placeholder="やまだ はなこ" />
+                <small>店舗でお伺いする場合があります。</small>
               </label>
               <label className="rc-field">
                 <span>電話番号 <b>必須</b></span>
