@@ -34,7 +34,7 @@ it('authenticates the server and replaces forged headers with verified membershi
   expect(init.headers.get('X-Order-Visit')).toBe(visit)
   expect(JSON.stringify([...init.headers])).not.toContain('private-field-token')
 })
-it.each(['/checkout-result', '/end', '/inspect', '/invite', '/join', '/../internal'])('does not expose privileged or retired route %s', async path => {
+it.each(['/checkout-result', '/checkout-rejected', '/end', '/inspect', '/invite', '/join', '/../internal'])('does not expose privileged or retired route %s', async path => {
   const fetch = vi.fn(); vi.stubGlobal('fetch', fetch)
   const result = await proxyOrderRequest(new Request(`https://cafe.test/api/order/group${path}`, {
     method: 'POST', headers: { Origin: 'https://cafe.test' },
