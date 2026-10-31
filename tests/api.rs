@@ -45,6 +45,7 @@ const OTHER_OPERATOR_ID: &str = "tn_01other0store000000000000";
 struct FieldStub {
     customers: Arc<Mutex<Vec<Value>>>,
     registrations: Arc<Mutex<Vec<Value>>>,
+    receipts: Arc<Mutex<std::collections::HashMap<String, (Value, Value)>>>,
     subjects: Arc<Mutex<std::collections::HashMap<String, Vec<Value>>>>,
     fail_membership: Arc<Mutex<bool>>,
     fail_after_membership_commit: Arc<Mutex<bool>>,
@@ -206,6 +207,16 @@ async fn stub_register_membership(
     if stub.failing() || *stub.fail_membership.lock().unwrap() {
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
+    let key = body["requestKey"].as_str().map(str::to_owned);
+    if let Some(key) = key.as_ref() {
+        if let Some((original, response)) = stub.receipts.lock().unwrap().get(key) {
+            return if original == &body {
+                Ok(Json(response.clone()))
+            } else {
+                Err(StatusCode::CONFLICT)
+            };
+        }
+    }
     let customer = if let Some(id) = body["customerId"].as_str() {
         stub.all()
             .into_iter()
@@ -240,11 +251,19 @@ async fn stub_register_membership(
         subject["archived"] = json!(false);
         subjects.push(subject);
     }
+    let response =
+        json!({"customer": customer, "subjects": subjects, "registrationRequestKey": key});
+    if let Some(key) = key {
+        stub.receipts
+            .lock()
+            .unwrap()
+            .insert(key, (body.clone(), response.clone()));
+    }
     stub.registrations.lock().unwrap().push(body);
     if *stub.fail_after_membership_commit.lock().unwrap() {
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
-    Ok(Json(json!({"customer": customer, "subjects": subjects})))
+    Ok(Json(response))
 }
 
 async fn start_field_stub() -> (SocketAddr, FieldStub) {
@@ -483,11 +502,13 @@ async fn setup(name: &str) -> Option<TestApp> {
 
     let (field_address, field) = start_field_stub().await;
     let auth_address = start_auth_stub().await;
+    let mut config = RuntimeConfig::for_upstreams(
+        format!("http://{field_address}"),
+        format!("http://{auth_address}"),
+    );
+    config.field_membership_replay_verified = true;
     let state = AppState::new(
-        RuntimeConfig::for_upstreams(
-            format!("http://{field_address}"),
-            format!("http://{auth_address}"),
-        ),
+        config,
         FieldClient::new(format!("http://{field_address}")).expect("client should build"),
         TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
         pool.clone(),
@@ -1338,6 +1359,10 @@ async fn the_terminal_side_of_pre_receptions_requires_signing_in() {
         .post_anonymous("/v1/pre-receptions/123456/confirm", &json!({}))
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = app
+        .post_anonymous("/v1/pre-receptions/123456/recover", &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 /// Field の結果が不明な場合は、同じコードを再送して二重登録しない。
@@ -1370,6 +1395,11 @@ async fn a_failed_field_confirmation_is_not_automatically_retried() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(body["message"].as_str().unwrap().contains("再登録せず"));
+    let (status, body) = app
+        .post(&format!("/v1/pre-receptions/{code}/recover"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(app.field.count(), 1);
 }
 
 #[tokio::test]
@@ -1430,6 +1460,74 @@ async fn lost_field_response_after_commit_cannot_duplicate_registration() {
     .await
     .unwrap();
     assert_eq!(row, ("uncertain".into(), None));
+    let (status, recovered) = app
+        .post(&format!("/v1/pre-receptions/{code}/recover"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{recovered}");
+    assert_eq!(app.field.count(), 1);
+    assert_eq!(app.field.registrations.lock().unwrap().len(), 1);
+    let row: (String, Option<u64>, Option<Value>) = sqlx::query_as("SELECT status, reception_id, confirmation_snapshot FROM pre_receptions WHERE tenant_id = ? AND code = ?")
+        .bind(OPERATOR_ID).bind(&code).fetch_one(&app.pool).await.unwrap();
+    assert_eq!(row.0, "confirmed");
+    assert!(row.1.is_some());
+    assert!(row.2.is_none(), "completed snapshots must be cleared");
+}
+
+#[tokio::test]
+async fn concurrent_recovery_creates_only_one_local_reception() {
+    let app = test_app!("pre_reception_concurrent_recovery");
+    let code = app
+        .pre_register(OPERATOR_ID, &reception("090-7000-0108", 1))
+        .await;
+    *app.field.fail_after_membership_commit.lock().unwrap() = true;
+    let path = format!("/v1/pre-receptions/{code}");
+    assert_eq!(
+        app.post(&format!("{path}/confirm"), &json!({})).await.0,
+        StatusCode::BAD_GATEWAY
+    );
+    *app.field.fail_after_membership_commit.lock().unwrap() = false;
+    let recover_path = format!("{path}/recover");
+    let empty = json!({});
+    let (a, b) = tokio::join!(
+        app.post(&recover_path, &empty),
+        app.post(&recover_path, &empty)
+    );
+    assert_eq!(
+        usize::from(a.0 == StatusCode::CREATED) + usize::from(b.0 == StatusCode::CREATED),
+        1
+    );
+    assert_eq!(app.field.count(), 1);
+    assert_eq!(app.field.registrations.lock().unwrap().len(), 1);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receptions WHERE tenant_id = ?")
+        .bind(OPERATOR_ID)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn recovery_rejects_unverified_field_at_original_dispatch() {
+    let app = test_app!("pre_reception_unverified_field");
+    let code = app
+        .pre_register(OPERATOR_ID, &reception("090-7000-0109", 1))
+        .await;
+    *app.field.fail_after_membership_commit.lock().unwrap() = true;
+    assert_eq!(
+        app.post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+            .await
+            .0,
+        StatusCode::BAD_GATEWAY
+    );
+    *app.field.fail_after_membership_commit.lock().unwrap() = false;
+    sqlx::query("UPDATE pre_receptions SET confirmation_snapshot = JSON_SET(confirmation_snapshot, '$.replaySafe', false) WHERE tenant_id = ? AND code = ?")
+        .bind(OPERATOR_ID).bind(&code).execute(&app.pool).await.unwrap();
+    let (status, _) = app
+        .post(&format!("/v1/pre-receptions/{code}/recover"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(app.field.count(), 1);
+    assert_eq!(app.field.registrations.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

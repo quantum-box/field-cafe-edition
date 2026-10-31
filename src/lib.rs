@@ -138,6 +138,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             "/v1/pre-receptions/{code}/confirm",
             post(pre_receptions::confirm_pre_reception),
         )
+        .route(
+            "/v1/pre-receptions/{code}/recover",
+            post(pre_receptions::recover_pre_reception),
+        )
         // What a guest sees on their phone, and what a staff member taps.
         .route("/v1/menu", get(menu::get_menu))
         // Sizes and toppings behind one item, read when it is tapped.

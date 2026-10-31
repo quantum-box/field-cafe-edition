@@ -551,9 +551,11 @@ struct MembershipConsentItems {
 pub struct CustomerMembership {
     pub customer: Customer,
     pub subjects: Vec<MembershipSubject>,
+    #[serde(default, rename = "registrationRequestKey")]
+    pub registration_request_key: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MembershipSubject {
     pub id: String,
