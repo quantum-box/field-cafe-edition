@@ -2,7 +2,7 @@ apiVersion: apps.tachy.one/v1alpha
 kind: CloudApps
 metadata:
   name: fieldcafe-wfp-canary
-  tenantId: tn_01m167tsq19ahrck76410d213n
+  tenantId: tn_01ks18jhh1xvggktfzjx5jqsen
 spec:
   apps:
     - name: fieldcafe-wfp-canary
