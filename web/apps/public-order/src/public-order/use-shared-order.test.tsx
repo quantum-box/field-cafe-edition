@@ -47,3 +47,14 @@ it('stops updates and reconnects after the server ends membership', async () => 
   expect(fetch).toHaveBeenCalledTimes(1)
   unmount(); vi.useRealTimers()
 })
+it('rejects checkout when another diner changed the cart during availability refresh', async () => {
+  const initial = { revision: 0, cart: {}, pending: false, order: null, members: 2, closed: false }
+  const fetch = vi.fn().mockResolvedValue(Response.json(initial))
+  vi.stubGlobal('fetch', fetch); vi.stubGlobal('WebSocket', Socket)
+  const { result, unmount } = renderHook(() => useSharedOrder(true, 'test'))
+  await waitFor(() => expect(result.current.snapshot?.revision).toBe(0))
+  await act(async () => { Socket.current.onmessage?.({ data: JSON.stringify({ ...initial, revision: 1 }) }) })
+  await expect(result.current.checkout('', 0)).rejects.toThrow('カートが変更')
+  expect(fetch).toHaveBeenCalledTimes(1)
+  unmount()
+})

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { createTableQr, endTableVisitById, inspectTableVisitById, listPhysicalOrderStores, listTableQrs, maintainTableQr, tableQrUrl, type CreatedTableQr, type PhysicalOrderStore, type TableQr, type TableVisit } from './api'
 import { useCurrentStore } from './auth/useCurrentStore'
+import StoreOrderingSettingsEditor from './StoreOrderingSettingsEditor'
 
 export default function TableQrAdmin() {
   const store = useCurrentStore()
@@ -89,6 +90,7 @@ export default function TableQrAdmin() {
       <label>卓番号<input value={number} onChange={event => setNumber(event.target.value)} required /></label>
       <button type="submit" disabled={busy}>QRを発行</button>
     </form>
+    {physicalStoreId && <StoreOrderingSettingsEditor key={physicalStoreId} storeId={physicalStoreId} />}
     {error && <p role="alert" className="step-error">{error}</p>}{message && <p role="status">{message}</p>}
     {created && <div className="qr-print-sheet"><h2>{created.storeName} · {created.tableName}</h2>
       <QRCodeSVG value={tableQrUrl(created.publicToken)} size={256} level="M" title={`${created.tableName}の卓上QR`} />
@@ -97,6 +99,7 @@ export default function TableQrAdmin() {
     <h2>卓の一覧</h2><ul>{entries.map(entry => <li key={entry.id}>
       <strong>{entry.storeName} · {entry.tableName ?? entry.tableNumber ?? '卓'}</strong> {entry.enabled ? '有効' : '停止中'}
       {!entry.storeId && <p role="status">この QR は物理店舗に紐付いていません。利用を終了して停止し、店舗を選んで新しい QR を発行してください。</p>}
+      {entry.storeId && !entry.requireStoreOrderingSettings && <p role="status">この QR は店舗の受付停止・営業時間に連動しません。利用を終了して停止し、新しい QR を発行してください。</p>}
       <button type="button" disabled={busy || !entry.enabled} onClick={() => void inspect(entry)}>利用状況を確認</button>
       <button type="button" disabled={busy || !entry.enabled} onClick={() => setMaintenance({ entry, action: 'reissue' })}>QRを再発行</button>
       <button type="button" disabled={busy || !entry.enabled} onClick={() => setMaintenance({ entry, action: 'stop' })}>QRを停止</button>

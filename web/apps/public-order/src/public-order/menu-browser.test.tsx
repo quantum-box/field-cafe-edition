@@ -32,3 +32,11 @@ it('prevents mutations while a shared operation is pending', () => {
   expect(screen.getByRole('button', { name: 'カフェラテを1つ追加' })).toBeDisabled()
   expect(screen.getByRole('button', { name: 'カフェラテを1つ減らす' })).toBeDisabled()
 })
+
+it('shows a sold-out product and prevents adding it while allowing removal', () => {
+  const unavailable = [{ ...groups[0], items: [{ ...groups[0].items[0], orderable: false }] }]
+  render(<MenuStep {...props} groups={unavailable} cart={changeLineQuantity({}, 'coffee', 1)} />)
+  expect(screen.getByText('売切れ')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'カフェラテを1つ追加' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'カフェラテを1つ減らす' })).toBeEnabled()
+})

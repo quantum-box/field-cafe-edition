@@ -297,9 +297,18 @@ export interface TableQr {
   tableNumber: string | null
   mode: string
   enabled: boolean
+  requireStoreOrderingSettings?: boolean
 }
 export interface CreatedTableQr extends TableQr { publicToken: string }
 export interface PhysicalOrderStore { id: string; name: string }
+export interface OrderingInterval { weekday: number; start_minute: number; end_minute: number }
+export interface StoreOrderingSettings { paused: boolean; timezone: string; intervals: OrderingInterval[]; revision: number }
+export function getStoreOrderingSettings(storeId: string): Promise<StoreOrderingSettings | null> {
+  return request(`/v1/order-stores/${encodeURIComponent(storeId)}/ordering-settings`)
+}
+export function putStoreOrderingSettings(storeId: string, settings: Omit<StoreOrderingSettings, 'revision'> & { expected_revision: number }): Promise<StoreOrderingSettings> {
+  return request(`/v1/order-stores/${encodeURIComponent(storeId)}/ordering-settings`, { method: 'PUT', body: JSON.stringify(settings) })
+}
 export function listPhysicalOrderStores(): Promise<PhysicalOrderStore[]> { return request('/v1/order-stores') }
 export function listTableQrs(): Promise<TableQr[]> { return request('/v1/table-qrs') }
 export function createTableQr(input: { storeId: string; tableName: string; tableNumber: string }): Promise<CreatedTableQr> {

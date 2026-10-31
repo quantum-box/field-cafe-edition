@@ -7,6 +7,7 @@ export interface OrderEntryPoint {
   idleTimeoutSecs: number
   idleWarningSecs: number
   sessionTtlSecs: number
+  orderingStatus?: 'open' | 'paused' | 'outside_hours' | 'unconfigured' | 'unavailable' | 'unmanaged'
 }
 
 export interface MenuCategory {
@@ -20,6 +21,8 @@ export interface MenuItem {
   description: string | null
   price: number
   categoryId: string | null
+  /** Explicit false means the current stock cannot be ordered. */
+  orderable?: boolean
 }
 
 export interface Menu {
