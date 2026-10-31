@@ -68,7 +68,7 @@ async function readJson(response: Response): Promise<unknown> {
   try {
     return JSON.parse(body) as unknown
   } catch {
-    throw new PublicOrderApiError(502, 'invalid_upstream_response', `検証: HTTP ${response.status} ${response.headers.get('content-type') ?? 'unknown'}`)
+    throw new PublicOrderApiError(502, 'invalid_upstream_response', `検証: HTTP ${response.status} ${response.headers.get('content-type') ?? 'unknown'} ${body.slice(0, 120)}`)
   }
 }
 
