@@ -34,6 +34,7 @@ pub mod reception_membership;
 pub mod receptions;
 pub mod records;
 pub mod rules;
+pub mod table_qr;
 
 use std::time::Duration;
 
@@ -163,6 +164,7 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             "/v1/menu/items/{item_id}/selections",
             get(menu::get_menu_item_selections),
         )
+        .route("/v1/table-qrs", get(table_qr::list).post(table_qr::create))
         .route("/v1/orders", get(orders::list_orders))
         .route("/v1/orders", post(orders::place_order))
         .route("/v1/orders/{order_id}", get(orders::get_order))

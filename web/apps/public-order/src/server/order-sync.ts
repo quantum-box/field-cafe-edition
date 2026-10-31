@@ -6,7 +6,7 @@ import { hashPublicToken, newSessionId, readSession, writeSession } from './sess
 import { orderSyncSecret } from './order-sync-config'
 import { fetchUpstream, PublicOrderApiError, requestJson, trimOrigin } from './upstream'
 
-type Action = 'join' | 'snapshot' | 'cart' | 'checkout' | 'checkout-record' | 'checkout-result' | 'next' | 'leave' | 'events' | 'inspect' | 'end'
+type Action = 'join' | 'snapshot' | 'cart' | 'checkout' | 'checkout-record' | 'checkout-result' | 'next' | 'leave' | 'events' | 'inspect' | 'end' | 'maintenance-freeze' | 'maintenance-thaw' | 'maintenance-retire'
 interface PendingOrder { key: string; session_ref: string; body: Record<string, unknown> }
 interface CheckoutRecord { pending: PendingOrder | null; order: Record<string, unknown> | null; revision: number }
 const HEX_64 = /^[a-f0-9]{64}$/u
@@ -36,7 +36,7 @@ async function transport(table: string, action: Action, member: string, visit: s
   } satisfies RequestInit }
 }
 
-export async function tableControl<T>(table: string, action: 'inspect' | 'end', visit = '', body?: unknown): Promise<T> {
+export async function tableControl<T>(table: string, action: 'inspect' | 'end' | 'maintenance-freeze' | 'maintenance-thaw' | 'maintenance-retire', visit = '', body?: unknown): Promise<T> {
   const { url, init } = await transport(table, action, '', visit, body)
   return await requestJson(url, { ...init, signal: AbortSignal.timeout(15_000) }) as T
 }

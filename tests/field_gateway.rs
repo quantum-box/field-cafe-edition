@@ -68,6 +68,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             post(stub_advance),
         )
         .route(
+            "/v1/field/order-entry-points",
+            get(stub_table_qrs).post(stub_create_table_qr),
+        )
+        .route(
             "/v1/order/products",
             get(stub_menu_items).post(stub_create_menu_item),
         )
@@ -105,6 +109,32 @@ fn record(state: &StubState, headers: &HeaderMap, path: &str, body: Value) {
             .map(str::to_owned),
         body,
     });
+}
+
+async fn stub_table_qrs(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        "/v1/field/order-entry-points",
+        Value::Null,
+    );
+    Json(json!([
+        {"id":"poe_test", "store_name":"本店", "table_name":"窓際", "table_number":"5", "mode":"qr", "enabled":true, "public_token":"must-not-leak"},
+        {"id":"poe_kiosk", "store_name":"本店", "table_name":null, "table_number":null, "mode":"kiosk", "enabled":true}
+    ]))
+}
+async fn stub_create_table_qr(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    record(&state, &headers, "/v1/field/order-entry-points", body);
+    (
+        StatusCode::CREATED,
+        Json(
+            json!({"id":"poe_new", "store_name":"本店", "table_name":"窓際", "table_number":"5", "mode":"qr", "enabled":true, "public_token":"one-time-token"}),
+        ),
+    )
 }
 
 async fn stub_products(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
@@ -490,6 +520,31 @@ async fn call(address: SocketAddr, method: &str, path: &str, body: Option<Value>
     let status = response.status().as_u16();
     let body = response.json::<Value>().await.unwrap_or(Value::Null);
     (status, body)
+}
+
+#[tokio::test]
+async fn table_qrs_require_staff_and_only_creation_returns_the_token() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, body) = call(field, "GET", "/v1/table-qrs", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body.as_array().unwrap().len(), 1);
+    assert_eq!(body[0]["tableName"], "窓際");
+    assert!(body[0].get("publicToken").is_none());
+    let list = seen.recv().await.unwrap();
+    assert_eq!(list.authorization.as_deref(), Some("Bearer staff-token"));
+    assert_eq!(list.operator_id.as_deref(), Some(OPERATOR_ID));
+    let (status, body) = call(
+        field,
+        "POST",
+        "/v1/table-qrs",
+        Some(json!({"storeName":"本店", "tableName":"窓際", "tableNumber":"5"})),
+    )
+    .await;
+    assert_eq!(status, 201);
+    assert_eq!(body["publicToken"], "one-time-token");
+    let created = seen.recv().await.unwrap();
+    assert_eq!(created.body["mode"], "qr");
+    assert_eq!(created.body["table_number"], "5");
 }
 
 #[tokio::test]

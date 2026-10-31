@@ -1,7 +1,7 @@
 /** Tenant-scoped console routes. The URL owns the active tenant and view. */
 import { useEffect, useSyncExternalStore } from 'react'
 
-export type View = 'home' | 'order' | 'reception' | 'staff-order' | 'queue' | 'menu' | 'customers'
+export type View = 'home' | 'order' | 'reception' | 'staff-order' | 'queue' | 'table-qrs' | 'menu' | 'customers'
 
 /** 画面と URL の対応。この表が唯一の出所で、リンクも復元もここを読む。 */
 export const VIEW_PATHS: Record<View, string> = {
@@ -10,6 +10,7 @@ export const VIEW_PATHS: Record<View, string> = {
   reception: '/reception',
   'staff-order': '/staff-order',
   queue: '/queue',
+  'table-qrs': '/table-qrs',
   menu: '/menu',
   customers: '/customers',
 }
@@ -21,6 +22,7 @@ export const VIEW_TITLES: Record<View, string> = {
   reception: 'ドッグラン受付',
   'staff-order': '注文入力',
   queue: '注文状況',
+  'table-qrs': '卓上 QR',
   menu: 'メニュー管理',
   customers: '顧客管理',
 }
@@ -34,7 +36,7 @@ export const VIEW_TITLES: Record<View, string> = {
  */
 export const GUEST_VIEWS: View[] = ['order', 'reception']
 
-export const STAFF_VIEWS: View[] = ['home', 'staff-order', 'queue', 'menu', 'customers']
+export const STAFF_VIEWS: View[] = ['home', 'staff-order', 'queue', 'table-qrs', 'menu', 'customers']
 
 export function isGuestView(view: View): boolean {
   return GUEST_VIEWS.includes(view)
