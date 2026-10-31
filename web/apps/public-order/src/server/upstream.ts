@@ -68,7 +68,7 @@ async function readJson(response: Response): Promise<unknown> {
   try {
     return JSON.parse(body) as unknown
   } catch {
-    throw new PublicOrderApiError(502, 'invalid_upstream_response', '注文サービスの応答を読み取れません。')
+    throw new PublicOrderApiError(502, 'invalid_upstream_response', `検証 HTTP ${response.status}: ${body.slice(0, 120)}`)
   }
 }
 
@@ -91,7 +91,12 @@ export async function requestJson(
   }
 
   onResponse?.(response)
-  const body = await readJson(response)
+  let body: unknown
+  try { body = await readJson(response) }
+  catch (error) {
+    if (error instanceof PublicOrderApiError) throw new PublicOrderApiError(error.status, error.code, `${new URL(url).hostname}: ${error.message}`)
+    throw error
+  }
   if (!response.ok) {
     throw new PublicOrderApiError(
       response.status,

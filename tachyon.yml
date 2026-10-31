@@ -140,13 +140,19 @@ spec:
         production: {}
         preview:
           envVars:
+            - name: TACHYON_FIELD_API_BASE_URL
+              value: https://tachyon-field-api.txcloud.app
+            - name: FIELD_CAFE_API_BASE_URL
+              value: http://127.0.0.1:1
+            - name: FIELD_CAFE_PLATFORM_ID
+              value: tn_01hjjn348rn3t49zz6hvmfq67p
             - name: ORDER_SYNC_SECRET
               type: credential
               valueFrom:
-                secret: fieldcafe/ORDER_SYNC_PREVIEW_SECRET
+                secret: fieldcafe/ORDER_SYNC_SECRET
             # 同一PR専用BFFの配備を確認するまでは既存の注文経路を使う。
             - name: ORDER_BFF_BASE_URL
-              value: disabled
+              value: https://fieldcafe-order-bff.txcloud.app
       envVars:
         - name: ORDER_STAFF_ORIGINS
           value: https://fieldcafe-console.txcloud.app,tauri://localhost,http://tauri.localhost
