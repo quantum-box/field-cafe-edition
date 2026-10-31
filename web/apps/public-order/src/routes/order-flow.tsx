@@ -303,6 +303,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
         <div>
           <p className="eyebrow">Field Cafe</p>
           <p className="location-label">{entryLabel(entry)}</p>
+          {entry.orderingStatus && !['open', 'unmanaged'].includes(entry.orderingStatus) && <p role="status">{entry.orderingStatus === 'outside_hours' ? '画面を開いた時点では注文受付時間外です。' : '画面を開いた時点では注文を受け付けていません。'} 最新の状況はスタッフにご確認ください。</p>}
         </div>
         <span className="mode-badge">{isKiosk ? '店頭端末' : 'スマホ注文'}</span>
       </header>

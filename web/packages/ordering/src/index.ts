@@ -7,6 +7,7 @@ export interface OrderEntryPoint {
   idleTimeoutSecs: number
   idleWarningSecs: number
   sessionTtlSecs: number
+  orderingStatus?: 'open' | 'paused' | 'outside_hours' | 'unconfigured' | 'unavailable' | 'unmanaged'
 }
 
 export interface MenuCategory {
