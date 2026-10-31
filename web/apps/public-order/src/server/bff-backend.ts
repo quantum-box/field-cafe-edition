@@ -23,7 +23,9 @@ export function bffOrderingBackend(): OrderingBackend {
       if (!context.stored.sync) return true
       try { await syncRequest(context, 'snapshot'); return true }
       catch (error) {
-        if (error instanceof PublicOrderApiError && [401, 403].includes(error.status)) return false
+        if (error instanceof PublicOrderApiError && [401, 403].includes(error.status)) {
+          throw new PublicOrderApiError(409, 'visit_ended', 'この卓の利用が終了しました。')
+        }
         throw error
       }
     },

@@ -23,6 +23,7 @@ export type {
 
 export interface BootstrapData {
   realtime?: boolean
+  visitEnded?: boolean
   entry: OrderEntryPoint
 }
 

@@ -24,7 +24,8 @@ Staff end the visit after payment and departure from the order queue. The UI
 first asks Field's authenticated QR resolution endpoint to verify the selected
 operator owns the QR, then ends that exact visit. A stale screen cannot end the
 next visit, uncertain checkout prevents ending, and old members cannot access
-the next group. A fixed QR is a reusable entry capability; the visit boundary is
+the next group. Reloading an ended visit keeps the ended screen; joining again
+requires the guest to choose the new-order action. A fixed QR is a reusable entry capability; the visit boundary is
 an explicit staff action, not automatic detection of who is sitting at a table.
 
 ## Local verification
