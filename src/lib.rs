@@ -135,6 +135,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             get(pre_receptions::get_pre_reception),
         )
         .route(
+            "/v1/pre-receptions/{code}/result",
+            get(pre_receptions::get_pre_reception_result),
+        )
+        .route(
             "/v1/pre-receptions/{code}/confirm",
             post(pre_receptions::confirm_pre_reception),
         )

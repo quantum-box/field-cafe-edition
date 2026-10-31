@@ -390,6 +390,10 @@ export function fetchPreReception(code: string, signal?: AbortSignal): Promise<P
   return request<PreReceptionSummary>(`/v1/pre-receptions/${encodeURIComponent(code)}`, { signal })
 }
 
+export function fetchPreReceptionResult(code: string): Promise<{ status: string; reception: ReceptionRecord | null }> {
+  return request(`/v1/pre-receptions/${encodeURIComponent(code)}/result`)
+}
+
 /**
  * 受付コードを受付にする。このときに Field の台帳への登録と受付番号の採番が
  * 起きる。応答は `createReception` と同じ形。

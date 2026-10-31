@@ -397,6 +397,34 @@ test('stages direct staff certificate registration and retains the code if confi
   expect(stages).toBe(1)
 })
 
+test('restores a completed receipt after a lost confirmation response without another write', async () => {
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/pre-receptions\/123456\/result$/, (_url, init) => {
+    expect(init?.method ?? 'GET').toBe('GET')
+    return json({ status: 'confirmed', reception: RECEPTION })
+  }])
+  mockApi(routes)
+  selectStore({ id: 'tn_test', name: 'テスト店舗' })
+  window.localStorage.setItem('field-cafe.pending-staff.tn_test', '123456')
+  await renderConnected()
+  fireEvent.click(await screen.findByRole('button', { name: '受付結果を確認' }))
+  expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
+  expect(window.localStorage.getItem('field-cafe.pending-staff.tn_test')).toBeNull()
+})
+
+test('a different device can retrieve an already confirmed receipt by code', async () => {
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/pre-receptions\/123456$/, () => json({ message: '受付済みです' }, 409)])
+  routes.unshift([/\/v1\/pre-receptions\/123456\/result$/, () => json({ status: 'confirmed', reception: RECEPTION })])
+  mockApi(routes)
+  selectStore({ id: 'tn_test', name: 'テスト店舗' })
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '123456' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
+})
+
 test('direct staff reception stages a free plan and clears the recovery code on success', async () => {
   let confirmed: { reception?: { planId?: string } } | undefined
   const routes = defaultRoutes()
