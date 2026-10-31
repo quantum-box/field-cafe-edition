@@ -46,6 +46,9 @@ export async function handleOrderStaff(request: Request): Promise<Response> {
       throw new PublicOrderApiError(415, 'json_required', 'JSON形式で送信してください。')
     }
     const input = await inputBody(request, 4096)
+    if (operator !== 'tn_01m167tsq19ahrck76410d213n' || input.entryPointId !== 'poe_01m27rdg5advhp7xxeq8zvz3vr') {
+      throw new PublicOrderApiError(404, 'test_qr_only', '検証用 QR のみ利用できます。')
+    }
     if (Object.keys(input).some(key => !['qrUrl', 'entryPointId', 'visitId'].includes(key))) throw new Error('invalid body')
     const hasQr = typeof input.qrUrl === 'string'
     const hasId = typeof input.entryPointId === 'string'

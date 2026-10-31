@@ -17,6 +17,9 @@ export async function fieldRequest(path: string, init: RequestInit = {}, token?:
 export async function prepareFieldSession(publicToken: string): Promise<{
   stored: StoredSession; entry: OrderEntryPoint; ttlSecs: number
 }> {
+  if (await hashPublicToken(publicToken) !== '952f1ef14b2621bef3c492927a3d3e5413ffd42c3f99fb291a4c1c01b989681e') {
+    throw new PublicOrderApiError(404, 'test_qr_only', '検証用 QR のみ利用できます。')
+  }
   const data = await fieldRequest('/v1/public/order-sessions', {
     method: 'POST', body: JSON.stringify({ public_token: publicToken }),
   }) as Record<string, unknown> | null
