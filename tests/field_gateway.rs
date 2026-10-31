@@ -76,6 +76,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             get(stub_ordering_settings_get).put(stub_ordering_settings_put),
         )
         .route(
+            "/v1/field/order-entry-points/products/{product_id}/availability",
+            get(stub_availability_get).put(stub_availability_put),
+        )
+        .route(
             "/v1/field/order-entry-points",
             get(stub_table_qrs).post(stub_create_table_qr),
         )
@@ -140,6 +144,35 @@ async fn stub_ordering_settings_get(
         Value::Null,
     );
     Json(json!({"paused": true, "timezone": "Asia/Tokyo", "intervals": [], "revision": 2}))
+}
+
+async fn stub_availability_get(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/field/order-entry-points/products/{id}/availability"),
+        Value::Null,
+    );
+    Json(json!({"sold_out": false}))
+}
+
+async fn stub_availability_put(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/field/order-entry-points/products/{id}/availability"),
+        body.clone(),
+    );
+    Json(body)
 }
 
 async fn stub_ordering_settings_put(
@@ -615,6 +648,28 @@ async fn table_qrs_require_staff_and_only_creation_returns_the_token() {
         "/v1/field/order-entry-points/stores"
     );
     assert!(seen.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn product_availability_forwards_staff_tenant_and_translates_the_contract() {
+    let (field, mut seen) = start_field_stub().await;
+    let path = "/v1/menu/products/pd_latte/availability";
+    let (status, body) = call(field, "GET", path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["soldOut"], false);
+    let read = seen.recv().await.unwrap();
+    assert_eq!(
+        read.path,
+        "/v1/field/order-entry-points/products/pd_latte/availability"
+    );
+    assert_eq!(read.authorization.as_deref(), Some("Bearer staff-token"));
+    assert_eq!(read.operator_id.as_deref(), Some(OPERATOR_ID));
+    let (status, body) = call(field, "PUT", path, Some(json!({"soldOut": true}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["soldOut"], true);
+    let write = seen.recv().await.unwrap();
+    assert_eq!(write.body, json!({"sold_out": true}));
+    assert_eq!(write.operator_id.as_deref(), Some(OPERATOR_ID));
 }
 
 #[tokio::test]

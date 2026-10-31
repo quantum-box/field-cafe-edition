@@ -619,6 +619,25 @@ export interface MenuItemInput {
   optionGroups?: OptionGroupInput[]
 }
 
+export interface ProductAvailability { soldOut: boolean }
+
+function validateProductAvailability(value: unknown): ProductAvailability {
+  if (!value || typeof value !== 'object' || typeof (value as ProductAvailability).soldOut !== 'boolean') {
+    throw new Error('売切れ設定を読み取れませんでした。')
+  }
+  return value as ProductAvailability
+}
+
+export async function getProductAvailability(productId: string): Promise<ProductAvailability> {
+  return validateProductAvailability(await request(`/v1/menu/products/${encodeURIComponent(productId)}/availability`))
+}
+
+export async function putProductAvailability(productId: string, soldOut: boolean): Promise<ProductAvailability> {
+  return validateProductAvailability(await request(`/v1/menu/products/${encodeURIComponent(productId)}/availability`, {
+    method: 'PUT', body: JSON.stringify({ soldOut }),
+  }))
+}
+
 export function fetchMenu(signal?: AbortSignal): Promise<Menu> {
   return request<Menu>('/v1/menu', { signal })
 }
