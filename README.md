@@ -78,7 +78,9 @@ Field が発行する session token で Field へ届きます。未設定のま�
 `FIELD_CAFE_EXISTING_PLAN_VERIFIED=true` を設定します。登録済み愛犬を再利用する場合も、Field の `reuseExistingSubjectIds` を検証した後だけ
 `FIELD_CAFE_EXISTING_SUBJECT_VERIFIED=true` を設定します。登録済み証明書の再利用は、
 Field の `reuseExistingCredentialIds` を検証した後だけ
-`FIELD_CAFE_EXISTING_CREDENTIAL_VERIFIED=true` を設定します。いずれも既定では無効です。
+`FIELD_CAFE_EXISTING_CREDENTIAL_VERIFIED=true` を設定します。証明書を事前受付の
+店頭確定時に新規登録するには、Field の `rejectDuplicateCredentials` が動作することを確認し
+`FIELD_CAFE_CREDENTIAL_GUARD_VERIFIED=true` も設定します。いずれも既定では無効です。
 
 ```bash
 mise run db:up

@@ -600,6 +600,7 @@ async fn setup_with_plan_guard(name: &str, verified: bool) -> Option<TestApp> {
     config.field_subject_guard_verified = true;
     config.field_existing_subject_verified = true;
     config.field_existing_credential_verified = true;
+    config.field_credential_guard_verified = true;
     let state = AppState::new(
         config,
         FieldClient::new(format!("http://{field_address}")).expect("client should build"),
@@ -1451,6 +1452,69 @@ async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_p
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(app.field.registrations.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn pre_reception_registers_a_staff_entered_certificate_with_its_new_dog() {
+    let app = test_app!("new_certificate_pre");
+    *app.field.require_credential.lock().unwrap() = true;
+    let request = reception("090-7000-0355", 1);
+    let code = app.pre_register(OPERATOR_ID, &request).await;
+    let mut with_certificate = request;
+    with_certificate["newCredentials"] = json!([{"dogIndex":0,"kind":"vaccination","label":"混合ワクチン","issuedOn":"2026-01-10","expiresOn":"2027-01-10","verified":true}]);
+    *app.field.fail_after_membership_commit.lock().unwrap() = true;
+    let (status, _) = app
+        .post(
+            &format!("/v1/pre-receptions/{code}/confirm"),
+            &json!({"reception": with_certificate}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    *app.field.fail_after_membership_commit.lock().unwrap() = false;
+    let (status, result) = app
+        .post(&format!("/v1/pre-receptions/{code}/recover"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    let registrations = app.field.registrations.lock().unwrap();
+    assert_eq!(registrations.len(), 1);
+
+    let input = &registrations[0];
+    assert_eq!(input["credentials"][0]["subjectIndex"], 0);
+    assert_eq!(input["credentials"][0]["kind"], "vaccination");
+    assert_eq!(input["credentials"][0]["verified"], true);
+    assert_eq!(input["rejectDuplicateCredentials"], true);
+    assert_eq!(input["rejectDuplicateSubjects"], true);
+    assert!(input["requestKey"].as_str().is_some());
+}
+
+#[tokio::test]
+async fn new_certificate_maps_to_the_correct_new_subject_among_existing_dogs() {
+    let app = test_app!("new_certificate_mixed_dogs");
+    let original = reception("090-7000-0356", 1);
+    assert_eq!(app.post_reception(&original).await.0, StatusCode::CREATED);
+    *app.field.require_credential.lock().unwrap() = true;
+    let request = reception("090-7000-0356", 2);
+    let code = app.pre_register(OPERATOR_ID, &request).await;
+    let mut confirmed = request;
+    confirmed["confirmedCustomerId"] = app.field.all()[0]["id"].clone();
+    confirmed["confirmedSubjectIds"] = json!(["csj_test0", null]);
+    confirmed["newCredentials"] =
+        json!([{"dogIndex":1,"kind":"vaccination","label":"ワクチン","verified":true}]);
+    let (status, body) = app
+        .post(
+            &format!("/v1/pre-receptions/{code}/confirm"),
+            &json!({"reception": confirmed}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let registrations = app.field.registrations.lock().unwrap();
+    assert_eq!(registrations[1]["subjects"].as_array().unwrap().len(), 1);
+    assert_eq!(registrations[1]["subjects"][0]["name"], "モカ1");
+    assert_eq!(registrations[1]["credentials"][0]["subjectIndex"], 0);
+    assert_eq!(
+        registrations[1]["reuseExistingSubjectIds"],
+        json!(["csj_test0"])
+    );
 }
 
 #[tokio::test]

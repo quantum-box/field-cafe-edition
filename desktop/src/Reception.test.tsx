@@ -347,6 +347,27 @@ test('requires staff to choose the existing certificate after choosing its dog',
   expect(body?.reception?.confirmedCredentialIds).toEqual(['cert_verified'])
 })
 
+test('staff can enter a new certificate when confirming a pre-reception', async () => {
+  let body: { reception?: { newCredentials?: { dogIndex: number; kind: string; label: string; expiresOn?: string; verified: boolean }[] } } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { body = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes)
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  fireEvent.click(await screen.findByRole('button', { name: '証明書を新規登録' }))
+  fireEvent.change(screen.getByLabelText('証明書 1 の種類コード'), { target: { value: 'vaccination' } })
+  fireEvent.change(screen.getByLabelText('証明書 1 の名前'), { target: { value: '混合ワクチン' } })
+  fireEvent.change(screen.getByLabelText('証明書 1 の有効期限'), { target: { value: '2027-01-10' } })
+  fireEvent.click(screen.getByLabelText('証明書を確認した'))
+  await waitFor(() => expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(body?.reception?.newCredentials).toEqual([{ dogIndex: 0, kind: 'vaccination', label: '混合ワクチン', expiresOn: '2027-01-10', verified: true }])
+})
+
 const fieldConsentItem = {
   consentKey: 'facility_terms', label: '施設利用規約に同意する', body: 'サンプル施設の利用規約です。',
   required: true, termsVersion: 'v2', active: true,

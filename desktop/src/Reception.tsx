@@ -7,6 +7,7 @@ import {
   fetchCustomers,
   fetchReceptionMembership,
   type ReceptionMembershipView,
+  type NewReceptionCredential,
   fetchPreReception,
   fetchReceptionForm,
   type CreateReceptionResponse,
@@ -64,6 +65,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   const [subjectChoices, setSubjectChoices] = useState<(string | null | undefined)[]>([])
   const [subjectError, setSubjectError] = useState<string | null>(null)
   const [confirmedCredentialIds, setConfirmedCredentialIds] = useState<string[]>([])
+  const [newCredentials, setNewCredentials] = useState<NewReceptionCredential[]>([])
   const [formError, setFormError] = useState<string | null>(null)
   const [currentStep, setCurrentStep] = useState(0)
   const [dogCount, setDogCount] = useState<number | null>(null)
@@ -137,6 +139,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setConfirmedRules([])
     setFieldConsents({})
     setPlanId('')
+    setNewCredentials([])
     setReceipt(null)
     setPreview(null)
     setStepError(null)
@@ -158,7 +161,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
 
   useEffect(() => {
     const controller = new AbortController()
-    setMemberDetails(null); setSubjectChoices([]); setSubjectError(null); setConfirmedCredentialIds([])
+    setMemberDetails(null); setSubjectChoices([]); setSubjectError(null); setConfirmedCredentialIds([]); setNewCredentials([])
     if (confirmedCustomerId) {
       void fetchReceptionMembership(confirmedCustomerId, controller.signal).then(data => {
         if (!controller.signal.aborted) setMemberDetails({ id: confirmedCustomerId, data })
@@ -168,12 +171,13 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   }, [confirmedCustomerId, store?.id])
 
   const dogNames = JSON.stringify(dogs.map(dog => dog.name))
-  useEffect(() => { setSubjectChoices([]); setConfirmedCredentialIds([]) }, [dogNames])
+  useEffect(() => { setSubjectChoices([]); setConfirmedCredentialIds([]); setNewCredentials([]) }, [dogNames])
 
   const subjectsConfirmed = !confirmedCustomerId || (memberDetails?.id === confirmedCustomerId && !subjectError && dogs.every((_, index) => subjectChoices[index] !== undefined))
   const confirmedSubjects = () => confirmedCustomerId ? { confirmedSubjectIds: dogs.map((_, index) => subjectChoices[index] ?? null), ...(confirmedCredentialIds.length ? { confirmedCredentialIds } : {}) } : {}
   const credentialSetting = form?.receptionFields.find(field => field.fieldKey === 'credential' && field.enabled)
-  const credentialConfirmed = !credentialSetting?.required || confirmedCredentialIds.length > 0
+  const credentialConfirmed = !credentialSetting?.required || confirmedCredentialIds.length > 0 || newCredentials.length > 0
+  const newCredentialsValid = newCredentials.every(item => item.dogIndex < dogs.length && /^[a-z][a-z0-9_]{0,63}$/.test(item.kind) && item.label.trim().length > 0)
 
   const retry = () => {
     void checkConnection()
@@ -337,6 +341,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setDogs([emptyDog()])
     setConfirmedRules([])
     setFieldConsents({})
+    setNewCredentials([])
     setStepError(null)
     setSubmitError(null)
     setReceipt(null)
@@ -411,6 +416,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
 
   const confirmCode = async () => {
     if (!preview || !fieldConsentsComplete || !limits) return
+    if (!newCredentialsValid) { setCodeError('証明書の種類と証明書名を確認してください。'); return }
     if (!credentialConfirmed) { setCodeError('証明書を確認してください。登録がない場合は Field で登録してください。'); return }
     if (!subjectsConfirmed) { setCodeError("愛犬の登録情報を確認し、それぞれ選択してください。"); return }
     if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setCodeError('既存会員の候補を確認し、該当するお客さまを選択してください。'); return }
@@ -423,7 +429,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setCodeBusy(true)
     setCodeError(null)
     try {
-      setReceipt(await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(confirmedCustomerId ? { confirmedCustomerId } : {}), ...confirmedSubjects() }))
+      setReceipt(await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(confirmedCustomerId ? { confirmedCustomerId } : {}), ...confirmedSubjects(), ...(newCredentials.length ? { newCredentials } : {}) }))
     } catch (error) {
       setCodeError(error instanceof Error ? error.message : '受付を登録できませんでした')
     } finally {
@@ -453,13 +459,24 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     {memberDetails?.id === confirmedCustomerId && dogs.map((dog, index) => <label key={index}>愛犬「{dog.name}」の登録確認
       <select aria-label={`愛犬 ${dog.name} の登録確認`} value={subjectChoices[index] === undefined ? '' : subjectChoices[index] === null ? 'new' : `existing:${subjectChoices[index]}`} onChange={event => {
         const value = event.target.value
-        setConfirmedCredentialIds([])
+        setConfirmedCredentialIds([]); setNewCredentials([])
         setSubjectChoices(current => { const next = [...current]; next[index] = value === 'new' ? null : value.startsWith('existing:') ? value.slice(9) : undefined; return next })
       }}><option value="">選択してください</option><option value="new">新規登録する</option>{memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => <option key={subject.id} value={`existing:${subject.id}`}>{subject.name}（{subject.id}）</option>)}</select>
     </label>)}
     {credentialSetting && <fieldset><legend>{credentialSetting.label}の確認{credentialSetting.required ? '（必須）' : '（任意）'}</legend>
-      <p>スタッフが証明書と有効期限を確認し、使用する登録済み証明書を選んでください。登録や更新が必要な場合は Field で行ってください。</p>
+      <p>スタッフが証明書と有効期限を確認してください。{preview ? '新しい証明書はここで登録できます。更新は Field で行ってください。' : '登録や更新は Field で行ってください。'}</p>
       {memberDetails?.id === confirmedCustomerId && memberDetails.data.credentials.filter(item => !item.archived && (!item.subjectId || subjectChoices.includes(item.subjectId))).map(item => <label key={item.id}><input type="checkbox" checked={confirmedCredentialIds.includes(item.id)} onChange={event => setConfirmedCredentialIds(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))} />{item.label} · {memberDetails.data.subjects.find(subject => subject.id === item.subjectId)?.name ?? '会員本人'} · 有効期限: {item.expiresOn ?? '未登録'} · {item.verifiedAt ? '確認記録あり' : '確認記録なし'}</label>)}
+      {preview && <><button type="button" onClick={() => setNewCredentials(current => [...current, { dogIndex: 0, kind: '', label: '', verified: false }])}>証明書を新規登録</button>
+        {newCredentials.map((item, index) => <div key={index}>
+          <label>対象の愛犬<select aria-label={`証明書 ${index + 1} の愛犬`} value={item.dogIndex} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, dogIndex: Number(event.target.value) } : entry))}>{dogs.map((dog, dogIndex) => <option key={dogIndex} value={dogIndex}>{dog.name}</option>)}</select></label>
+          <label>証明書の種類コード<input aria-label={`証明書 ${index + 1} の種類コード`} value={item.kind} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, kind: event.target.value } : entry))} /></label>
+          <label>証明書名<input aria-label={`証明書 ${index + 1} の名前`} value={item.label} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, label: event.target.value } : entry))} /></label>
+          <label>発行日<input aria-label={`証明書 ${index + 1} の発行日`} type="date" value={item.issuedOn ?? ''} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, issuedOn: event.target.value || undefined } : entry))} /></label>
+          <label>有効期限<input aria-label={`証明書 ${index + 1} の有効期限`} type="date" value={item.expiresOn ?? ''} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, expiresOn: event.target.value || undefined } : entry))} /></label>
+          <label><input type="checkbox" checked={item.verified} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, verified: event.target.checked } : entry))} />証明書を確認した</label>
+          <button type="button" onClick={() => setNewCredentials(current => current.filter((_, i) => i !== index))}>この証明書を削除</button>
+        </div>)}
+      </>}
     </fieldset>}
   </>
 
