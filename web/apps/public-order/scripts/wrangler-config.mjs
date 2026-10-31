@@ -57,6 +57,10 @@ export function toWranglerConfig(app) {
   if (worker.compatibilityDate) config.compatibility_date = worker.compatibilityDate
   if (worker.compatibilityFlags) config.compatibility_flags = worker.compatibilityFlags
   if (worker.observability) config.observability = worker.observability
+  if (worker.services?.length) config.services = worker.services.map(entry => ({
+    binding: entry.binding, service: entry.service,
+    ...(entry.environment ? { environment: entry.environment } : {}),
+  }))
 
   if (worker.durableObjects?.length) config.durable_objects = {
     bindings: worker.durableObjects.map(entry => ({ name: entry.binding, class_name: entry.className })),
