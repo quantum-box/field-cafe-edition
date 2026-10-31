@@ -151,7 +151,7 @@ spec:
                 secret: fieldcafe/ORDER_SYNC_PREVIEW_SECRET
             # 同一PR専用BFFの配備を確認するまでは既存の注文経路を使う。
             - name: ORDER_BFF_BASE_URL
-              value: https://pr75--fieldcafe-order-bff.txcloud.app
+              value: https://pr75--fieldcafe-order-bff.quantum-box.workers.dev
       envVars:
         - name: ORDER_STAFF_ORIGINS
           value: https://fieldcafe-console.txcloud.app,tauri://localhost,http://tauri.localhost
