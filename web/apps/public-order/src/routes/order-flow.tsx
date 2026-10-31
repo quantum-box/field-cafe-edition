@@ -46,6 +46,7 @@ import {
   type OrderEntryPoint,
 } from '../public-order/api-contract'
 import { useSharedOrder } from '../public-order/use-shared-order'
+import { VisitEnded } from '../public-order/VisitEnded'
 import { normalizeFieldOrder } from '../public-order/field-contract'
 import { useKioskIdleReset } from '../public-order/kiosk-idle'
 
@@ -305,11 +306,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
     setState((current) => transitionToConfirm(current))
   }
 
-  if (shared.terminated) return <main className="public-page" aria-labelledby="visit-ended-title">
-    <p className="eyebrow">Field Cafe</p>
-    <h1 id="visit-ended-title">この卓の利用が終了しました</h1>
-    <p>ご利用ありがとうございました。新しく注文する際は、卓上のQRコードから開き直してください。</p>
-  </main>
+  if (shared.terminated) return <VisitEnded publicToken={publicToken} />
 
   return (
     <main ref={page} className={`public-page order-page ${isKiosk ? 'is-kiosk' : 'is-qr'}`}>

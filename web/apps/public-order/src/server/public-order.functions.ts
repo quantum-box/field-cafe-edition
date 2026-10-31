@@ -83,8 +83,15 @@ export const bootstrapPublicOrder = createServerFn({ method: 'GET' })
         if (!await backend.resumeSession(data.publicToken)) {
           throw new PublicOrderApiError(401, 'no_session', '注文セッションの期限が切れました。QRコードから注文を開始してください。')
         }
-      } else if (entry.entryMode === 'qr' && !await backend.resumeSession(data.publicToken)) {
-        await backend.startSession(data.publicToken)
+      } else if (entry.entryMode === 'qr') {
+        try {
+          if (!await backend.resumeSession(data.publicToken)) await backend.startSession(data.publicToken)
+        } catch (error) {
+          if (error instanceof PublicOrderApiError && error.code === 'visit_ended') {
+            return { entry, visitEnded: true }
+          }
+          throw error
+        }
       }
       return { entry, realtime: await backend.sharedSession?.() ?? false }
     } catch (error) {
