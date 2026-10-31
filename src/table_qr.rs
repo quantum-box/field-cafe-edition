@@ -1,7 +1,7 @@
 //! Staff-only provisioning of Field table entry points.
 use crate::gateway::{resolve_credentials, ApiError, AppState};
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
@@ -30,6 +30,8 @@ pub struct TableQr {
     pub table_number: Option<String>,
     pub mode: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub require_store_ordering_settings: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -47,6 +49,51 @@ pub struct PhysicalStore {
 }
 
 const PHYSICAL_STORES: &str = "/v1/field/order-entry-points/stores";
+
+fn settings_path(store_id: &str) -> Result<String, ApiError> {
+    if store_id.is_empty()
+        || store_id.len() > 34
+        || !store_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(ApiError::bad_request("店舗 ID が正しくありません。"));
+    }
+    Ok(format!("{PHYSICAL_STORES}/{store_id}/ordering-settings"))
+}
+
+pub async fn get_ordering_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(store_id): Path<String>,
+) -> Result<Json<Option<serde_json::Value>>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let path = settings_path(&store_id)?;
+    match state
+        .field
+        .request(Method::GET, &path, credentials.as_field(), None)
+        .await
+    {
+        Ok(value) => Ok(Json(Some(value))),
+        Err(crate::field::FieldError::NotFound(_)) => Ok(Json(None)),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub async fn put_ordering_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(store_id): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let path = settings_path(&store_id)?;
+    let value = state
+        .field
+        .request(Method::PUT, &path, credentials.as_field(), Some(body))
+        .await?;
+    Ok(Json(value))
+}
 
 pub async fn list_physical_stores(
     State(state): State<AppState>,
@@ -109,7 +156,7 @@ pub async fn create(
             credentials.as_field(),
             Some(json!({
                 "store_id": store.id, "store_name": store.name, "table_name": input.table_name.trim(),
-                "table_number": input.table_number.trim(), "mode": "qr"
+                "table_number": input.table_number.trim(), "mode": "qr", "require_store_ordering_settings": true
             })),
         )
         .await?;
