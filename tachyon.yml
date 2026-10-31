@@ -123,6 +123,9 @@ spec:
         compatibilityDate: "2026-08-26"
         compatibilityFlags:
           - nodejs_compat
+        services:
+          - binding: TXCLOUD_PROXY
+            service: txcloud-proxy
         observability:
           enabled: true
       # ブラウザの __Host- cookie の裏に Field の session token を置く。

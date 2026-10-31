@@ -11,6 +11,7 @@ const app = {
     compatibilityDate: '2026-08-26',
     compatibilityFlags: ['nodejs_compat'],
     observability: { enabled: true },
+    services: [{ binding: 'TXCLOUD_PROXY', service: 'txcloud-proxy' }],
   },
   kvNamespaces: [{ binding: 'PUBLIC_ORDER_SESSIONS', title: 'field-cafe-public-order-sessions' }],
   envVars: [
@@ -27,6 +28,7 @@ describe('wrangler-config', () => {
     expect(config.compatibility_date).toBe('2026-08-26')
     expect(config.compatibility_flags).toEqual(['nodejs_compat'])
     expect(config.observability).toEqual({ enabled: true })
+    expect(config.services).toEqual([{ binding: 'TXCLOUD_PROXY', service: 'txcloud-proxy' }])
   })
 
   /// 型は binding 名から生まれる。id は配備時に control plane が入れるので、
