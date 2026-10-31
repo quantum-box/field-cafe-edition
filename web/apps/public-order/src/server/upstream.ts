@@ -91,7 +91,12 @@ export async function requestJson(
   }
 
   onResponse?.(response)
-  const body = await readJson(response)
+  let body: unknown
+  try { body = await readJson(response) }
+  catch (error) {
+    if (error instanceof PublicOrderApiError) throw new PublicOrderApiError(error.status, error.code, `${new URL(url).hostname}: ${error.message}`)
+    throw error
+  }
   if (!response.ok) {
     throw new PublicOrderApiError(
       response.status,
