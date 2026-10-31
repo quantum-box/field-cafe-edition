@@ -74,8 +74,9 @@ export async function requestJson(
   let response: Response
   try {
     response = await fetch(url, { ...init, redirect: 'manual' })
-  } catch {
-    throw new PublicOrderApiError(502, 'upstream_unavailable', '注文サービスに接続できません。')
+  } catch (error) {
+    const name = error instanceof Error ? error.name : 'UnknownError'
+    throw new PublicOrderApiError(502, 'upstream_unavailable', `検証接続失敗: ${new URL(url).hostname} (${name})`)
   }
 
   onResponse?.(response)
