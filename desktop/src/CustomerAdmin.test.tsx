@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, test, vi } from 'vitest'
 import CustomerAdmin from './CustomerAdmin'
 import { selectStore } from './auth/session'
-import { CUSTOMER, RECEPTION, defaultRoutes, json, mockApi } from './test/mockApi'
+import { CUSTOMER, PRE_RECEPTION, RECEPTION, defaultRoutes, json, mockApi } from './test/mockApi'
 
 const RECEPTION_ACCEPTED = { ...RECEPTION, status: 'accepted' }
 
@@ -134,4 +134,15 @@ test('lists guests who pre-registered on their phone and checks them in', async 
   fireEvent.click(await screen.findByRole('button', { name: /この内容で受付する/ }))
   await waitFor(() => expect(confirmed).toBe(true))
   expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
+})
+
+test('shows an uncertain pre-reception without offering another registration', async () => {
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/pre-receptions(\?|$)/, () => json({ preReceptions: [{ ...PRE_RECEPTION, status: 'uncertain' }] })])
+  mockApi(routes)
+  selectStore({ id: 'tn_01store', name: 'Bernard Square' })
+  await renderAdmin()
+  fireEvent.click(screen.getByRole('tab', { name: '事前受付' }))
+  expect(await screen.findByText(/再登録せず、Field と受付履歴を確認/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '受付する' })).toBeDisabled()
 })

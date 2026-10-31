@@ -72,7 +72,8 @@ const MAX_CACHED_STORES: usize = 256;
 const DEFAULT_LIST_LIMIT: u32 = 100;
 
 const STATUS_PENDING: &str = "pending";
-const STATUS_CONFIRMED: &str = "confirmed";
+const STATUS_CONFIRMING: &str = "confirming";
+const STATUS_UNCERTAIN: &str = "uncertain";
 
 // ── 応答 ────────────────────────────────────────────────────────────────
 
@@ -460,7 +461,7 @@ pub async fn list_pre_receptions(
     let credentials = resolve_credentials(&state, &headers).await?;
 
     let rows: Vec<PreReceptionRow> = sqlx::query_as(&format!(
-        "{PRE_RECEPTION_SELECT} WHERE tenant_id = ? AND status = ? AND expires_at > ?
+        "{PRE_RECEPTION_SELECT} WHERE tenant_id = ? AND ((status = ? AND expires_at > ?) OR status IN ('confirming', 'uncertain'))
          ORDER BY created_at DESC, id DESC LIMIT ?"
     ))
     .bind(credentials.tenant_id())
@@ -517,7 +518,7 @@ pub async fn confirm_pre_reception(
     let claimed = sqlx::query(
         "UPDATE pre_receptions SET status = ?, confirmed_at = ? WHERE id = ? AND status = ?",
     )
-    .bind(STATUS_CONFIRMED)
+    .bind(STATUS_CONFIRMING)
     .bind(clock::naive_now())
     .bind(pre_reception_id)
     .bind(STATUS_PENDING)
@@ -545,32 +546,39 @@ pub async fn confirm_pre_reception(
         }
         let reception =
             receptions::validate_dynamic(request).map_err(ApiError::invalid_reception)?;
-        let customer =
-            receptions::register_field_reception(&state, credentials.as_field(), &reception)
-                .await?;
-        receptions::persist_with_retry(&state.pool, credentials.tenant_id(), &customer, &reception)
-            .await
+        let customer = receptions::register_field_reception_for_pre_reception(
+            &state,
+            credentials.as_field(),
+            &reception,
+            Some((pre_reception_id, credentials.tenant_id())),
+        )
+        .await?;
+        receptions::persist_with_retry_for_pre_reception(
+            &state.pool,
+            credentials.tenant_id(),
+            &customer,
+            &reception,
+            Some(pre_reception_id),
+        )
+        .await
     }
     .await;
 
     let record = match outcome {
         Ok(record) => record,
         Err(error) => {
-            // 受付にできなかったので、コードは使えるまま戻す。
-            sqlx::query("UPDATE pre_receptions SET status = ?, confirmed_at = NULL WHERE id = ?")
+            // Only a failure before the Field write began can be retried. Once
+            // sent, a missing response or local DB failure is ambiguous.
+            sqlx::query("UPDATE pre_receptions SET status = ?, confirmed_at = NULL WHERE id = ? AND tenant_id = ? AND status = ?")
                 .bind(STATUS_PENDING)
                 .bind(pre_reception_id)
+                .bind(credentials.tenant_id())
+                .bind(STATUS_CONFIRMING)
                 .execute(&state.pool)
                 .await?;
             return Err(error);
         }
     };
-
-    sqlx::query("UPDATE pre_receptions SET reception_id = ? WHERE id = ?")
-        .bind(record.reception_id)
-        .bind(pre_reception_id)
-        .execute(&state.pool)
-        .await?;
 
     Ok((
         StatusCode::CREATED,
@@ -607,6 +615,11 @@ async fn load_pending(
     let row = row.ok_or_else(|| {
         ApiError::not_found("この受付コードは見つかりません。番号をもう一度ご確認ください。")
     })?;
+    if row.status == STATUS_UNCERTAIN || row.status == STATUS_CONFIRMING {
+        return Err(ApiError::conflict(
+            "事前受付の登録結果を確認中です。再登録せず、スタッフにお知らせください。",
+        ));
+    }
     if row.status != STATUS_PENDING {
         return Err(already_used());
     }

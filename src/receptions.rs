@@ -453,6 +453,15 @@ pub(crate) async fn register_field_reception(
     credentials: FieldCredentials<'_>,
     reception: &ValidReception,
 ) -> Result<Customer, ApiError> {
+    register_field_reception_for_pre_reception(state, credentials, reception, None).await
+}
+
+pub(crate) async fn register_field_reception_for_pre_reception(
+    state: &AppState,
+    credentials: FieldCredentials<'_>,
+    reception: &ValidReception,
+    pre_reception: Option<(u64, &str)>,
+) -> Result<Customer, ApiError> {
     let items = state.field.membership_consent_items(credentials).await?;
     validate_field_consents(&items, &reception.field_consents)
         .map_err(ApiError::invalid_reception)?;
@@ -491,6 +500,17 @@ pub(crate) async fn register_field_reception(
     }
     if existing_customer.is_none() {
         input["customerCustomFields"] = serde_json::json!(reception.owner.custom_fields);
+    }
+    // After this durable transition a network failure cannot safely make the
+    // code reusable: Field may have committed despite a missing response.
+    if let Some((id, tenant_id)) = pre_reception {
+        let updated = sqlx::query("UPDATE pre_receptions SET status = 'uncertain' WHERE id = ? AND tenant_id = ? AND status = 'confirming'")
+            .bind(id).bind(tenant_id).execute(&state.pool).await?;
+        if updated.rows_affected() != 1 {
+            return Err(ApiError::conflict(
+                "事前受付の状態が変わりました。再読み込みしてください。",
+            ));
+        }
     }
     let registered = state.field.register_membership(credentials, input).await?;
     crate::reception_definition::save_existing_answers(
@@ -620,10 +640,20 @@ pub(crate) async fn persist_with_retry(
     customer: &Customer,
     reception: &ValidReception,
 ) -> Result<ReceptionRecord, ApiError> {
+    persist_with_retry_for_pre_reception(pool, tenant_id, customer, reception, None).await
+}
+
+pub(crate) async fn persist_with_retry_for_pre_reception(
+    pool: &Db,
+    tenant_id: &str,
+    customer: &Customer,
+    reception: &ValidReception,
+    pre_reception_id: Option<u64>,
+) -> Result<ReceptionRecord, ApiError> {
     let mut last_error = None;
 
     for attempt in 1..=MAX_PERSIST_ATTEMPTS {
-        match persist(pool, tenant_id, customer, reception).await {
+        match persist(pool, tenant_id, customer, reception, pre_reception_id).await {
             Ok(record) => return Ok(record),
             Err(error) if db::is_duplicate_entry(&error) && attempt < MAX_PERSIST_ATTEMPTS => {
                 tracing::warn!(attempt, "reception numbering collided, retrying");
@@ -643,6 +673,7 @@ async fn persist(
     tenant_id: &str,
     customer: &Customer,
     reception: &ValidReception,
+    pre_reception_id: Option<u64>,
 ) -> Result<ReceptionRecord, sqlx::Error> {
     let now = clock::naive_now();
     let business_date = clock::business_date();
@@ -747,6 +778,16 @@ async fn persist(
             .bind(u8::try_from(position).unwrap_or(u8::MAX))
             .execute(&mut *tx)
             .await?;
+    }
+
+    if let Some(pre_reception_id) = pre_reception_id {
+        let updated = sqlx::query("UPDATE pre_receptions SET status = 'confirmed', reception_id = ? WHERE id = ? AND tenant_id = ? AND status = 'uncertain'")
+            .bind(reception_id).bind(pre_reception_id).bind(tenant_id).execute(&mut *tx).await?;
+        if updated.rows_affected() != 1 {
+            return Err(sqlx::Error::Protocol(
+                "pre-reception state changed before commit".into(),
+            ));
+        }
     }
 
     tx.commit().await?;
