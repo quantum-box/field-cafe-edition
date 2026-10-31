@@ -151,10 +151,10 @@ spec:
             - name: ORDER_SYNC_SECRET
               type: credential
               valueFrom:
-                secret: fieldcafe/ORDER_SYNC_PREVIEW_SECRET
+                secret: fieldcafe/ORDER_SYNC_SECRET
             # 同一PR専用BFFの配備を確認するまでは既存の注文経路を使う。
             - name: ORDER_BFF_BASE_URL
-              value: https://pr78--fieldcafe-order-bff.txcloud.app
+              value: https://fieldcafe-order-bff.txcloud.app
       envVars:
         - name: ORDER_STAFF_ORIGINS
           value: https://fieldcafe-console.txcloud.app,tauri://localhost,http://tauri.localhost
