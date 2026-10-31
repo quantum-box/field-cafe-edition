@@ -43,6 +43,11 @@ struct StubState {
 async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>) {
     let (seen, received) = mpsc::unbounded_channel();
     let router = Router::new()
+        .route("/v1/erp/membership/plans", get(stub_membership_plans))
+        .route(
+            "/v1/erp/membership/customers/{customer_id}",
+            get(stub_membership_customer),
+        )
         .route("/v1/storekit/products", get(stub_products))
         .route(
             "/v1/storekit/products/{product_id}/selections",
@@ -75,6 +80,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             get(stub_menu_items).post(stub_create_menu_item),
         )
         .route("/v1/order/products/{product_id}", get(stub_menu_item))
+        .route(
+            "/v1/order/products/{product_id}/option-groups",
+            get(stub_option_groups),
+        )
         .with_state(StubState {
             seen,
             orders: Arc::default(),
@@ -216,6 +225,22 @@ async fn stub_orders(
         "offset": 0,
         "has_more": false
     }))
+}
+
+async fn stub_option_groups(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(product_id): Path<String>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/order/products/{product_id}/option-groups"),
+        Value::Null,
+    );
+    Json(
+        json!([{"id":"opg_milk","name":"ミルク","selectionType":"single","minSelect":1,"maxSelect":1,"status":"ACTIVE","options":[{"id":"opo_oat","name":"オーツミルク","priceDelta":80,"currency":"JPY","status":"ACTIVE"}]}]),
+    )
 }
 
 async fn stub_selections(
@@ -401,6 +426,7 @@ fn cart_json() -> Value {
 fn order_json(status: &str) -> Value {
     json!({
         "id": format!("co_{status}"),
+        "order_number": format!("SK-reference-{status}"),
         "tenant_id": OPERATOR_ID,
         "status": status,
         "payment_status": "unpaid",
@@ -628,6 +654,7 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
 
     assert_eq!(status, 201);
     assert_eq!(body["orderId"], "co_placed");
+    assert_eq!(body["orderNumber"], "SK-reference-placed");
     assert_eq!(body["totalAmount"], 560);
     assert_eq!(body["tableNumber"], "12");
     assert_eq!(body["channel"], "self");
@@ -662,6 +689,53 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
     // The route rides in the detail; the seat goes to Field's own column
     // (tachyonfield#1138) instead of being folded in as `self/table:12`.
     assert_eq!(checkout.body["sales_channel_detail"], "self");
+    assert_eq!(checkout.body["table_number"], "12");
+}
+
+#[tokio::test]
+async fn staff_orders_send_formal_channel_and_selected_fulfillment() {
+    for (method, expected_table) in [("dine_in", json!("12")), ("pickup", Value::Null)] {
+        let (field, mut seen) = start_field_stub().await;
+        let (status, _) = call(
+            field,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "sessionId": "staff-session", "channel": "staff", "fulfillmentMethod": method,
+                "tableNumber": "12", "items": [{"productId":"pd_latte", "quantity":1}]
+            })),
+        )
+        .await;
+        assert_eq!(status, 201);
+        seen.recv().await.expect("cart");
+        seen.recv().await.expect("item");
+        let checkout = seen.recv().await.expect("checkout");
+        assert_eq!(checkout.body["order_entry_mode"], "staff");
+        assert_eq!(checkout.body["sales_channel_detail"], Value::Null);
+        assert_eq!(checkout.body["fulfillment_method"], method);
+        assert_eq!(checkout.body["table_number"], expected_table);
+    }
+}
+
+#[tokio::test]
+async fn older_staff_clients_keep_their_table_and_legacy_attribution() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, _) = call(
+        field,
+        "POST",
+        "/v1/orders",
+        Some(json!({
+            "sessionId": "staff-session", "channel": "staff", "tableNumber": "12",
+            "items": [{"productId":"pd_latte", "quantity":1}]
+        })),
+    )
+    .await;
+    assert_eq!(status, 201);
+    seen.recv().await.unwrap();
+    seen.recv().await.unwrap();
+    let checkout = seen.recv().await.unwrap();
+    assert_eq!(checkout.body["order_entry_mode"], Value::Null);
+    assert_eq!(checkout.body["sales_channel_detail"], "staff");
     assert_eq!(checkout.body["table_number"], "12");
 }
 
@@ -713,13 +787,18 @@ async fn an_anonymous_request_is_refused_before_field_is_asked() {
         axum::serve(listener, app(state)).await.expect("app served");
     });
 
-    let response = reqwest::Client::new()
-        .get(format!("http://{app_address}/v1/menu"))
-        .send()
-        .await
-        .expect("the app should answer");
-
-    assert_eq!(response.status(), 401);
+    for path in [
+        "/v1/menu",
+        "/v1/reception-membership/plans",
+        "/v1/reception-membership/customers/cus_test",
+    ] {
+        let response = reqwest::Client::new()
+            .get(format!("http://{app_address}{path}"))
+            .send()
+            .await
+            .expect("the app should answer");
+        assert_eq!(response.status(), 401, "{path}");
+    }
     assert!(seen.try_recv().is_err(), "Field must not have been called");
 }
 
@@ -741,15 +820,20 @@ async fn acting_as_someone_elses_store_is_refused() {
         axum::serve(listener, app(state)).await.expect("app served");
     });
 
-    let response = reqwest::Client::new()
-        .get(format!("http://{app_address}/v1/menu"))
-        .header("authorization", "Bearer staff-token")
-        .header("x-operator-id", "tn_01someoneelsesstore00000000")
-        .send()
-        .await
-        .expect("the app should answer");
-
-    assert_eq!(response.status(), 403);
+    for path in [
+        "/v1/menu",
+        "/v1/reception-membership/plans",
+        "/v1/reception-membership/customers/cus_test",
+    ] {
+        let response = reqwest::Client::new()
+            .get(format!("http://{app_address}{path}"))
+            .header("authorization", "Bearer staff-token")
+            .header("x-operator-id", "tn_01someoneelsesstore00000000")
+            .send()
+            .await
+            .expect("the app should answer");
+        assert_eq!(response.status(), 403, "{path}");
+    }
     assert!(seen.try_recv().is_err(), "Field must not have been called");
 }
 
@@ -761,6 +845,7 @@ async fn the_counter_queue_hides_orders_it_has_finished() {
     assert_eq!(status, 200);
     assert_eq!(open["orders"].as_array().expect("orders").len(), 1);
     assert_eq!(open["orders"][0]["status"], "placed");
+    assert_eq!(open["orders"][0]["orderNumber"], "SK-reference-placed");
 
     let (_, all) = call(field, "GET", "/v1/orders?scope=all", None).await;
     assert_eq!(all["orders"].as_array().expect("orders").len(), 2);
@@ -805,33 +890,19 @@ async fn the_menu_screen_says_which_items_a_guest_can_actually_order() {
     assert_eq!(soup["storefrontProductId"], Value::Null);
 }
 
-/// The choices behind a menu item are read through its storefront twin,
-/// and come back in yen for the screen to add up.
+/// The editor reads ERP identities even when the product is not published.
 #[tokio::test]
-async fn the_menu_screen_reads_an_items_choices_through_its_storefront_twin() {
+async fn the_menu_screen_reads_editable_erp_choices() {
     let (field, mut seen) = start_field_stub().await;
-
-    let (status, body) = call(field, "GET", "/v1/menu/items/prod_latte/selections", None).await;
-
-    assert_eq!(status, 200);
-    assert_eq!(body["variants"][0]["name"], "Lサイズ");
-    assert_eq!(body["variants"][0]["priceDelta"], 80);
-    let milk = &body["optionGroups"][0];
-    assert_eq!(milk["name"], "ミルク");
-    assert_eq!(milk["required"], true);
-    assert_eq!(milk["options"][1]["name"], "オーツミルク");
-    assert_eq!(milk["options"][1]["priceDelta"], 80);
-
-    let master = seen.recv().await.expect("the master read");
-    assert_eq!(master.path, "/v1/order/products/prod_latte");
-    let selections = seen.recv().await.expect("the selections read");
-    assert_eq!(selections.path, "/v1/storekit/products/pd_latte/selections");
-
-    // A row Field has not projected has no twin to ask, and no choices.
     let (status, body) = call(field, "GET", "/v1/menu/items/prod_tart/selections", None).await;
     assert_eq!(status, 200);
-    assert_eq!(body["variants"], json!([]));
-    assert_eq!(body["optionGroups"], json!([]));
+    assert_eq!(body[0]["id"], "opg_milk");
+    assert_eq!(body[0]["options"][0]["id"], "opo_oat");
+    assert_eq!(body[0]["options"][0]["priceDelta"], 80);
+    let call = seen.recv().await.expect("the ERP choices read");
+    assert_eq!(call.path, "/v1/order/products/prod_tart/option-groups");
+    assert!(call.authorization.is_some());
+    assert_eq!(call.operator_id.as_deref(), Some(OPERATOR_ID));
 }
 
 /// The order screens ask by storefront id, the one the cart will send back.
@@ -1054,5 +1125,68 @@ async fn readback_failure_does_not_replay_a_successful_order_action() {
         seen.recv().await.unwrap().path,
         "/v1/storekit/orders/co_readback_failure"
     );
+    assert!(seen.try_recv().is_err());
+}
+
+async fn stub_membership_plans(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
+    record(&state, &headers, "/v1/erp/membership/plans", Value::Null);
+    Json(json!({"items":[
+        {"id":"mpl_active", "name":"会員", "description":null, "active":true, "feeJpy":1000},
+        {"id":"mpl_old", "name":"旧プラン", "description":null, "active":false}
+    ]}))
+}
+async fn stub_membership_customer(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/erp/membership/customers/{id}"),
+        Value::Null,
+    );
+    Json(
+        json!({"customer":{"id":id}, "activePlan":{"id":"mpl_active", "name":"会員", "description":null, "active":true},
+            "subjects":[{"id":"csj_dog", "subjectType":"dog", "name":"ポチ", "archived":false}],
+            "credentials":[{"id":"cred_1", "subjectId":"csj_dog", "kind":"vaccine", "label":"混合ワクチン", "issuedOn":"2026-01-01", "expiresOn":"2027-01-01", "verifiedAt":null, "archived":false, "note":"private"}]
+        }),
+    )
+}
+
+#[tokio::test]
+async fn staff_reads_active_membership_plans_and_existing_credentials_from_field() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, plans) = call(field, "GET", "/v1/reception-membership/plans", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(plans["items"].as_array().unwrap().len(), 1);
+    assert_eq!(plans["items"][0]["id"], "mpl_active");
+    assert!(plans["items"][0].get("feeJpy").is_none());
+    let first = seen.recv().await.unwrap();
+    assert!(first.authorization.is_some());
+    assert_eq!(first.operator_id.as_deref(), Some(OPERATOR_ID));
+    let (status, view) = call(
+        field,
+        "GET",
+        "/v1/reception-membership/customers/cus_test",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(view["activePlan"]["id"], "mpl_active");
+    assert_eq!(view["subjects"][0]["name"], "ポチ");
+    assert_eq!(view["credentials"][0]["expiresOn"], "2027-01-01");
+    assert!(view["credentials"][0].get("note").is_none());
+    let second = seen.recv().await.unwrap();
+    assert_eq!(second.path, "/v1/erp/membership/customers/cus_test");
+    assert_eq!(second.operator_id, first.operator_id);
+    let (status, _) = call(
+        field,
+        "GET",
+        "/v1/reception-membership/customers/invalid",
+        None,
+    )
+    .await;
+    assert_eq!(status, 400);
     assert!(seen.try_recv().is_err());
 }

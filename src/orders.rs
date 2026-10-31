@@ -2,8 +2,8 @@
 //!
 //! Both entry points — a guest's phone and a staff member's phone — produce the
 //! same Field consumer order: a cart, its items, then a checkout session paid
-//! at the counter. The only difference is who the bearer belongs to and which
-//! route goes into `sales_channel_detail`.
+//! at the counter. Staff checkout records its route in Field's order-entry
+//! column; older clients and orders retain their legacy detail fallback.
 
 use axum::{
     extract::{Path, Query, State},
@@ -11,6 +11,7 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
     field::{yen_from_nanodollar, CartLineInput, CheckoutInput, Order, OrderTransition},
@@ -83,9 +84,30 @@ pub struct PlaceOrderRequest {
     /// when there is no signed-in customer.
     pub session_id: String,
     pub channel: OrderChannel,
+    #[serde(default)]
+    pub fulfillment_method: Option<FulfillmentMethod>,
     pub table_number: Option<String>,
     pub customer_name: Option<String>,
+    #[serde(default)]
+    pub confirmed_reception_id: Option<u64>,
     pub items: Vec<PlaceOrderItem>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FulfillmentMethod {
+    DineIn,
+    #[default]
+    Pickup,
+}
+
+impl FulfillmentMethod {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::DineIn => "dine_in",
+            Self::Pickup => "pickup",
+        }
+    }
 }
 
 /// One line as chosen on the screen. Ids only: every price is Field's.
@@ -106,11 +128,16 @@ pub struct PlaceOrderItem {
 #[serde(rename_all = "camelCase")]
 pub struct OrderResponse {
     pub order_id: String,
+    pub order_number: String,
     pub status: String,
     pub payment_status: String,
+    pub fulfillment_method: Option<String>,
     pub channel: Option<String>,
     pub table_number: Option<String>,
     pub customer_name: Option<String>,
+    pub customer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub customer_link_status: Option<String>,
     /// Whole yen.
     pub total_amount: i64,
     pub placed_at: String,
@@ -160,7 +187,25 @@ pub async fn place_order(
     let credentials = resolve_credentials(&state, &headers).await?;
     validate_order(&request)?;
 
+    if request.confirmed_reception_id.is_some() && request.channel != OrderChannel::Staff {
+        return Err(ApiError::bad_request(
+            "顧客の選択はスタッフが行ってください。",
+        ));
+    }
     let field = credentials.as_field();
+    let selected_customer = if let Some(reception_id) = request.confirmed_reception_id {
+        let row: Option<(String, String)> = sqlx::query_as("SELECT field_customer_id, customer_name FROM receptions WHERE tenant_id = ? AND id = ?")
+            .bind(credentials.tenant_id()).bind(reception_id).fetch_optional(&state.pool).await?;
+        let (id, name) =
+            row.ok_or_else(|| ApiError::bad_request("選択した受付を確認できません。"))?;
+        let customer = state.field.get_customer(field, &id).await?;
+        if customer.id != id {
+            return Err(ApiError::bad_request("選択した顧客を確認できません。"));
+        }
+        Some((id, name))
+    } else {
+        None
+    };
     let cart = state.field.create_cart(field, &request.session_id).await?;
     for item in &request.items {
         let line = CartLineInput {
@@ -188,16 +233,45 @@ pub async fn place_order(
             field,
             &CheckoutInput {
                 cart_id: &cart.id,
-                customer_name: request.customer_name.as_deref(),
+                customer_name: selected_customer
+                    .as_ref()
+                    .map(|(_, name)| name.as_str())
+                    .or(request.customer_name.as_deref()),
+                customer_id: selected_customer.as_ref().map(|(id, _)| id.as_str()),
                 // The route alone. The seat has its own column on Field now,
                 // so it is no longer folded in as `staff/table:12`.
-                sales_channel_detail: Some(request.channel.as_str()),
-                table_number,
+                sales_channel_detail: if request.channel == OrderChannel::Staff
+                    && request.fulfillment_method.is_some()
+                {
+                    None
+                } else {
+                    Some(request.channel.as_str())
+                },
+                order_entry_mode: (request.channel == OrderChannel::Staff
+                    && request.fulfillment_method.is_some())
+                .then_some("staff"),
+                fulfillment_method: request.fulfillment_method.unwrap_or_default().as_str(),
+                table_number: if request.channel != OrderChannel::Staff
+                    || !matches!(request.fulfillment_method, Some(FulfillmentMethod::Pickup))
+                {
+                    table_number
+                } else {
+                    None
+                },
             },
         )
         .await?;
 
-    Ok((StatusCode::CREATED, Json(into_order_response(order))))
+    let customer_link_status = selected_customer.as_ref().map(|(id, _)| {
+        if order.customer_id.as_deref() == Some(id.as_str()) {
+            "confirmed".to_owned()
+        } else {
+            "unconfirmed".to_owned()
+        }
+    });
+    let mut response = into_order_response(order);
+    response.customer_link_status = customer_link_status;
+    Ok((StatusCode::CREATED, Json(response)))
 }
 
 pub async fn list_orders(
@@ -347,11 +421,8 @@ fn decode_channel_detail(detail: Option<&str>) -> (Option<String>, Option<String
 }
 
 pub(crate) fn into_order_response(order: Order) -> OrderResponse {
-    // Field carries the route and the seat as columns of their own now
-    // (PLT-3972). Prefer them; fall back to the detail for rows written
-    // before that. The route still has to be read out of the detail for
-    // staff orders, because the storekit checkout cannot state an entry mode
-    // for a staff bearer yet; the seat only for orders older than 2026-09-05.
+    // Prefer Field's route and table columns; older Cafe orders kept either
+    // or both values in sales_channel_detail.
     let (legacy_channel, legacy_table) =
         decode_channel_detail(order.sales_channel_detail.as_deref());
     let channel = order
@@ -368,13 +439,41 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
         .map(str::to_owned)
         .or(legacy_table);
 
+    // Older Cafe staff orders always wrote pickup even for dine-in. Do not
+    // present that placeholder as a reliable instruction to the kitchen.
+    let fulfillment_method =
+        if order.order_entry_mode.is_none() && channel.as_deref() == Some("staff") {
+            None
+        } else {
+            order.fulfillment_method
+        };
+
+    // Field's public reference is shared with the guest and POS reconciliation.
+    // Older Field versions omitted it, but use the same stable derivation.
+    let order_number = order
+        .order_number
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let digest = format!(
+                "{:x}",
+                Sha256::digest(format!("field-order:{}", order.id).as_bytes())
+            );
+            format!("SK-{}", &digest[..16])
+        });
     OrderResponse {
         order_id: order.id,
+        order_number,
         status: order.status,
         payment_status: order.payment_status,
+        fulfillment_method,
         channel,
         table_number,
         customer_name: order.customer_name,
+        customer_id: order.customer_id,
+        customer_link_status: None,
         total_amount: yen_from_nanodollar(order.total_nanodollar),
         // An order nobody has touched was last changed when it was placed.
         updated_at: order.updated_at.unwrap_or_else(|| order.created_at.clone()),
@@ -404,8 +503,10 @@ mod tests {
         PlaceOrderRequest {
             session_id: "session-1".to_owned(),
             channel: OrderChannel::SelfOrder,
+            fulfillment_method: None,
             table_number: Some("12".to_owned()),
             customer_name: None,
+            confirmed_reception_id: None,
             items,
         }
     }
@@ -499,9 +600,12 @@ mod tests {
     ) -> Order {
         Order {
             id: "co_1".to_owned(),
+            order_number: None,
             status: "placed".to_owned(),
             payment_status: "unpaid".to_owned(),
+            fulfillment_method: None,
             customer_name: None,
+            customer_id: None,
             order_entry_mode: order_entry_mode.map(str::to_owned),
             table_number: table_number.map(str::to_owned),
             sales_channel_detail: sales_channel_detail.map(str::to_owned),
@@ -510,6 +614,27 @@ mod tests {
             updated_at: None,
             items: Vec::new(),
         }
+    }
+
+    #[test]
+    fn counter_uses_field_public_number_and_matches_legacy_derivation() {
+        let mut order = field_order(Some("qr"), Some("12"), None);
+        assert_eq!(
+            into_order_response(field_order(Some("qr"), Some("12"), None)).order_number,
+            "SK-9365b88f974fecba"
+        );
+        order.order_number = Some("SK-from-field".into());
+        assert_eq!(into_order_response(order).order_number, "SK-from-field");
+    }
+
+    #[test]
+    fn old_staff_pickup_placeholder_does_not_claim_takeaway() {
+        let mut old = field_order(None, Some("12"), Some("staff"));
+        old.fulfillment_method = Some("pickup".to_owned());
+        let response = into_order_response(old);
+        assert_eq!(response.channel.as_deref(), Some("staff"));
+        assert_eq!(response.table_number.as_deref(), Some("12"));
+        assert_eq!(response.fulfillment_method, None);
     }
 
     /// The route and the seat come from their own columns once Field carries

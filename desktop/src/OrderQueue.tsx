@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { advanceOrder, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
 import { isClosed, mergeOrderChanges, nextCursor, type QueueScope } from './queuePolling'
 import TableVisitControl from './TableVisitControl'
+import OrderCustomerEditor from './OrderCustomerEditor'
+import { useCurrentStore } from './auth/useCurrentStore'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
@@ -45,6 +47,8 @@ export default function OrderQueue() {
   const [loaded, setLoaded] = useState(false)
   // The latest change seen, as Field stamped it. Null until the full read.
   const cursor = useRef<string | null>(null)
+  const [customerOrder, setCustomerOrder] = useState<Order | null>(null)
+  const store = useCurrentStore()
 
   const loadAll = useCallback(
     async (signal?: AbortSignal) => {
@@ -152,17 +156,23 @@ export default function OrderQueue() {
           return (
             <li key={order.orderId} className={`queue-card status-${order.status}`}>
               <header>
-                <strong>{orderNumber(order.orderId)}</strong>
+                <strong>{order.orderNumber || '注文番号を取得できません'}</strong>
                 <span className={`queue-status status-${order.status}`}>
                   {STATUS_LABELS[order.status] ?? order.status}
                 </span>
               </header>
               <p className="queue-meta">
                 <span>{channelLabel(order.channel)}</span>
+                {order.fulfillmentMethod === 'dine_in' && <span>店内</span>}
+                {order.fulfillmentMethod === 'pickup' && <span>持ち帰り</span>}
                 {order.tableNumber && <span>テーブル {order.tableNumber}</span>}
-                {order.customerName && <span>{order.customerName} 様</span>}
+                {order.customerName && <span>注文時のお名前: {order.customerName} 様</span>}
+                {order.customerId && <span>紐付け顧客: {order.customerId}</span>}
                 <span>{formatYen(order.totalAmount)}</span>
+                <span>会計: {paymentLabel(order.paymentStatus)}</span>
               </p>
+              <button type="button" onClick={() => setCustomerOrder(order)}>顧客を確認・変更</button>
+              {customerOrder?.orderId === order.orderId && <OrderCustomerEditor key={`${store?.id ?? ''}:${order.orderId}`} orderId={order.orderId} orderNumber={order.orderNumber || order.orderId} onClose={() => setCustomerOrder(null)} onChanged={() => void loadAll()} />}
               <ul className="queue-items">
                 {order.items.map((item, index) => {
                   const choices = [item.variantName, ...(item.options ?? [])].filter(Boolean).join(' / ')
@@ -173,7 +183,7 @@ export default function OrderQueue() {
                         {choices && <small className="queue-line-choices">{choices}</small>}
                         {item.note && <small className="queue-line-note">備考: {item.note}</small>}
                       </span>
-                      <span>× {item.quantity}</span>
+                      <span>× {item.quantity} · {formatYen(item.amount)}</span>
                     </li>
                   )
                 })}
@@ -222,6 +232,12 @@ function channelLabel(channel: Order['channel']): string {
   }
 }
 
-function orderNumber(orderId: string): string {
-  return orderId.replace(/^co_/, '').slice(-6).toUpperCase()
+function paymentLabel(status: string): string {
+  switch (status) {
+    case 'paid': return '支払済み'
+    case 'unpaid': return '未確認'
+    case 'refunded': return '返金済み'
+    case 'partially_refunded': return '一部返金'
+    default: return '状態を確認してください'
+  }
 }

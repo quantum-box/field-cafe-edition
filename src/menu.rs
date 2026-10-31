@@ -71,10 +71,8 @@ pub struct MenuItemResponse {
 
 /// The choices one product offers, priced in whole yen for the screens.
 ///
-/// One shape for both readers: the order screens ask by storefront id, the
-/// menu screen by master row. Ids here are storefront ids — the ones a cart
-/// sends back — because Field has no route that reads the master's own
-/// (see the Field-side issue in the task document).
+/// The order screen uses storefront IDs, which a cart sends back. The menu
+/// editor reads ERP identities separately.
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectionsResponse {
@@ -185,27 +183,19 @@ pub async fn list_menu_items(
     }))
 }
 
-/// The choices a master row currently offers, read back through its
-/// storefront twin. A row Field has not projected yet has none to show.
+/// Read editable ERP choices; storefront IDs cannot be used for updates.
 pub async fn get_menu_item_selections(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(item_id): Path<String>,
-) -> Result<Json<SelectionsResponse>, ApiError> {
+) -> Result<Json<Vec<crate::field::EditableOptionGroup>>, ApiError> {
     let credentials = resolve_credentials(&state, &headers).await?;
-    let item = state
-        .field
-        .get_menu_item(credentials.as_field(), &item_id)
-        .await?;
-    let Some(storefront_id) = item.storefront_product_id.as_deref() else {
-        return Ok(Json(SelectionsResponse::default()));
-    };
-    let selections = state
-        .field
-        .get_product_selections(credentials.as_field(), storefront_id)
-        .await?;
-
-    Ok(Json(into_selections_response(selections)))
+    Ok(Json(
+        state
+            .field
+            .get_menu_option_groups(credentials.as_field(), &item_id)
+            .await?,
+    ))
 }
 
 pub async fn create_menu_item(
@@ -467,8 +457,10 @@ mod tests {
                 .map(|option| OptionInput {
                     name: option.to_owned(),
                     price_delta: 0,
+                    ..Default::default()
                 })
                 .collect(),
+            ..Default::default()
         };
 
         assert!(validate(&input(

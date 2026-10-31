@@ -36,6 +36,19 @@ pub struct RuntimeConfig {
     /// 愛犬と来場受付の保存先。Tachyon が払い出す TiDB を想定する。
     /// お客さま本体は Field 側にあるため、ここには保存しない。
     pub database_url: Option<String>,
+    /// Set only after the configured Field deployment is verified to enforce
+    /// requestKey idempotency for membership registration.
+    pub field_membership_replay_verified: bool,
+    /// True only when the configured Field deployment enforces planIfAbsent.
+    pub field_plan_guard_verified: bool,
+    pub field_existing_plan_verified: bool,
+    /// True only for a Field deployment verified to reject duplicate subjects.
+    pub field_subject_guard_verified: bool,
+    /// True only after Field validates selected existing subjects transactionally.
+    pub field_existing_subject_verified: bool,
+    pub field_existing_credential_verified: bool,
+    pub field_credential_guard_verified: bool,
+    pub field_credential_update_verified: bool,
     pub(crate) allowed_origins: Vec<String>,
 }
 
@@ -82,6 +95,35 @@ impl RuntimeConfig {
             // Tachyon が払い出す接続情報は DATABASE_URL で渡されることがある。
             database_url: non_empty_var("FIELD_CAFE_DATABASE_URL")
                 .or_else(|| non_empty_var("DATABASE_URL")),
+            field_membership_replay_verified: non_empty_var(
+                "FIELD_CAFE_MEMBERSHIP_REPLAY_VERIFIED",
+            )
+            .as_deref()
+                == Some("true"),
+            field_plan_guard_verified: non_empty_var("FIELD_CAFE_PLAN_GUARD_VERIFIED").as_deref()
+                == Some("true"),
+            field_existing_plan_verified: non_empty_var("FIELD_CAFE_EXISTING_PLAN_VERIFIED")
+                .as_deref()
+                == Some("true"),
+            field_subject_guard_verified: non_empty_var("FIELD_CAFE_SUBJECT_GUARD_VERIFIED")
+                .as_deref()
+                == Some("true"),
+            field_existing_subject_verified: non_empty_var("FIELD_CAFE_EXISTING_SUBJECT_VERIFIED")
+                .as_deref()
+                == Some("true"),
+            field_existing_credential_verified: non_empty_var(
+                "FIELD_CAFE_EXISTING_CREDENTIAL_VERIFIED",
+            )
+            .as_deref()
+                == Some("true"),
+            field_credential_guard_verified: non_empty_var("FIELD_CAFE_CREDENTIAL_GUARD_VERIFIED")
+                .as_deref()
+                == Some("true"),
+            field_credential_update_verified: non_empty_var(
+                "FIELD_CAFE_CREDENTIAL_UPDATE_VERIFIED",
+            )
+            .as_deref()
+                == Some("true"),
             allowed_origins: parse_csv_list(non_empty_var("FIELD_CAFE_ALLOWED_ORIGINS")),
         })
     }
@@ -130,6 +172,14 @@ impl Default for RuntimeConfig {
             auth_api_base_url: DEFAULT_AUTH_API_BASE_URL.to_owned(),
             platform_id: None,
             database_url: None,
+            field_membership_replay_verified: false,
+            field_plan_guard_verified: false,
+            field_existing_plan_verified: false,
+            field_subject_guard_verified: false,
+            field_existing_subject_verified: false,
+            field_existing_credential_verified: false,
+            field_credential_guard_verified: false,
+            field_credential_update_verified: false,
             allowed_origins: Vec::new(),
         }
     }
