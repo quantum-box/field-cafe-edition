@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ env: { TXCLOUD_PROXY: { fetch: vi.fn() } } }))
+const mocks = vi.hoisted(() => ({ env: { ORDER_BFF_BASE_URL: 'https://fieldcafe-order-bff.txcloud.app', TXCLOUD_PROXY: { fetch: vi.fn() } } }))
 vi.mock('cloudflare:workers', () => ({ env: mocks.env }))
 import { fetchUpstream } from './upstream'
 
@@ -25,6 +25,15 @@ describe('txcloud proxy service binding', () => {
     vi.stubGlobal('fetch', external)
     await fetchUpstream('https://example.test/path')
     expect(external).toHaveBeenCalledOnce()
+    expect(mocks.env.TXCLOUD_PROXY.fetch).not.toHaveBeenCalled()
+  })
+
+  it('uses public routing for the configured BFF including WebSocket upgrades', async () => {
+    const direct = vi.fn().mockResolvedValue(new Response('ok'))
+    vi.stubGlobal('fetch', direct)
+    const init = { headers: { Upgrade: 'websocket' } }
+    await fetchUpstream('https://fieldcafe-order-bff.txcloud.app/internal/tables/example/events', init)
+    expect(direct).toHaveBeenCalledWith('https://fieldcafe-order-bff.txcloud.app/internal/tables/example/events', init)
     expect(mocks.env.TXCLOUD_PROXY.fetch).not.toHaveBeenCalled()
   })
 })

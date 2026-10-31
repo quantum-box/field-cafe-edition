@@ -11,9 +11,14 @@ import { env } from 'cloudflare:workers'
  * wire shape.
  */
 
-/** Call the platform proxy directly to avoid same-zone Worker subrequest loops. */
+/** Use public routing for the BFF; other txcloud services use the platform proxy. */
 export function fetchUpstream(url: string, init: RequestInit = {}): Promise<Response> {
   const target = new URL(url)
+  try {
+    if (target.origin === new URL(env.ORDER_BFF_BASE_URL).origin) return fetch(url, init)
+  } catch {
+    // The BFF may be disabled; retain the normal upstream routing in that case.
+  }
   const proxy = (env as unknown as { TXCLOUD_PROXY?: Fetcher }).TXCLOUD_PROXY
   if (target.protocol === 'https:' && target.hostname.endsWith('.txcloud.app') && proxy) {
     return proxy.fetch(new Request(url, init))
