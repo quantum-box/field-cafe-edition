@@ -1,30 +1,45 @@
 import { useEffect, useRef, useState } from 'react'
-import { endTableVisit, inspectTableVisit, type TableVisit } from './api'
+import { endTableVisitById, inspectTableVisitById, listTableQrs, type TableQr, type TableVisit } from './api'
 import { useCurrentStore } from './auth/useCurrentStore'
 
 /** The counter ends a visit; completing one order does not clear the whole table. */
 export default function TableVisitControl() {
   const store = useCurrentStore()
   const sequence = useRef(0)
-  const [qrUrl, setQrUrl] = useState('')
-  const [inspected, setInspected] = useState<{ qrUrl: string; visit: TableVisit } | null>(null)
+  const listSequence = useRef(0)
+  const [entries, setEntries] = useState<TableQr[]>([])
+  const [entryId, setEntryId] = useState('')
+  const [inspected, setInspected] = useState<{ entryId: string; visit: TableVisit } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
+  const loadEntries = async () => {
+    const current = ++listSequence.current
+    setLoading(true); setError(null); setEntries([])
+    try {
+      const result = await listTableQrs()
+      if (current === listSequence.current) setEntries(result.filter(entry => entry.mode === 'qr' && entry.enabled))
+    } catch (cause) {
+      if (current === listSequence.current) setError(cause instanceof Error ? cause.message : '卓の一覧を取得できませんでした。')
+    } finally { if (current === listSequence.current) setLoading(false) }
+  }
   useEffect(() => {
-    sequence.current++
-    setQrUrl(''); setInspected(null); setConfirm(false); setError(null); setMessage(null); setBusy(false)
-    return () => { sequence.current++ }
+    sequence.current++; listSequence.current++
+    setEntries([]); setEntryId(''); setInspected(null); setConfirm(false); setError(null); setMessage(null); setBusy(false)
+    if (store?.id) void loadEntries()
+    return () => { sequence.current++; listSequence.current++ }
   }, [store?.id])
 
   const inspect = async () => {
+    if (!entries.some(entry => entry.id === entryId)) return
     const current = ++sequence.current
-    const target = qrUrl.trim()
+    const target = entryId
     setBusy(true); setError(null); setMessage(null); setConfirm(false); setInspected(null)
     try {
-      const visit = await inspectTableVisit(target)
-      if (current === sequence.current) setInspected({ qrUrl: target, visit })
+      const visit = await inspectTableVisitById(target)
+      if (current === sequence.current) setInspected({ entryId: target, visit })
     } catch (cause) {
       if (current === sequence.current) setError(cause instanceof Error ? cause.message : '卓の状態を確認できませんでした。')
     } finally { if (current === sequence.current) setBusy(false) }
@@ -34,7 +49,7 @@ export default function TableVisitControl() {
     const current = ++sequence.current
     setBusy(true); setError(null)
     try {
-      await endTableVisit(inspected.qrUrl, inspected.visit.visitId)
+      await endTableVisitById(inspected.entryId, inspected.visit.visitId)
       if (current !== sequence.current) return
       setInspected({ ...inspected, visit: { ...inspected.visit, active: false, visitId: null } })
       setConfirm(false)
@@ -42,8 +57,7 @@ export default function TableVisitControl() {
     } catch (cause) {
       if (current === sequence.current) {
         setError(cause instanceof Error ? cause.message : '卓の利用を終了できませんでした。')
-        setConfirm(false)
-        setInspected(null)
+        setConfirm(false); setInspected(null)
       }
     } finally { if (current === sequence.current) setBusy(false) }
   }
@@ -51,16 +65,20 @@ export default function TableVisitControl() {
   return (
     <details className="table-visit-control">
       <summary>会計・退店後に卓の利用を終了する</summary>
-      <p>卓上QRのURLから対象の卓を確認します。終了すると同席者全員の共有カートと接続が閉じます。</p>
+      <p>店舗と卓を選んで利用状況を確認します。終了すると同席者全員の共有カートと接続が閉じます。</p>
       <form onSubmit={event => { event.preventDefault(); void inspect() }} className="table-visit-form">
-        <label htmlFor="table-qr-url">卓上QRのURL</label>
+        <label htmlFor="table-entry">店舗・卓</label>
         <div>
-          <input id="table-qr-url" type="url" value={qrUrl} required autoComplete="off" disabled={busy}
-            placeholder="https://fieldcafe.txcloud.app/o/…"
-            onChange={event => { setQrUrl(event.target.value); setInspected(null); setConfirm(false); setError(null); setMessage(null) }} />
-          <button type="submit" disabled={busy || !qrUrl.trim()}>{busy ? '確認中…' : '卓を確認'}</button>
+          <select id="table-entry" value={entryId} required disabled={busy || loading}
+            onChange={event => { sequence.current++; setEntryId(event.target.value); setInspected(null); setConfirm(false); setError(null); setMessage(null) }}>
+            <option value="">{loading ? '卓を読み込み中…' : '卓を選択してください'}</option>
+            {entries.map(entry => <option key={entry.id} value={entry.id}>{entry.storeName} · {entry.tableName || entry.tableNumber || '卓'}</option>)}
+          </select>
+          <button type="submit" disabled={busy || loading || !entryId}>{busy ? '確認中…' : '卓を確認'}</button>
         </div>
       </form>
+      {!loading && entries.length === 0 && <p>利用できる卓上 QR がありません。</p>}
+      <button type="button" disabled={busy || loading} onClick={() => { setEntryId(''); setInspected(null); setConfirm(false); void loadEntries() }}>卓の一覧を更新</button>
       {error && <p role="alert" className="step-error">{error}</p>}
       {message && <p role="status">{message}</p>}
       {inspected && <div className="table-visit-result">
