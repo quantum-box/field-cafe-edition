@@ -192,6 +192,7 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
                 .allow_methods([
                     Method::GET,
                     Method::POST,
+                    Method::PUT,
                     Method::PATCH,
                     Method::DELETE,
                     Method::OPTIONS,

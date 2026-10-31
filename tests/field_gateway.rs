@@ -1098,10 +1098,10 @@ async fn the_console_may_name_its_store_on_a_cross_origin_request() {
     let response = reqwest::Client::new()
         .request(
             reqwest::Method::OPTIONS,
-            format!("http://{app_address}/v1/menu/items"),
+            format!("http://{app_address}/v1/order-stores/sto_test/ordering-settings"),
         )
         .header("origin", "http://127.0.0.1:5173")
-        .header("access-control-request-method", "POST")
+        .header("access-control-request-method", "PUT")
         .header(
             "access-control-request-headers",
             "authorization,content-type,x-operator-id",
@@ -1111,6 +1111,15 @@ async fn the_console_may_name_its_store_on_a_cross_origin_request() {
         .expect("the app should answer the preflight");
 
     assert_eq!(response.status().as_u16(), 200);
+    let methods = response
+        .headers()
+        .get("access-control-allow-methods")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    assert!(
+        methods.split(',').any(|method| method.trim() == "PUT"),
+        "PUT preflight must be allowed, got {methods}"
+    );
     let allowed = response
         .headers()
         .get("access-control-allow-headers")
