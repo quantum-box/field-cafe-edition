@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import TableVisitControl from './TableVisitControl'
 const mocks = vi.hoisted(() => ({ list: vi.fn(), inspect: vi.fn(), end: vi.fn(), store: { id: 'tn_test' } }))
@@ -41,4 +41,15 @@ it('discards the previous table when the selected store changes', async () => {
   view.rerender(<TableVisitControl />)
   expect(screen.queryByText('2人が参加しています。')).not.toBeInTheDocument()
   expect(screen.getByLabelText('店舗・卓')).toHaveValue('')
+})
+it('ignores a late table list from the previous tenant', async () => {
+  let resolveOld!: (entries: typeof entry[]) => void
+  mocks.list.mockReset()
+  mocks.list.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve })).mockResolvedValueOnce([])
+  const view = render(<TableVisitControl />)
+  mocks.store = { id: 'tn_other' }
+  view.rerender(<TableVisitControl />)
+  await act(async () => { resolveOld([entry]); await Promise.resolve() })
+  fireEvent.click(screen.getByText('会計・退店後に卓の利用を終了する'))
+  expect(screen.queryByRole('option', { name: 'テスト店舗 · テスト卓' })).not.toBeInTheDocument()
 })
