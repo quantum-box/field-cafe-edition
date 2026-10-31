@@ -24,7 +24,9 @@ export default {
       const bff = await fetchUpstream(`https://fieldcafe-order-bff.txcloud.app/internal/tables/${data.sync_key}/inspect`, {
         headers: { Authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(15000),
       })
-      return Response.json({ fieldStatus: field.status, bffStatus: bff.status, bffContentType: bff.headers.get('content-type') })
+      const body = bff.status === 404 ? await bff.text() : ''
+      const missingRoute = body.includes('No route for:')
+      return Response.json({ fieldStatus: field.status, bffStatus: bff.status, bffContentType: bff.headers.get('content-type'), missingRoute })
     }
     if (new URL(request.url).pathname.startsWith('/api/order-staff/')) return handleOrderStaff(request)
     if (new URL(request.url).pathname.startsWith('/api/order/')) {
