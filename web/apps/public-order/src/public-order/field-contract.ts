@@ -187,6 +187,7 @@ export function normalizeFieldOrder(value: unknown, customerName?: string | null
 
   return {
     orderId: stringValue(object.id),
+    ...(nullableString(object.order_number) ? { orderNumber: nullableString(object.order_number) as string } : {}),
     status: stringValue(object.status, 'placed'),
     paymentStatus: stringValue(object.payment_status, 'unpaid'),
     customerName: nullableString(customerName),

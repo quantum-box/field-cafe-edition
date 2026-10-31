@@ -3,13 +3,21 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   confirmPreReception,
   createReception,
+  stageStaffReception,
   fetchHealth,
+  fetchCustomers,
+  fetchReceptionMembership,
+  type ReceptionMembershipView,
+  type NewReceptionCredential,
+  type ReceptionCredentialUpdate,
   fetchPreReception,
+  fetchPreReceptionResult,
   fetchReceptionForm,
   type CreateReceptionResponse,
   type PreReceptionSummary,
   type ReceptionForm,
   type ReceptionOwnerInput,
+  type CustomerRecord,
 } from './api'
 import { formatSex, formatYen, today } from './format'
 import {
@@ -51,6 +59,18 @@ const PRE_RECEPTION_CODE_LEN = 6
 export default function Reception({ initialCode = '' }: { initialCode?: string } = {}) {
   const [connection, setConnection] = useState<ConnectionState>('loading')
   const [form, setForm] = useState<ReceptionForm | null>(null)
+  const [planId, setPlanId] = useState('')
+  const [memberCandidates, setMemberCandidates] = useState<CustomerRecord[]>([])
+  const [confirmedCustomerId, setConfirmedCustomerId] = useState('')
+  const [memberLookupError, setMemberLookupError] = useState<string | null>(null)
+  const [memberLookupPending, setMemberLookupPending] = useState(false)
+  const [memberDetails, setMemberDetails] = useState<{ id: string; data: ReceptionMembershipView } | null>(null)
+  const [subjectChoices, setSubjectChoices] = useState<(string | null | undefined)[]>([])
+  const [subjectError, setSubjectError] = useState<string | null>(null)
+  const [confirmedCredentialIds, setConfirmedCredentialIds] = useState<string[]>([])
+  const [newCredentials, setNewCredentials] = useState<NewReceptionCredential[]>([])
+  const [credentialUpdates, setCredentialUpdates] = useState<ReceptionCredentialUpdate[]>([])
+  const [pendingStaffCode, setPendingStaffCode] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [currentStep, setCurrentStep] = useState(0)
   const [dogCount, setDogCount] = useState<number | null>(null)
@@ -77,6 +97,16 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   // 受付票はお客さまの手元に残る。1つの配備が複数の店舗を捌く以上、屋号は
   // いま名乗っている店舗から取る（ADR-0003）。
   const store = useCurrentStore()
+  const currentStoreId = useRef<string | undefined>(store?.id)
+  currentStoreId.current = store?.id
+  const [pendingResultMessage, setPendingResultMessage] = useState<string | null>(null)
+  const [pendingResultBusy, setPendingResultBusy] = useState(false)
+
+  useEffect(() => {
+    if (!store?.id) { setPendingStaffCode(null); return }
+    try { setPendingStaffCode(window.localStorage.getItem(`field-cafe.pending-staff.${store.id}`)) }
+    catch { setPendingStaffCode(null) }
+  }, [store?.id])
 
   const checkConnection = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -123,11 +153,47 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setDogs([emptyDog()])
     setConfirmedRules([])
     setFieldConsents({})
+    setPlanId('')
+    setNewCredentials([])
     setReceipt(null)
     setPreview(null)
     setStepError(null)
     setSubmitError(null)
   }, [store?.id])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setMemberCandidates([]); setConfirmedCustomerId(''); setMemberLookupError(null)
+    if ((!preview && currentStep !== STEPS.length - 1) || !form?.receptionFields.some(field => (field.fieldKey === 'plan' || field.fieldKey === 'credential') && field.enabled) || !owner.phone.trim()) { setMemberLookupPending(false); return () => controller.abort() }
+    setMemberLookupPending(true)
+    const nameKey = owner.name.replace(/\s/gu, '')
+    const phoneKey = owner.phone.replace(/\D/gu, '')
+    void fetchCustomers({ query: owner.phone, limit: 100 }, controller.signal).then(items => {
+      if (!controller.signal.aborted) setMemberCandidates(items.filter(item => item.name.replace(/\s/gu, '') === nameKey && (item.phone ?? '').replace(/\D/gu, '') === phoneKey))
+    }).catch(cause => { if (!controller.signal.aborted) setMemberLookupError(cause instanceof Error ? cause.message : '会員候補を確認できません。') }).finally(() => { if (!controller.signal.aborted) setMemberLookupPending(false) })
+    return () => controller.abort()
+  }, [preview, currentStep, form, owner.name, owner.phone, store?.id])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setMemberDetails(null); setSubjectChoices([]); setSubjectError(null); setConfirmedCredentialIds([]); setNewCredentials([]); setCredentialUpdates([])
+    if (confirmedCustomerId) {
+      void fetchReceptionMembership(confirmedCustomerId, controller.signal).then(data => {
+        if (!controller.signal.aborted) setMemberDetails({ id: confirmedCustomerId, data })
+      }).catch(cause => { if (!controller.signal.aborted) setSubjectError(cause instanceof Error ? cause.message : '愛犬の登録情報を確認できません。') })
+    }
+    return () => controller.abort()
+  }, [confirmedCustomerId, store?.id])
+
+  const dogNames = JSON.stringify(dogs.map(dog => dog.name))
+  useEffect(() => { setSubjectChoices([]); setConfirmedCredentialIds([]); setNewCredentials([]); setCredentialUpdates([]) }, [dogNames])
+
+  const subjectsConfirmed = !confirmedCustomerId || (memberDetails?.id === confirmedCustomerId && !subjectError && dogs.every((_, index) => subjectChoices[index] !== undefined))
+  const confirmedSubjects = () => confirmedCustomerId ? { confirmedSubjectIds: dogs.map((_, index) => subjectChoices[index] ?? null), ...(confirmedCredentialIds.length ? { confirmedCredentialIds } : {}), ...(credentialUpdates.length ? { credentialUpdates } : {}) } : {}
+  const credentialSetting = form?.receptionFields.find(field => field.fieldKey === 'credential' && field.enabled)
+  const credentialConfirmed = !credentialSetting?.required || confirmedCredentialIds.length > 0 || newCredentials.length > 0
+  const credentialUpdatesValid = credentialUpdates.every(item => item.label.trim().length > 0 && item.expectedUpdatedAt && confirmedCredentialIds.includes(item.id))
+  const newCredentialsValid = newCredentials.every(item => item.dogIndex < dogs.length && /^[a-z][a-z0-9_]{0,63}$/.test(item.kind) && item.label.trim().length > 0)
 
   const retry = () => {
     void checkConnection()
@@ -251,6 +317,11 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   const submitReception = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!limits || dogCount === null) return
+    if (!credentialUpdatesValid) { setStepError("更新する証明書の情報を確認してください。"); return }
+    if (!newCredentialsValid) { setStepError('証明書の種類と証明書名を確認してください。'); return }
+    if (!credentialConfirmed) { setStepError('証明書を確認してください。登録がない場合は Field で登録してください。'); return }
+    if (!subjectsConfirmed) { setStepError("愛犬の登録情報を確認し、それぞれ選択してください。"); return }
+    if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setStepError('既存会員の候補を確認し、該当するお客さまを選択してください。'); return }
     const error = validateOwner(owner, limits, form ?? undefined) ?? validateDogs(dogs, limits, form ?? undefined)
     if (error || !allRulesConfirmed || !fieldConsentsComplete) {
       setStepError(error ?? '未入力の項目があります。受付票を確認してください。')
@@ -264,14 +335,33 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setSubmitting(true)
     setSubmitError(null)
     try {
-      setReceipt(
-        await createReception({
-          owner: toOwnerInput(owner, form ?? undefined),
-          dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)),
-          confirmedRules,
-          ...(fieldConsentItems.length ? { fieldConsents: fieldConsentAnswers() } : {}),
-        }),
-      )
+      const input = {
+        owner: toOwnerInput(owner, form ?? undefined),
+        dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)),
+        confirmedRules,
+        ...(confirmedCustomerId ? { confirmedCustomerId } : {}),
+        ...confirmedSubjects(),
+        ...(planId ? { planId } : {}),
+        ...(newCredentials.length ? { newCredentials } : {}),
+        ...(fieldConsentItems.length ? { fieldConsents: fieldConsentAnswers() } : {}),
+      }
+      const needsStaging = form?.receptionFields.some(field => field.enabled && (field.fieldKey === 'plan' || field.fieldKey === 'credential'))
+      if (needsStaging) {
+        if (!store?.id) throw new Error('店舗を選択してから受付してください。')
+        const storageKey = `field-cafe.pending-staff.${store.id}`
+        if (window.localStorage.getItem(storageKey)) throw new Error('前回の受付結果を確認してください。')
+        const staged = await stageStaffReception(input)
+        // Save the recovery code before any Field mutation. If storage fails,
+        // leave the pending row untouched and do not send confirmation.
+        window.localStorage.setItem(storageKey, staged.code)
+        setPendingStaffCode(staged.code)
+        const result = await confirmPreReception(staged.code, fieldConsentAnswers(), input)
+        window.localStorage.removeItem(storageKey)
+        setPendingStaffCode(null)
+        setReceipt(result)
+      } else {
+        setReceipt(await createReception(input))
+      }
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : '受付を登録できませんでした')
     } finally {
@@ -286,6 +376,8 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setDogs([emptyDog()])
     setConfirmedRules([])
     setFieldConsents({})
+    setNewCredentials([])
+    setCredentialUpdates([])
     setStepError(null)
     setSubmitError(null)
     setReceipt(null)
@@ -330,6 +422,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     }
     setCodeBusy(true)
     setCodeError(null)
+    const storeId = store?.id
     try {
       const found = await fetchPreReception(entered)
       setPreview(found)
@@ -352,6 +445,19 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
       setConfirmedRules(found.confirmedRules)
     } catch (error) {
       setPreview(null)
+      // A confirmed code no longer has a pending preview. Its receipt can be
+      // recovered on another staff device without submitting it again.
+      try {
+        const result = await fetchPreReceptionResult(entered)
+        if (storeId && currentStoreId.current === storeId && result.status === 'confirmed' && result.reception) {
+          if (window.localStorage.getItem(`field-cafe.pending-staff.${storeId}`) === entered) {
+            window.localStorage.removeItem(`field-cafe.pending-staff.${storeId}`)
+            setPendingStaffCode(null)
+          }
+          setReceipt({ ...result.reception, status: 'accepted' })
+          return
+        }
+      } catch { /* Keep the original lookup error. */ }
       setCodeError(error instanceof Error ? error.message : '受付コードを確認できませんでした')
     } finally {
       setCodeBusy(false)
@@ -360,6 +466,11 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
 
   const confirmCode = async () => {
     if (!preview || !fieldConsentsComplete || !limits) return
+    if (!credentialUpdatesValid) { setCodeError("更新する証明書の情報を確認してください。"); return }
+    if (!newCredentialsValid) { setCodeError('証明書の種類と証明書名を確認してください。'); return }
+    if (!credentialConfirmed) { setCodeError('証明書を確認してください。登録がない場合は Field で登録してください。'); return }
+    if (!subjectsConfirmed) { setCodeError("愛犬の登録情報を確認し、それぞれ選択してください。"); return }
+    if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setCodeError('既存会員の候補を確認し、該当するお客さまを選択してください。'); return }
     const error = validateOwner(owner, limits, form ?? undefined) ?? validateDogs(dogs, limits, form ?? undefined)
     if (error) { setCodeError(error); return }
     if (connection !== 'connected') {
@@ -369,13 +480,52 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setCodeBusy(true)
     setCodeError(null)
     try {
-      setReceipt(await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers() }))
+      const result = await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(confirmedCustomerId ? { confirmedCustomerId } : {}), ...confirmedSubjects(), ...(newCredentials.length ? { newCredentials } : {}) })
+      if (store?.id && window.localStorage.getItem(`field-cafe.pending-staff.${store.id}`) === preview.code) {
+        window.localStorage.removeItem(`field-cafe.pending-staff.${store.id}`); setPendingStaffCode(null)
+      }
+      setReceipt(result)
     } catch (error) {
       setCodeError(error instanceof Error ? error.message : '受付を登録できませんでした')
     } finally {
       setCodeBusy(false)
     }
   }
+
+  const checkPendingResult = async () => {
+    if (!pendingStaffCode || !store?.id) return
+    const storeId = store.id
+    const savedCode = pendingStaffCode
+    setPendingResultBusy(true)
+    setPendingResultMessage(null)
+    try {
+      const result = await fetchPreReceptionResult(savedCode)
+      if (currentStoreId.current !== storeId || window.localStorage.getItem(`field-cafe.pending-staff.${storeId}`) !== savedCode) return
+      if (result.status === 'confirmed' && result.reception) {
+        window.localStorage.removeItem(`field-cafe.pending-staff.${storeId}`)
+        setPendingStaffCode(null)
+        setReceipt({ ...result.reception, status: 'accepted' })
+      } else if (result.status === 'pending') {
+        setCode(savedCode); setCodeEntryOpen(true); setPreview(null)
+        setPendingResultMessage('未受付です。受付コードを確認して内容を確認してください。')
+      } else {
+        setPendingResultMessage('受付の結果を確認中です。受付一覧で状態を確認し、必要に応じて復旧してください。')
+      }
+    } catch (error) {
+      if (currentStoreId.current === storeId) setPendingResultMessage(error instanceof Error ? error.message : '受付結果を確認できませんでした。')
+    } finally {
+      setPendingResultBusy(false)
+    }
+  }
+
+  const renderPendingStaff = () => pendingStaffCode && <div role="alert">
+    <p>前回の受付コード {pendingStaffCode} の結果を確認してください。受付履歴または受付一覧で状態を確認するまで、同じお客さまを再登録しないでください。</p>
+    <button type="button" disabled={pendingResultBusy} onClick={() => void checkPendingResult()}>受付結果を確認</button>
+    {pendingResultMessage && <p>{pendingResultMessage}</p>}
+    <button type="button" onClick={() => { if (store?.id) window.localStorage.removeItem(`field-cafe.pending-staff.${store.id}`); setPendingStaffCode(null) }}>受付状況を確認して解除</button>
+  </div>
+
+  const renderPlanSelection = () => form?.receptionFields.some(field => field.fieldKey === 'plan' && field.enabled) && <label className="field"><span>会員プラン（登録済みの場合は選択不要）</span><select value={planId} onChange={event => setPlanId(event.target.value)}><option value="">登録済み、または選択しない</option>{(form.membershipPlans ?? []).map(plan => <option key={plan.id} value={plan.id} disabled={plan.feeJpy !== 0}>{plan.name}{plan.feeJpy !== 0 ? '（Field で料金・登録を確認）' : ''}</option>)}</select></label>
 
   const renderFieldConsents = () => fieldConsentItems.length > 0 && (
     <fieldset className="rules-list field-consents">
@@ -390,6 +540,49 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
       ))}
     </fieldset>
   )
+
+  const renderMemberConfirmation = () => <>
+    {memberLookupError && <p role="alert">{memberLookupError}</p>}
+    {memberCandidates.length > 0 && <fieldset><legend>既存会員の本人確認</legend><p>候補の情報を確認して該当するお客さまを選んでください。</p>{memberCandidates.map(candidate => <label key={candidate.customerId}><input type="radio" name="confirmed-customer" checked={confirmedCustomerId === candidate.customerId} onChange={() => setConfirmedCustomerId(candidate.customerId)} />{candidate.name} · {candidate.phone} · {candidate.customerId} · 愛犬: {candidate.dogs.map(dog => dog.name).join('、') || '登録なし'}</label>)}</fieldset>}
+    {subjectError && <p role="alert">{subjectError}</p>}
+    {confirmedCustomerId && !memberDetails && !subjectError && <p role="status">愛犬の登録情報を確認しています…</p>}
+    {memberDetails?.id === confirmedCustomerId && dogs.map((dog, index) => <label key={index}>愛犬「{dog.name}」の登録確認
+      <select aria-label={`愛犬 ${dog.name} の登録確認`} value={subjectChoices[index] === undefined ? '' : subjectChoices[index] === null ? 'new' : `existing:${subjectChoices[index]}`} onChange={event => {
+        const value = event.target.value
+        setConfirmedCredentialIds([]); setNewCredentials([]); setCredentialUpdates([])
+        setSubjectChoices(current => { const next = [...current]; next[index] = value === 'new' ? null : value.startsWith('existing:') ? value.slice(9) : undefined; return next })
+      }}><option value="">選択してください</option><option value="new">新規登録する</option>{memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => <option key={subject.id} value={`existing:${subject.id}`}>{subject.name}（{subject.id}）</option>)}</select>
+    </label>)}
+    {credentialSetting && <fieldset><legend>{credentialSetting.label}の確認{credentialSetting.required ? '（必須）' : '（任意）'}</legend>
+      <p>スタッフが証明書と有効期限を確認してください。新しい証明書の登録と、登録済み証明書の更新ができます。</p>
+      {memberDetails?.id === confirmedCustomerId && memberDetails.data.credentials.filter(item => !item.archived && (!item.subjectId || subjectChoices.includes(item.subjectId))).map(item => {
+        const update = credentialUpdates.find(entry => entry.id === item.id)
+        return <div key={item.id}><label><input type="checkbox" checked={confirmedCredentialIds.includes(item.id)} onChange={event => {
+          setConfirmedCredentialIds(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))
+          if (!event.target.checked) setCredentialUpdates(current => current.filter(entry => entry.id !== item.id))
+        }} />{item.label} · {memberDetails.data.subjects.find(subject => subject.id === item.subjectId)?.name ?? '会員本人'} · 有効期限: {item.expiresOn ?? '未登録'} · {item.verifiedAt ? '確認記録あり' : '確認記録なし'}</label>
+        {confirmedCredentialIds.includes(item.id) && !update && <button type="button" disabled={!item.updatedAt} onClick={() => setCredentialUpdates(current => [...current, { id: item.id, expectedUpdatedAt: item.updatedAt!, label: item.label, issuedOn: item.issuedOn, expiresOn: item.expiresOn, verified: null }])}>この証明書を更新</button>}
+        {update && <fieldset><legend>{item.label}の更新</legend>
+          <label>証明書名<input aria-label={`${item.label} の更新名`} value={update.label} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, label: event.target.value } : entry))} /></label>
+          <label>発行日<input aria-label={`${item.label} の更新発行日`} type="date" value={update.issuedOn ?? ''} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, issuedOn: event.target.value || null } : entry))} /></label>
+          <label>有効期限<input aria-label={`${item.label} の更新有効期限`} type="date" value={update.expiresOn ?? ''} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, expiresOn: event.target.value || null } : entry))} /></label>
+          <label><input type="checkbox" checked={update.verified === true} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, verified: event.target.checked ? true : null } : entry))} />更新した証明書を確認した</label>
+          <button type="button" onClick={() => setCredentialUpdates(current => current.filter(entry => entry.id !== item.id))}>更新を取り消す</button>
+        </fieldset>}</div>
+      })}
+      {<><button type="button" onClick={() => setNewCredentials(current => [...current, { dogIndex: 0, kind: '', label: '', verified: false }])}>証明書を新規登録</button>
+        {newCredentials.map((item, index) => <div key={index}>
+          <label>対象の愛犬<select aria-label={`証明書 ${index + 1} の愛犬`} value={item.dogIndex} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, dogIndex: Number(event.target.value) } : entry))}>{dogs.map((dog, dogIndex) => <option key={dogIndex} value={dogIndex}>{dog.name}</option>)}</select></label>
+          <label>証明書の種類コード<input aria-label={`証明書 ${index + 1} の種類コード`} value={item.kind} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, kind: event.target.value } : entry))} /></label>
+          <label>証明書名<input aria-label={`証明書 ${index + 1} の名前`} value={item.label} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, label: event.target.value } : entry))} /></label>
+          <label>発行日<input aria-label={`証明書 ${index + 1} の発行日`} type="date" value={item.issuedOn ?? ''} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, issuedOn: event.target.value || undefined } : entry))} /></label>
+          <label>有効期限<input aria-label={`証明書 ${index + 1} の有効期限`} type="date" value={item.expiresOn ?? ''} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, expiresOn: event.target.value || undefined } : entry))} /></label>
+          <label><input type="checkbox" checked={item.verified} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, verified: event.target.checked } : entry))} />証明書を確認した</label>
+          <button type="button" onClick={() => setNewCredentials(current => current.filter((_, i) => i !== index))}>この証明書を削除</button>
+        </div>)}
+      </>}
+    </fieldset>}
+  </>
 
   const renderCodeEntry = () => (
     <section className="checkin-card code-entry" aria-labelledby="step-heading">
@@ -455,6 +648,8 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
             </dl>
             {form && <>
               <h3>お客さま情報の確認・追加入力</h3>
+              {renderMemberConfirmation()}
+              {renderPlanSelection()}
               <OwnerFields form={form} owner={owner} onChange={setOwner} />
               {dogs.map((dog, index) => <fieldset className="dog-card" key={index}>
                 <legend>{dog.name}の追加入力</legend>
@@ -484,7 +679,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
           {preview ? 'やめる' : 'はじめの画面へ戻る'}
         </button>
         {preview ? (
-          <button type="button" className="primary-button" onClick={() => void confirmCode()} disabled={codeBusy || !fieldConsentsComplete}>
+          <button type="button" className="primary-button" onClick={() => void confirmCode()} disabled={codeBusy || memberLookupPending || !fieldConsentsComplete}>
             {codeBusy ? '受付票を発行中…' : 'この内容で受付する'}<span aria-hidden="true">→</span>
           </button>
         ) : (
@@ -623,6 +818,8 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
             </label>
           ))}
         </fieldset>
+        {renderMemberConfirmation()}
+        {renderPlanSelection()}
         {renderFieldConsents()}
       </>
     )
@@ -649,6 +846,8 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
             <div><p className="section-code">Self check-in / {businessDate}</p><h1>ドッグラン受付</h1></div>
             <p>画面に沿って入力すると、受付票ができあがります。所要時間は約3分です。</p>
           </section>
+
+          {!receipt && renderPendingStaff()}
 
           {!receipt && !form && (
             <section className="checkin-card">
@@ -684,7 +883,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
                 {currentStep < STEPS.length - 1 ? (
                   <button type="button" className="primary-button" onClick={continueToNextStep}>次へ進む <span aria-hidden="true">→</span></button>
                 ) : (
-                  <button type="submit" className="primary-button" disabled={submitting || !allRulesConfirmed || !fieldConsentsComplete}>
+                  <button type="submit" className="primary-button" disabled={submitting || memberLookupPending || !allRulesConfirmed || !fieldConsentsComplete}>
                     {submitting ? '受付票を発行中…' : 'この内容で受付する'}<span aria-hidden="true">→</span>
                   </button>
                 )}

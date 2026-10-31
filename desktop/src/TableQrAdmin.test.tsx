@@ -1,0 +1,88 @@
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import TableQrAdmin from './TableQrAdmin'
+const mocks = vi.hoisted(() => ({ list: vi.fn(), stores: vi.fn(), create: vi.fn(), inspect: vi.fn(), end: vi.fn(), maintain: vi.fn(), store: { id: 'tn_test', name: 'テスト店舗' } }))
+vi.mock('./api', () => ({
+  listPhysicalOrderStores: mocks.stores, listTableQrs: mocks.list, createTableQr: mocks.create, inspectTableVisitById: mocks.inspect, endTableVisitById: mocks.end, maintainTableQr: mocks.maintain,
+  tableQrUrl: (token: string) => `https://cafe.test/o/${token}`,
+}))
+vi.mock('./auth/useCurrentStore', () => ({ useCurrentStore: () => mocks.store }))
+const entry = { id: `poe_${'1'.repeat(26)}`, storeId: 'bst_test', storeName: 'テスト店舗', tableName: '窓際', tableNumber: '5', mode: 'qr', enabled: true }
+const visit = { active: true, visitId: 'b'.repeat(32), members: 2, pending: false, storeName: 'テスト店舗', tableName: '窓際' }
+beforeEach(() => { vi.resetAllMocks(); mocks.store = { id: 'tn_test', name: 'テスト店舗' }; mocks.list.mockResolvedValue([entry]); mocks.stores.mockResolvedValue([{ id: 'bst_test', name: '本店' }]); mocks.create.mockResolvedValue({ ...entry, publicToken: 'q'.repeat(32) }); mocks.inspect.mockResolvedValue(visit); mocks.end.mockResolvedValue({ ok: true }) })
+afterEach(cleanup)
+it('creates a printable QR without keeping the token in the list', async () => {
+  render(<TableQrAdmin />)
+  await screen.findByText('テスト店舗 · 窓際')
+  fireEvent.change(await screen.findByLabelText('店舗'), { target: { value: 'bst_test' } })
+  fireEvent.change(screen.getByLabelText('卓名'), { target: { value: 'テラス' } })
+  fireEvent.change(screen.getByLabelText('卓番号'), { target: { value: '8' } })
+  fireEvent.click(screen.getByRole('button', { name: 'QRを発行' }))
+  expect(await screen.findByRole('button', { name: '印刷する' })).toBeInTheDocument()
+  expect(mocks.create).toHaveBeenCalledWith({ storeId: 'bst_test', tableName: 'テラス', tableNumber: '8' })
+  expect(screen.getByText(/この QR は今だけ表示/)).toBeInTheDocument()
+})
+it('uses the selected entry ID and visit ID after explicit confirmation', async () => {
+  render(<TableQrAdmin />)
+  fireEvent.click(await screen.findByRole('button', { name: '利用状況を確認' }))
+  expect(await screen.findByText('2人が参加しています。')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '利用終了へ進む' }))
+  expect(mocks.end).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'この卓の利用を終了' }))
+  await screen.findByRole('status')
+  expect(mocks.inspect).toHaveBeenCalledWith(entry.id)
+  expect(mocks.end).toHaveBeenCalledWith(entry.id, visit.visitId)
+})
+it('does not offer to end an unresolved order', async () => {
+  mocks.inspect.mockResolvedValue({ ...visit, pending: true })
+  render(<TableQrAdmin />)
+  fireEvent.click(await screen.findByRole('button', { name: '利用状況を確認' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('送信結果が未確認')
+  expect(screen.queryByRole('button', { name: '利用終了へ進む' })).not.toBeInTheDocument()
+})
+it('drops an inspected visit when the staff switches stores', async () => {
+  const view = render(<TableQrAdmin />)
+  fireEvent.click(await screen.findByRole('button', { name: '利用状況を確認' }))
+  await screen.findByText('2人が参加しています。')
+  mocks.store = { id: 'tn_other', name: '別店舗' }
+  mocks.list.mockResolvedValue([])
+  view.rerender(<TableQrAdmin />)
+  expect(screen.queryByRole('button', { name: '利用終了へ進む' })).not.toBeInTheDocument()
+})
+
+it('requires confirmation before reissuing and displays the new QR', async () => {
+  mocks.maintain.mockResolvedValue({ publicToken: 'z'.repeat(32) })
+  render(<TableQrAdmin />)
+  fireEvent.click(await screen.findByRole('button', { name: 'QRを再発行' }))
+  expect(mocks.maintain).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '確認して再発行' }))
+  expect(await screen.findByText(/古い QR は使えません/)).toBeInTheDocument()
+  expect(mocks.maintain).toHaveBeenCalledWith(entry.id, 'reissue')
+  expect(screen.getByText(`https://cafe.test/o/${'z'.repeat(32)}`)).toBeInTheDocument()
+})
+it('requires confirmation before recovering a held QR', async () => {
+  mocks.maintain.mockResolvedValue({ publicToken: 'r'.repeat(32) })
+  render(<TableQrAdmin />)
+  fireEvent.click(await screen.findByRole('button', { name: 'QRの復旧' }))
+  expect(mocks.maintain).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '確認して復旧して再発行' }))
+  expect(await screen.findByRole('button', { name: '印刷する' })).toBeInTheDocument()
+  expect(mocks.maintain).toHaveBeenCalledWith(entry.id, 'recover')
+})
+
+it('requires choosing a physical store before issuing a QR', async () => {
+  render(<TableQrAdmin />)
+  await screen.findByRole('option', {name: '本店'})
+  fireEvent.change(screen.getByLabelText('卓名'), {target: {value: '窓際'}})
+  fireEvent.change(screen.getByLabelText('卓番号'), {target: {value: '5'}})
+  fireEvent.submit(screen.getByRole('button', {name: 'QRを発行'}).closest('form')!)
+  expect(await screen.findByRole('alert')).toHaveTextContent('店舗・卓名・卓番号')
+  expect(mocks.create).not.toHaveBeenCalled()
+})
+
+it('warns if an existing QR has no physical store association', async () => {
+  mocks.list.mockResolvedValue([{ ...entry, storeId: null }])
+  render(<TableQrAdmin />)
+  expect(await screen.findByText(/物理店舗に紐付いていません/)).toBeInTheDocument()
+})

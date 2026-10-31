@@ -1,7 +1,7 @@
 {
   "name": "field-cafe-public-order",
   "private": true,
-  "version": "0.5.2",
+  "version": "0.5.3",
   "type": "module",
   "scripts": {
     "dev": "npm run wrangler-config && vite dev --host 127.0.0.1",

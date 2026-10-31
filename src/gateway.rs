@@ -32,6 +32,9 @@ pub struct AppState {
     pub pool: Db,
     /// 匿名の事前受付経路が使う、店舗ごとの屋号キャッシュと書き込み予算（ADR-0004）。
     pub public_reception: PublicReceptionGuard,
+    /// A recovery holds a lock connection while making Field calls and needs a
+    /// second DB connection to persist. Bound concurrent recoveries per pool.
+    pub(crate) pre_reception_recovery_limit: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -42,6 +45,7 @@ impl AppState {
             auth,
             pool,
             public_reception: PublicReceptionGuard::default(),
+            pre_reception_recovery_limit: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
 }
@@ -243,6 +247,7 @@ impl From<FieldError> for ApiError {
             FieldError::Forbidden(_) => (StatusCode::FORBIDDEN, "field_forbidden"),
             FieldError::NotFound(_) => (StatusCode::NOT_FOUND, "field_not_found"),
             FieldError::BadRequest(_) => (StatusCode::BAD_REQUEST, "field_rejected_request"),
+            FieldError::Conflict(_) => (StatusCode::CONFLICT, "field_conflict"),
             FieldError::Transport(_) => (StatusCode::BAD_GATEWAY, "field_unavailable"),
         };
 

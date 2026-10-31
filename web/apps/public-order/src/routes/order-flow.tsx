@@ -65,10 +65,6 @@ function newIdempotencyKey(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-function orderNumber(orderId: string): string {
-  const normalized = orderId.trim()
-  return normalized.length > 8 ? normalized.slice(-8).toUpperCase() : normalized.toUpperCase()
-}
 
 /** `+80円` / `−50円` / nothing for a free choice. */
 function formatDelta(delta: number): string {
@@ -754,7 +750,7 @@ function CompleteStep({ order, isKiosk, publicToken, busy, onEnd, onNext }: Comp
       <p className="eyebrow">Order received</p>
       <h1 id="complete-title">ご注文を受け付けました</h1>
       <p className="order-number-label">注文番号</p>
-      <strong className="order-number">{orderNumber(order.orderId)}</strong>
+      <strong className="order-number">{order.orderNumber || '番号を確認できません。スタッフにお声がけください。'}</strong>
       <p className="complete-copy">お会計はカウンターでお願いします。できあがりましたらお呼びします。</p>
       <ul className="confirm-list">
         {order.items.map((item, index) => {

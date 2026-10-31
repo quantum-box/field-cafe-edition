@@ -123,6 +123,9 @@ spec:
         compatibilityDate: "2026-08-26"
         compatibilityFlags:
           - nodejs_compat
+        services:
+          - binding: TXCLOUD_PROXY
+            service: txcloud-proxy
         observability:
           enabled: true
       # ブラウザの __Host- cookie の裏に Field の session token を置く。
@@ -153,9 +156,9 @@ spec:
           type: credential
           valueFrom:
             secret: fieldcafe/ORDER_SYNC_SECRET
-        # 同じ卓上QRから参加する来店を同期する。Field通信は引き続きUIが担当する。
+        # 同期 BFF の稼働確認後に接続先を設定する。それまでは既存の注文経路を使う。
         - name: ORDER_BFF_BASE_URL
-          value: https://fieldcafe-order-bff.txcloud.app
+          value: disabled
         # Field通信はUI Workerが担当する。同期有効化時もこの接続先を使う。
         # 注文画面が直接呼ぶ Field の公開注文 API。店舗トークンは持たず、Field が
         # 発行する session token を KV に置いて使う（ADR-0001）。
@@ -204,6 +207,7 @@ spec:
             newSqliteClasses:
               - OrderGroup
       environments:
+        production: {}
         preview:
           envVars:
             - name: ORDER_SYNC_SECRET

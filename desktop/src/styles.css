@@ -1536,3 +1536,13 @@ button { border-radius: 0; }
 .table-visit-control button { padding: .65rem 1rem; border: 1px solid #bbb6aa; border-radius: 6px; background: white; cursor: pointer; }
 .table-visit-control button:disabled { opacity: .5; cursor: default; }
 .table-visit-result { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #dcd8ce; }
+
+.table-qr-form { display: flex; gap: 1rem; align-items: end; flex-wrap: wrap; }
+.table-qr-form label { display: grid; gap: .4rem; }
+.table-qr-admin li { margin: .6rem 0; }
+.table-qr-admin li button { margin-left: 1rem; }
+.qr-print-sheet { margin: 1.5rem 0; padding: 1rem; background: white; overflow-wrap: anywhere; }
+@media print {
+  body:has(.qr-print-sheet) .app-header, body:has(.qr-print-sheet) .table-qr-admin > :not(.qr-print-sheet) { display: none !important; }
+  .qr-print-sheet button { display: none; }
+}
