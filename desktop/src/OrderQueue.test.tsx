@@ -40,6 +40,17 @@ test('shows where each order stands and who placed it', async () => {
   expect(screen.getByText('テーブル 12')).toBeInTheDocument()
 })
 
+test('shows the fulfillment method and table to the kitchen', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ orders: [
+    order({ orderId: 'co_dine001', channel: 'staff', fulfillmentMethod: 'dine_in', tableNumber: '12' }),
+    order({ orderId: 'co_pick002', channel: 'staff', fulfillmentMethod: 'pickup', tableNumber: null }),
+  ] }))
+  render(<OrderQueue />)
+  expect(await screen.findByText('店内')).toBeInTheDocument()
+  expect(screen.getByText('テーブル 12')).toBeInTheDocument()
+  expect(screen.getByText('持ち帰り')).toBeInTheDocument()
+})
+
 test('offers only the next step of the Field lifecycle', async () => {
   const fetchMock = vi
     .spyOn(globalThis, 'fetch')

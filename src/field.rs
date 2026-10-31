@@ -186,7 +186,8 @@ impl FieldClient {
             // The cafe takes payment at the counter, so no payment provider is
             // involved and the order is placed straight away.
             "payment_method": "in_store",
-            "fulfillment_method": "pickup",
+            "fulfillment_method": input.fulfillment_method,
+            "order_entry_mode": input.order_entry_mode,
             "sales_channel": "physical_store",
             "sales_channel_detail": input.sales_channel_detail,
             "table_number": input.table_number,
@@ -738,10 +739,9 @@ impl OrderTransition {
 pub struct CheckoutInput<'a> {
     pub cart_id: &'a str,
     pub customer_name: Option<&'a str>,
-    /// Which route took the order: `self`, `staff` or `kiosk`. The storekit
-    /// checkout has no way to state an entry mode for a staff bearer (Field
-    /// resolves `order_entry_mode` only behind a public entry point), so the
-    /// route still rides here until it does. The seat no longer does.
+    pub fulfillment_method: &'a str,
+    pub order_entry_mode: Option<&'a str>,
+    /// Legacy route marker for old clients; new staff orders use order_entry_mode.
     pub sales_channel_detail: Option<&'a str>,
     /// Seat a dine-in order is served to (tachyonfield#1138). A column of its
     /// own on Field's side; this app used to fold it into the detail above.
@@ -815,9 +815,11 @@ pub struct Order {
     pub id: String,
     pub status: String,
     pub payment_status: String,
+    #[serde(default)]
+    pub fulfillment_method: Option<String>,
     pub customer_name: Option<String>,
-    /// How the order was entered: `qr`, `kiosk`, or `staff`. Field derives it
-    /// from the entry point behind the QR and a caller cannot state it.
+    /// How the order was entered: `qr`, `kiosk`, or `staff`. Public routes
+    /// derive it from the entry point; authenticated staff may supply `staff`.
     ///
     /// Absent on orders placed before Field carried the column, and on a Field
     /// deployment that predates it — hence `default` rather than a hard

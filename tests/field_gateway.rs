@@ -550,6 +550,53 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
     assert_eq!(checkout.body["table_number"], "12");
 }
 
+#[tokio::test]
+async fn staff_orders_send_formal_channel_and_selected_fulfillment() {
+    for (method, expected_table) in [("dine_in", json!("12")), ("pickup", Value::Null)] {
+        let (field, mut seen) = start_field_stub().await;
+        let (status, _) = call(
+            field,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "sessionId": "staff-session", "channel": "staff", "fulfillmentMethod": method,
+                "tableNumber": "12", "items": [{"productId":"pd_latte", "quantity":1}]
+            })),
+        )
+        .await;
+        assert_eq!(status, 201);
+        seen.recv().await.expect("cart");
+        seen.recv().await.expect("item");
+        let checkout = seen.recv().await.expect("checkout");
+        assert_eq!(checkout.body["order_entry_mode"], "staff");
+        assert_eq!(checkout.body["sales_channel_detail"], Value::Null);
+        assert_eq!(checkout.body["fulfillment_method"], method);
+        assert_eq!(checkout.body["table_number"], expected_table);
+    }
+}
+
+#[tokio::test]
+async fn older_staff_clients_keep_their_table_and_legacy_attribution() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, _) = call(
+        field,
+        "POST",
+        "/v1/orders",
+        Some(json!({
+            "sessionId": "staff-session", "channel": "staff", "tableNumber": "12",
+            "items": [{"productId":"pd_latte", "quantity":1}]
+        })),
+    )
+    .await;
+    assert_eq!(status, 201);
+    seen.recv().await.unwrap();
+    seen.recv().await.unwrap();
+    let checkout = seen.recv().await.unwrap();
+    assert_eq!(checkout.body["order_entry_mode"], Value::Null);
+    assert_eq!(checkout.body["sales_channel_detail"], "staff");
+    assert_eq!(checkout.body["table_number"], "12");
+}
+
 /// The caller's own bearer is what Field sees. There is no store token behind
 /// this app any more, so an order is always attributable to the person who
 /// keyed it in.

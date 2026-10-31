@@ -49,6 +49,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [menuError, setMenuError] = useState<string | null>(null)
   const [cart, setCart] = useState<Cart>({})
   const [tableNumber, setTableNumber] = useState('')
+  const [fulfillmentMethod, setFulfillmentMethod] = useState<'dine_in' | 'pickup'>('dine_in')
   const [customerName, setCustomerName] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -119,7 +120,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
       const order = await placeOrder({
         sessionId: currentSessionId(),
         channel,
-        tableNumber: tableNumber.trim() || undefined,
+        fulfillmentMethod: channel === 'staff' ? fulfillmentMethod : 'pickup',
+        tableNumber: channel === 'staff' && fulfillmentMethod === 'pickup' ? undefined : tableNumber.trim() || undefined,
         customerName: customerName.trim() || undefined,
         items: orderLines(cart),
       })
@@ -297,7 +299,12 @@ export default function OrderPad({ channel }: OrderPadProps) {
         )}
 
         <div className="field-grid order-fields">
-          <label className="field">
+          {channel === 'staff' && <label className="field"><span>受け渡し方法</span>
+            <select value={fulfillmentMethod} onChange={(event) => setFulfillmentMethod(event.target.value === 'pickup' ? 'pickup' : 'dine_in')}>
+              <option value="dine_in">店内</option><option value="pickup">持ち帰り</option>
+            </select>
+          </label>}
+          {(channel !== 'staff' || fulfillmentMethod === 'dine_in') && <label className="field">
             <span>
               テーブル番号 <em>任意</em>
             </span>
@@ -307,7 +314,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
               onChange={(event) => setTableNumber(event.target.value)}
               placeholder="12"
             />
-          </label>
+          </label>}
           <label className="field">
             <span>
               お名前 <em>任意</em>
