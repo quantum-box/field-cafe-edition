@@ -18,6 +18,18 @@ it('rejects cross-origin mutation and websocket connections before contacting th
   }
   expect(fetch).not.toHaveBeenCalled()
 })
+it('accepts only the public production origin when the platform forwards to its Worker host', async () => {
+  const worker = 'https://fieldcafe.quantum-box.workers.dev/api/order/group/cart'
+  for (const origin of ['https://evil.test', 'https://fieldcafe.txcloud.app.evil.test']) {
+    expect((await proxyOrderRequest(new Request(worker, { method: 'POST', headers: { Origin: origin } }))).status).toBe(403)
+  }
+  const accepted = await proxyOrderRequest(new Request(worker, { method: 'POST', headers: { Origin: 'https://fieldcafe.txcloud.app' } }))
+  expect(accepted.status).toBe(401) // Passed origin validation; no session cookie was supplied.
+  const otherWorker = await proxyOrderRequest(new Request('https://other.workers.dev/api/order/group/cart', {
+    method: 'POST', headers: { Origin: 'https://fieldcafe.txcloud.app' },
+  }))
+  expect(otherWorker.status).toBe(403)
+})
 it('authenticates the server and replaces forged headers with verified membership, never forwarding Field credentials', async () => {
   const response = new Response('test')
   const fetch = vi.fn().mockResolvedValue(response); vi.stubGlobal('fetch', fetch)

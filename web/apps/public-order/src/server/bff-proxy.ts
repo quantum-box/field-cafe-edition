@@ -37,7 +37,10 @@ export async function inputBody(request: Request, maximumBytes = MAX_BODY): Prom
 export async function proxyOrderRequest(request: Request): Promise<Response> {
   const url = new URL(request.url)
   const websocket = request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
-  if ((request.method !== 'GET' || websocket) && request.headers.get('Origin') !== url.origin) {
+  const origin = request.headers.get('Origin')
+  // The platform proxy forwards the public host to this specific Worker host.
+  const publicProductionOrigin = url.origin === 'https://fieldcafe.quantum-box.workers.dev' && origin === 'https://fieldcafe.txcloud.app'
+  if ((request.method !== 'GET' || websocket) && origin !== url.origin && !publicProductionOrigin) {
     return Response.json({ message: 'この接続元から注文できません。' }, { status: 403 })
   }
   const action = url.pathname.slice('/api/order/group'.length)
