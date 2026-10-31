@@ -564,27 +564,53 @@ async fn find_customer(
     let phone_key = db::phone_key(&owner.phone);
     let owner_name_key = name_key(&owner.name);
 
-    let candidates = state
-        .field
-        .list_customers(
-            credentials,
-            CustomerQuery {
-                phone: Some(&owner.phone),
-                ..CustomerQuery::default()
-            },
-        )
-        .await?;
-
-    let matched = candidates.into_iter().find(|candidate| {
-        candidate
-            .phone
-            .as_deref()
-            .map(db::phone_key)
-            .is_some_and(|candidate_phone| candidate_phone == phone_key)
-            && name_key(&candidate.name) == owner_name_key
-    });
-
-    Ok(matched)
+    if phone_key.is_empty() {
+        return Err(ApiError::invalid_reception("電話番号を確認してください。"));
+    }
+    const PAGE_SIZE: u32 = 100;
+    const MAX_PAGES: u32 = 20;
+    let mut matched: Option<Customer> = None;
+    for page in 0..MAX_PAGES {
+        let (candidates, has_more) = state
+            .field
+            .customer_candidates_page(
+                credentials,
+                CustomerQuery {
+                    phone: Some(&owner.phone),
+                    limit: Some(PAGE_SIZE),
+                    offset: Some(page * PAGE_SIZE),
+                    ..CustomerQuery::default()
+                },
+            )
+            .await?;
+        if has_more && candidates.len() != PAGE_SIZE as usize {
+            return Err(ApiError::conflict(
+                "顧客候補をすべて確認できません。スタッフにお知らせください。",
+            ));
+        }
+        for candidate in candidates {
+            if candidate
+                .phone
+                .as_deref()
+                .map(db::phone_key)
+                .is_some_and(|value| value == phone_key)
+                && name_key(&candidate.name) == owner_name_key
+            {
+                if matched.is_some() {
+                    return Err(ApiError::conflict(
+                        "同じ氏名と電話番号の顧客が複数います。顧客情報を確認してください。",
+                    ));
+                }
+                matched = Some(candidate);
+            }
+        }
+        if !has_more {
+            return Ok(matched);
+        }
+    }
+    Err(ApiError::conflict(
+        "顧客候補が多すぎるため、自動で特定できません。",
+    ))
 }
 
 /// 受付番号は営業日ごとの連番で採番する。他端末と競合したら採番からやり直す。
@@ -896,6 +922,8 @@ mod field_reception_tests {
     struct StubData {
         seen: Vec<(String, Value)>,
         customer: Option<Value>,
+        customer_pages: Vec<Vec<Value>>,
+        omit_customer_pagination: bool,
         subjects: Vec<Value>,
         fail_registration: bool,
         definitions: Vec<Value>,
@@ -910,6 +938,16 @@ mod field_reception_tests {
         assert_eq!(request.headers()["authorization"], "Bearer reception-test");
         assert_eq!(request.headers()["x-operator-id"], "tn_test");
         let path = request.uri().path().to_owned();
+        let offset = request
+            .uri()
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .find_map(|part| {
+                part.strip_prefix("offset=")
+                    .and_then(|v| v.parse::<usize>().ok())
+            })
+            .unwrap_or(0);
         let entity_type = request
             .uri()
             .query()
@@ -935,7 +973,14 @@ mod field_reception_tests {
             }
             ("GET", "/v1/erp/membership/consent-items") => json!({"items": [item()]}),
             ("GET", "/v1/storekit/customers") => {
-                json!({"items": data.customer.iter().collect::<Vec<_>>()})
+                if data.omit_customer_pagination {
+                    json!({"items": data.customer.iter().collect::<Vec<_>>()})
+                } else if !data.customer_pages.is_empty() {
+                    let page = offset / 100;
+                    json!({"items": data.customer_pages.get(page).cloned().unwrap_or_default(), "has_more": page + 1 < data.customer_pages.len()})
+                } else {
+                    json!({"items": data.customer.iter().collect::<Vec<_>>(), "has_more": false})
+                }
             }
             ("GET", "/v1/erp/membership/customers/cus_test") => {
                 json!({"customer": data.customer, "subjects": data.subjects})
@@ -998,6 +1043,67 @@ mod field_reception_tests {
             operator_id: "tn_test",
             platform_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn ambiguous_customer_on_a_later_page_never_registers_or_updates() {
+        let (state, stub, server) = state().await;
+        let candidate =
+            json!({"id":"cus_one", "name":"テスト 花子", "phone":"090-1234-5678", "email":""});
+        let mut first = vec![candidate.clone()];
+        first.extend((0..99).map(|i| json!({"id": format!("cus_other_{i}"), "name": "別の方", "phone":"090-1234-5678", "email":""})));
+        stub.lock().unwrap().customer_pages = vec![
+            first,
+            vec![json!({"id":"cus_two", "name":"テスト花子", "phone":"09012345678", "email":""})],
+        ];
+        let error = register_field_reception(&state, credentials(), &reception())
+            .await
+            .unwrap_err();
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), 8192).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("複数"));
+        assert!(!stub
+            .lock()
+            .unwrap()
+            .seen
+            .iter()
+            .any(|(path, body)| path == "/v1/erp/membership/registrations" && !body.is_null()));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn customer_match_on_later_page_is_found() {
+        let (state, stub, server) = state().await;
+        let first = (0..100).map(|i| json!({"id": format!("cus_other_{i}"), "name":"別の方", "phone":"09012345678", "email":""})).collect();
+        stub.lock().unwrap().customer_pages = vec![
+            first,
+            vec![json!({"id":"cus_test", "name":"テスト花子", "phone":"09012345678", "email":""})],
+        ];
+        let matched = find_customer(&state, credentials(), &reception().owner)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.id, "cus_test");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn missing_pagination_metadata_never_registers_a_customer() {
+        let (state, stub, server) = state().await;
+        stub.lock().unwrap().omit_customer_pagination = true;
+        assert!(
+            register_field_reception(&state, credentials(), &reception())
+                .await
+                .is_err()
+        );
+        assert!(!stub
+            .lock()
+            .unwrap()
+            .seen
+            .iter()
+            .any(|(path, body)| path == "/v1/erp/membership/registrations" && !body.is_null()));
+        server.abort();
     }
 
     #[tokio::test]

@@ -343,6 +343,22 @@ impl FieldClient {
         Ok(list.items)
     }
 
+    /// A page for identity matching. Missing pagination metadata is an error:
+    /// treating a truncated candidate list as complete can merge two people.
+    pub async fn customer_candidates_page(
+        &self,
+        credentials: FieldCredentials<'_>,
+        query: CustomerQuery<'_>,
+    ) -> Result<(Vec<Customer>, bool), FieldError> {
+        let list: StoreKitList<Customer> = self
+            .request(Method::GET, &customers_path(&query), credentials, None)
+            .await?;
+        let has_more = list.has_more.ok_or_else(|| {
+            FieldError::Transport("顧客候補の続きがあるか確認できません。".into())
+        })?;
+        Ok((list.items, has_more))
+    }
+
     pub async fn get_customer(
         &self,
         credentials: FieldCredentials<'_>,
@@ -575,6 +591,7 @@ pub struct CustomerQuery<'a> {
     pub phone: Option<&'a str>,
     pub email: Option<&'a str>,
     pub limit: Option<u32>,
+    pub offset: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -648,6 +665,9 @@ fn customers_path(query: &CustomerQuery<'_>) -> String {
             pairs.append_pair("email", email);
         }
         pairs.append_pair("limit", &limit.to_string());
+        if let Some(offset) = query.offset {
+            pairs.append_pair("offset", &offset.to_string());
+        }
     }
 
     match url.query() {
@@ -736,6 +756,8 @@ impl CartLineInput<'_> {
 #[derive(Debug, Deserialize)]
 struct StoreKitList<T> {
     items: Vec<T>,
+    #[serde(default)]
+    has_more: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
