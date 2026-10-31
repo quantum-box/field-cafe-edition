@@ -1041,6 +1041,48 @@ async fn filters_receptions_by_customer() {
 }
 
 #[tokio::test]
+async fn receipt_search_and_keyset_pagination_are_scoped_to_the_store() {
+    let app = test_app!("receipt_search_pages");
+    let (_, first) = app.post_reception(&reception("090-8888-1011", 1)).await;
+    let (_, second) = app.post_reception(&reception("090-8888-1012", 1)).await;
+    let (_, third) = app.post_reception(&reception("090-8888-1013", 1)).await;
+    assert!(
+        first["receptionId"].is_number()
+            && second["receptionId"].is_number()
+            && third["receptionId"].is_number()
+    );
+    let (status, page) = app.get("/v1/receptions?limit=1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["hasMore"], true);
+    let row = &page["receptions"][0];
+    let next = format!(
+        "/v1/receptions?limit=1&beforeReceivedAt={}&beforeId={}",
+        row["receivedAt"].as_str().unwrap(),
+        row["receptionId"].as_u64().unwrap()
+    );
+    let (status, page2) = app.get(&next).await;
+    assert_eq!(status, StatusCode::OK, "{page2}");
+    assert_ne!(row["receptionId"], page2["receptions"][0]["receptionId"]);
+    let (status, _) = app.get("/v1/receptions?beforeId=1").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, found) = app.get("/v1/receptions?query=1011").await;
+    assert_eq!(found["receptions"].as_array().unwrap().len(), 1);
+    assert_eq!(found["receptions"][0]["receptionId"], first["receptionId"]);
+    let (_, normalized) = app.get("/v1/receptions?query=09088881011").await;
+    assert_eq!(normalized["receptions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        normalized["receptions"][0]["receptionId"],
+        first["receptionId"]
+    );
+    let (_, literal) = app.get("/v1/receptions?query=%25").await;
+    assert!(literal["receptions"].as_array().unwrap().is_empty());
+    let (_, other_store) = app
+        .get_as(OTHER_OPERATOR_ID, "/v1/receptions?query=1011")
+        .await;
+    assert!(other_store["receptions"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn rejects_a_limit_outside_the_supported_range() {
     let app = test_app!("limit_range");
 

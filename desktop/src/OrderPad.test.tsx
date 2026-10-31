@@ -103,6 +103,28 @@ test('staff explicitly selects a reception and is warned if Field does not confi
   expect(screen.getByRole('alert')).toHaveTextContent('再注文せず')
 })
 
+test('staff searches and loads more receptions without automatically choosing a customer', async () => {
+  const next = { ...RECEPTION, receptionId: 41, receptionNumber: 'RCP-0006', receivedAt: '2026-08-25T09:20:00', customer: { ...RECEPTION.customer, name: '別のお客さま' } }
+  mockPad([[/\/v1\/receptions\?/, url => {
+    const text = String(url)
+    if (text.includes('query=')) return json({ receptions: [next], hasMore: false })
+    if (text.includes('beforeId=42')) return json({ receptions: [next], hasMore: false })
+    return json({ receptions: [RECEPTION], hasMore: true })
+  }]])
+  await renderPad('staff')
+  fireEvent.click(screen.getByRole('button', { name: '受付済みのお客さまを選ぶ' }))
+  const select = await screen.findByLabelText('受付を確認して選択（任意）')
+  expect(select).toHaveValue('')
+  fireEvent.change(select, { target: { value: '42' } })
+  fireEvent.click(screen.getByRole('button', { name: 'さらに受付を表示' }))
+  await screen.findByRole('option', { name: /RCP-0006.*別のお客さま/ })
+  expect(select).toHaveValue('42')
+  fireEvent.change(screen.getByLabelText('受付の名前・電話番号・受付番号で検索'), { target: { value: '別のお客さま' } })
+  expect(screen.queryByLabelText('受付を確認して選択（任意）')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '受付済みのお客さまを選ぶ' }))
+  expect(await screen.findByLabelText('受付を確認して選択（任意）')).toHaveValue('')
+})
+
 test('a guest cannot see the staff reception selector', async () => {
   mockPad()
   await renderPad('self')
