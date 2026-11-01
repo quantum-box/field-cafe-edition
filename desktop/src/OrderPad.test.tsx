@@ -87,6 +87,16 @@ test('a sold-out item cannot be added', async () => {
   expect(screen.getByText('売切れ')).toBeInTheDocument()
 })
 
+test('refreshing the menu makes a resumed item orderable again', async () => {
+  let soldOut = true
+  mockPad([[/\/v1\/menu\/products\/pd_latte\/availability$/, () => json({ soldOut })]])
+  await renderPad()
+  expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeDisabled()
+  soldOut = false
+  fireEvent.click(screen.getByRole('button', { name: 'メニューを更新' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeEnabled())
+})
+
 test('an item sold out after being added cannot be submitted', async () => {
   let calls = 0
   const fetchMock = mockPad([[/\/v1\/menu\/products\/pd_latte\/availability$/, () => json({ soldOut: ++calls > 2 })]])

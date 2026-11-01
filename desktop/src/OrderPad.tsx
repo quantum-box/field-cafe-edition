@@ -73,8 +73,10 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [choosing, setChoosing] = useState<MenuEntry | null>(null)
   const [loadingChoices, setLoadingChoices] = useState<string | null>(null)
   const [soldOutIds, setSoldOutIds] = useState<Set<string>>(new Set())
+  const menuVersion = useRef(0)
 
   const loadMenu = useCallback(async (signal?: AbortSignal) => {
+    const version = ++menuVersion.current
     setMenuError(null)
     try {
       const next = await fetchMenu(signal)
@@ -82,13 +84,13 @@ export default function OrderPad({ channel }: OrderPadProps) {
       for (let start = 0; start < next.items.length; start += 8) {
         const batch = next.items.slice(start, start + 8)
         states.push(...await Promise.all(batch.map(async item => ({ id: item.id, ...(await getProductAvailability(item.id)) }))))
-        if (signal?.aborted) return
+        if (signal?.aborted || version !== menuVersion.current) return
       }
-      if (signal?.aborted) return
+      if (signal?.aborted || version !== menuVersion.current) return
       setSoldOutIds(new Set(states.filter(item => item.soldOut).map(item => item.id)))
       setMenu(next)
     } catch (error) {
-      if (signal?.aborted) return
+      if (signal?.aborted || version !== menuVersion.current) return
       setMenu(null)
       setMenuError(error instanceof Error ? error.message : 'メニューを取得できませんでした')
     }
@@ -97,7 +99,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   useEffect(() => {
     const controller = new AbortController()
     void loadMenu(controller.signal)
-    return () => controller.abort()
+    return () => { controller.abort(); menuVersion.current++ }
   }, [loadMenu])
 
   useEffect(() => {
@@ -203,6 +205,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setCustomerName('')
     setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionQuery(''); setReceptionsError(null)
     setSubmitError(null)
+    void loadMenu()
   }
 
   if (placed) {
@@ -253,6 +256,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
             : 'メニューを選んで注文すると、カウンターでお会計いただけます。'}
         </p>
       </section>
+
+      <button type="button" className="retry-api" onClick={() => void loadMenu()}>メニューを更新</button>
 
       {menuError && (
         <p className="step-error" role="alert">
