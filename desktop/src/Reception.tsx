@@ -543,7 +543,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
 
   const renderMemberConfirmation = () => <>
     {memberLookupError && <p role="alert">{memberLookupError}</p>}
-    {memberCandidates.length > 0 && <fieldset><legend>既存会員の本人確認</legend><p>候補の情報を確認して該当するお客さまを選んでください。</p>{memberCandidates.map(candidate => <label key={candidate.customerId}><input type="radio" name="confirmed-customer" checked={confirmedCustomerId === candidate.customerId} onChange={() => setConfirmedCustomerId(candidate.customerId)} />{candidate.name} · {candidate.phone} · {candidate.customerId} · 愛犬: {candidate.dogs.map(dog => dog.name).join('、') || '登録なし'}</label>)}</fieldset>}
+    {memberCandidates.length > 0 && <fieldset><legend>既存会員の本人確認</legend><p>候補の情報を確認して該当するお客さまを選んでください。</p>{memberCandidates.map(candidate => <label key={candidate.customerId}><input type="radio" name="confirmed-customer" checked={confirmedCustomerId === candidate.customerId} onChange={() => setConfirmedCustomerId(candidate.customerId)} />{candidate.name} · 電話番号下4桁: {(candidate.phone ?? '').replace(/\D/gu, '').slice(-4)} · 愛犬: {candidate.dogs.map(dog => dog.name).join('、') || '登録なし'}</label>)}</fieldset>}
     {subjectError && <p role="alert">{subjectError}</p>}
     {confirmedCustomerId && !memberDetails && !subjectError && <p role="status">愛犬の登録情報を確認しています…</p>}
     {memberDetails?.id === confirmedCustomerId && dogs.map((dog, index) => <label key={index}>愛犬「{dog.name}」の登録確認

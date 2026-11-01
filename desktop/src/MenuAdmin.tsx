@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import ProductAvailabilityControl from './ProductAvailabilityControl'
+import { viewPath } from './routing'
 import {
   createMenuItem,
   deleteMenuItem,
@@ -239,9 +240,10 @@ export default function MenuAdmin() {
           <p className="section-code">Menu master</p>
           <h1>メニュー管理</h1>
         </div>
-        <p>メニューは TACHYON Field の商品マスタに保存され、他のアプリからも同じ内容が見えます。</p>
+        <p>メニューは TACHYON Field の商品マスタに保存され、他のアプリからも同じ内容が見えます。在庫を管理する商品は、Field で在庫を登録してから注文してください。</p>
       </section>
 
+      <p>店舗全体の注文受付は、<a href={viewPath('table-qrs')}>卓上 QR 管理で店舗を選んで停止・再開</a>できます。</p>
       <form className="menu-form" onSubmit={save} noValidate>
         <h2>{editingId ? 'メニューを編集' : 'メニューを追加'}</h2>
         <div className="field-grid">

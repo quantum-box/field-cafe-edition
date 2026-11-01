@@ -74,10 +74,38 @@ const PLACED = {
 function mockPad(extra: Parameters<typeof mockApi>[0] = []) {
   return mockApi([
     ...extra,
+    [/\/v1\/menu\/products\/.*\/availability$/, () => json({ soldOut: false })],
     [/\/v1\/menu\/selections\//, () => json(NO_CHOICES)],
     [/\/v1\/menu$/, () => json(MENU)],
   ])
 }
+
+test('a sold-out item cannot be added', async () => {
+  mockPad([[/\/v1\/menu\/products\/pd_latte\/availability$/, () => json({ soldOut: true })]])
+  await renderPad()
+  expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeDisabled()
+  expect(screen.getByText('売切れ')).toBeInTheDocument()
+})
+
+test('an item sold out after being added cannot be submitted', async () => {
+  let calls = 0
+  const fetchMock = mockPad([[/\/v1\/menu\/products\/pd_latte\/availability$/, () => json({ soldOut: ++calls > 2 })]])
+  await renderPad()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('売切れになった商品')
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/v1/orders'))).toBe(false)
+})
+
+test('an item sold out after the menu loaded is not added', async () => {
+  let calls = 0
+  mockPad([[/\/v1\/menu\/products\/pd_latte\/availability$/, () => json({ soldOut: ++calls > 1 })]])
+  await renderPad()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('カフェラテは売切れになりました')
+  expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeDisabled()
+})
 
 async function renderPad(channel: 'self' | 'staff' = 'self') {
   render(<OrderPad channel={channel} />)
