@@ -74,10 +74,66 @@ const PLACED = {
 function mockPad(extra: Parameters<typeof mockApi>[0] = []) {
   return mockApi([
     ...extra,
+    [/\/v1\/menu\/products\/.*\/availability$/, () => json({ soldOut: false })],
     [/\/v1\/menu\/selections\//, () => json(NO_CHOICES)],
     [/\/v1\/menu$/, () => json(MENU)],
   ])
 }
+
+test('a sold-out item cannot be added', async () => {
+  mockPad([[/\/v1\/menu\/products\/pd_latte\/availability$/, () => json({ soldOut: true })]])
+  await renderPad()
+  expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeDisabled()
+  expect(screen.getByText('売切れ')).toBeInTheDocument()
+})
+
+test('refreshing the menu makes a resumed item orderable again', async () => {
+  let soldOut = true
+  mockPad([[/\/v1\/menu\/products\/pd_latte\/availability$/, () => json({ soldOut })]])
+  await renderPad()
+  expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeDisabled()
+  soldOut = false
+  fireEvent.click(screen.getByRole('button', { name: 'メニューを更新' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeEnabled())
+})
+
+test('a product removed from the refreshed menu remains visible and blocks checkout until removed', async () => {
+  let menu = MENU
+  mockPad([[/\/v1\/menu$/, () => json(menu)]])
+  await renderPad()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await waitFor(() => expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1'))
+  fireEvent.click(screen.getByRole('button', { name: 'トースト を1つ追加' }))
+  await waitFor(() => expect(screen.getByLabelText('トースト の数量')).toHaveTextContent('1'))
+  menu = { ...MENU, items: MENU.items.filter(item => item.id !== 'pd_latte') }
+  fireEvent.click(screen.getByRole('button', { name: 'メニューを更新' }))
+  const warning = await screen.findByRole('alert')
+  expect(warning).toHaveTextContent('販売が終了した商品があります')
+  expect(warning).toHaveTextContent('カフェラテ')
+  expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'この商品を削除' }))
+  expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeEnabled()
+})
+
+test('an item sold out after being added cannot be submitted', async () => {
+  let calls = 0
+  const fetchMock = mockPad([[/\/v1\/menu\/products\/pd_latte\/availability$/, () => json({ soldOut: ++calls > 2 })]])
+  await renderPad()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('売切れになった商品')
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/v1/orders'))).toBe(false)
+})
+
+test('an item sold out after the menu loaded is not added', async () => {
+  let calls = 0
+  mockPad([[/\/v1\/menu\/products\/pd_latte\/availability$/, () => json({ soldOut: ++calls > 1 })]])
+  await renderPad()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('カフェラテは売切れになりました')
+  expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeDisabled()
+})
 
 async function renderPad(channel: 'self' | 'staff' = 'self') {
   render(<OrderPad channel={channel} />)

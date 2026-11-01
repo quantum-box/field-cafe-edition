@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   fetchMenu,
+  getProductAvailability,
   fetchReceptionPage,
   type ReceptionRecord,
   fetchProductSelections,
@@ -71,13 +72,28 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [selections, setSelections] = useState<SelectionsByProduct>({})
   const [choosing, setChoosing] = useState<MenuEntry | null>(null)
   const [loadingChoices, setLoadingChoices] = useState<string | null>(null)
+  const [soldOutIds, setSoldOutIds] = useState<Set<string>>(new Set())
+  const menuVersion = useRef(0)
+  const productNames = useRef<Record<string, string>>({})
 
   const loadMenu = useCallback(async (signal?: AbortSignal) => {
+    const version = ++menuVersion.current
     setMenuError(null)
     try {
-      setMenu(await fetchMenu(signal))
+      const next = await fetchMenu(signal)
+      const states: { id: string; soldOut: boolean }[] = []
+      for (let start = 0; start < next.items.length; start += 8) {
+        const batch = next.items.slice(start, start + 8)
+        states.push(...await Promise.all(batch.map(async item => ({ id: item.id, ...(await getProductAvailability(item.id)) }))))
+        if (signal?.aborted || version !== menuVersion.current) return
+      }
+      if (signal?.aborted || version !== menuVersion.current) return
+      for (const item of next.items) productNames.current[item.id] = item.name
+      setSoldOutIds(new Set(states.filter(item => item.soldOut).map(item => item.id)))
+      setMenu(next)
     } catch (error) {
-      if (signal?.aborted) return
+      if (signal?.aborted || version !== menuVersion.current) return
+      setMenu(null)
       setMenuError(error instanceof Error ? error.message : 'メニューを取得できませんでした')
     }
   }, [])
@@ -85,7 +101,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   useEffect(() => {
     const controller = new AbortController()
     void loadMenu(controller.signal)
-    return () => controller.abort()
+    return () => { controller.abort(); menuVersion.current++ }
   }, [loadMenu])
 
   useEffect(() => {
@@ -109,6 +125,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const items = menu?.items ?? []
   const grouped = useMemo(() => groupByCategory(menu), [menu])
   const lines = useMemo(() => cartLines(cart, items, selections), [cart, items, selections])
+  const missingLines = menu ? Object.entries(cart).filter(([, line]) => !items.some(item => item.id === line.productId)) : []
   const total = lines.reduce((sum, line) => sum + line.amount, 0)
   const count = cartCount(cart)
 
@@ -119,27 +136,38 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
   /** "+" on the list: an item with choices opens the sheet, a plain one goes straight in. */
   const addProduct = async (item: MenuEntry) => {
-    let choices = selections[item.id]
-    if (!choices) {
-      setLoadingChoices(item.id)
-      try {
+    if (soldOutIds.has(item.id)) return
+    setLoadingChoices(item.id)
+    try {
+      const availability = await getProductAvailability(item.id)
+      if (availability.soldOut) {
+        setSoldOutIds(current => new Set(current).add(item.id))
+        setSubmitError(`${item.name}は売切れになりました。`)
+        return
+      }
+      let choices = selections[item.id]
+      if (!choices) {
         choices = await fetchProductSelections(item.id)
         setSelections((current) => ({ ...current, [item.id]: choices }))
-      } catch (error) {
-        setSubmitError(error instanceof Error ? error.message : '選択肢を取得できませんでした')
-        return
-      } finally {
-        setLoadingChoices(null)
       }
+      if (hasChoices(choices)) {
+        setChoosing(item)
+        return
+      }
+      updateCart((current) => changeLineQuantity(current, item.id, 1))
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : '商品の販売状況を確認できませんでした')
+    } finally {
+      setLoadingChoices(null)
     }
-    if (hasChoices(choices)) {
-      setChoosing(item)
-      return
-    }
-    updateCart((current) => changeLineQuantity(current, item.id, 1))
   }
 
   const submit = async () => {
+    if (submitting) return
+    if (missingLines.length > 0) {
+      setSubmitError('販売が終了した商品を注文内容から削除してください。')
+      return
+    }
     if (lines.length === 0) {
       setSubmitError('商品を選んでください。')
       return
@@ -147,6 +175,17 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setSubmitting(true)
     setSubmitError(null)
     try {
+      try {
+        const checks = await Promise.all([...new Set(lines.map(line => line.line.productId))].map(getProductAvailability))
+        if (checks.some(item => item.soldOut)) {
+          setSubmitError('売切れになった商品があります。メニューを更新して注文内容を確認してください。')
+          await loadMenu()
+          return
+        }
+      } catch {
+        setSubmitError('商品の販売状況を確認できません。メニューを更新してからお試しください。')
+        return
+      }
       const order = await placeOrder({
         sessionId: currentSessionId(),
         channel,
@@ -173,6 +212,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setCustomerName('')
     setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionQuery(''); setReceptionsError(null)
     setSubmitError(null)
+    void loadMenu()
   }
 
   if (placed) {
@@ -224,6 +264,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
         </p>
       </section>
 
+      <button type="button" className="retry-api" onClick={() => void loadMenu()}>メニューを更新</button>
+
       {menuError && (
         <p className="step-error" role="alert">
           {menuError}{' '}
@@ -253,6 +295,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
                     <strong>{item.name}</strong>
                     {item.description && <small>{item.description}</small>}
                     <em>{formatYen(item.price)}</em>
+                    {soldOutIds.has(item.id) && <small role="status">売切れ</small>}
                   </div>
                   <div className="menu-item-actions">
                     <button
@@ -269,7 +312,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
                     <button
                       type="button"
                       aria-label={`${item.name} を1つ追加`}
-                      disabled={loadingChoices === item.id}
+                      disabled={soldOutIds.has(item.id) || loadingChoices === item.id}
                       onClick={() => void addProduct(item)}
                     >
                       ＋
@@ -284,7 +327,10 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
       <section className="order-summary" aria-labelledby="order-summary-title">
         <h2 id="order-summary-title">ご注文内容</h2>
-        {lines.length === 0 ? (
+        {missingLines.length > 0 && <div role="alert"><p>販売が終了した商品があります。削除してから注文してください。</p>
+          {missingLines.map(([key, line]) => <p key={key}>{productNames.current[line.productId] ?? '販売終了した商品'} × {line.quantity} <button type="button" onClick={() => updateCart(current => { const next = { ...current }; delete next[key]; return next })}>この商品を削除</button></p>)}
+        </div>}
+        {lines.length === 0 && missingLines.length === 0 ? (
           <p className="order-empty">まだ選ばれていません。</p>
         ) : (
           <ul className="order-lines">
@@ -309,6 +355,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
                     <button
                       type="button"
                       aria-label={`ご注文内容の${label} を1つ追加`}
+                      disabled={soldOutIds.has(line.line.productId)}
                       onClick={() => updateCart((current) => changeQuantity(current, line.key, 1))}
                     >
                       ＋
@@ -387,7 +434,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
             type="button"
             className="primary-button"
             onClick={() => void submit()}
-            disabled={submitting || lines.length === 0}
+            disabled={submitting || lines.length === 0 || missingLines.length > 0}
           >
             {submitting ? '送信中…' : 'この内容で注文する'}
             <span aria-hidden="true">→</span>

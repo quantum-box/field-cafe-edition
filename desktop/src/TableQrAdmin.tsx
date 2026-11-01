@@ -79,7 +79,7 @@ export default function TableQrAdmin() {
     finally { if (current === generation.current) setBusy(false) }
   }
   return <section className="table-qr-admin">
-    <h1>卓上 QR 管理</h1><p>卓ごとの QR を発行し、会計・退店後に利用を終了します。</p>
+    <h1>卓上 QR 管理</h1><p>卓ごとの QR を発行し、会計・退店後に利用を終了します。注文受付の停止・再開は店舗を選ぶと設定できます。</p>
     <form onSubmit={event => void create(event)} className="table-qr-form">
       <label>店舗<select value={physicalStoreId} onChange={event => setPhysicalStoreId(event.target.value)} required>
         <option value="">店舗を選択してください</option>
