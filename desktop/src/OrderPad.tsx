@@ -74,6 +74,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [loadingChoices, setLoadingChoices] = useState<string | null>(null)
   const [soldOutIds, setSoldOutIds] = useState<Set<string>>(new Set())
   const menuVersion = useRef(0)
+  const productNames = useRef<Record<string, string>>({})
 
   const loadMenu = useCallback(async (signal?: AbortSignal) => {
     const version = ++menuVersion.current
@@ -87,6 +88,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         if (signal?.aborted || version !== menuVersion.current) return
       }
       if (signal?.aborted || version !== menuVersion.current) return
+      for (const item of next.items) productNames.current[item.id] = item.name
       setSoldOutIds(new Set(states.filter(item => item.soldOut).map(item => item.id)))
       setMenu(next)
     } catch (error) {
@@ -123,6 +125,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const items = menu?.items ?? []
   const grouped = useMemo(() => groupByCategory(menu), [menu])
   const lines = useMemo(() => cartLines(cart, items, selections), [cart, items, selections])
+  const missingLines = menu ? Object.entries(cart).filter(([, line]) => !items.some(item => item.id === line.productId)) : []
   const total = lines.reduce((sum, line) => sum + line.amount, 0)
   const count = cartCount(cart)
 
@@ -161,6 +164,10 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
   const submit = async () => {
     if (submitting) return
+    if (missingLines.length > 0) {
+      setSubmitError('販売が終了した商品を注文内容から削除してください。')
+      return
+    }
     if (lines.length === 0) {
       setSubmitError('商品を選んでください。')
       return
@@ -320,7 +327,10 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
       <section className="order-summary" aria-labelledby="order-summary-title">
         <h2 id="order-summary-title">ご注文内容</h2>
-        {lines.length === 0 ? (
+        {missingLines.length > 0 && <div role="alert"><p>販売が終了した商品があります。削除してから注文してください。</p>
+          {missingLines.map(([key, line]) => <p key={key}>{productNames.current[line.productId] ?? '販売終了した商品'} × {line.quantity} <button type="button" onClick={() => updateCart(current => { const next = { ...current }; delete next[key]; return next })}>この商品を削除</button></p>)}
+        </div>}
+        {lines.length === 0 && missingLines.length === 0 ? (
           <p className="order-empty">まだ選ばれていません。</p>
         ) : (
           <ul className="order-lines">
@@ -345,6 +355,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
                     <button
                       type="button"
                       aria-label={`ご注文内容の${label} を1つ追加`}
+                      disabled={soldOutIds.has(line.line.productId)}
                       onClick={() => updateCart((current) => changeQuantity(current, line.key, 1))}
                     >
                       ＋
@@ -423,7 +434,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
             type="button"
             className="primary-button"
             onClick={() => void submit()}
-            disabled={submitting || lines.length === 0}
+            disabled={submitting || lines.length === 0 || missingLines.length > 0}
           >
             {submitting ? '送信中…' : 'この内容で注文する'}
             <span aria-hidden="true">→</span>
