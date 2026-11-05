@@ -12,6 +12,7 @@ const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
 /** How Field spells the pickup lifecycle, and what a cafe calls each step. */
 const STATUS_LABELS: Record<string, string> = {
+  pending: '支払い待ち',
   placed: '受付済み',
   confirmed: '確認済み',
   preparing: '準備中',
@@ -226,7 +227,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
                     {next.label}
                   </button>
                 ) : (
-                  <span className="queue-closed">対応済み</span>
+                  <span className="queue-closed">{isClosed(order.status) ? '対応済み' : '支払いの確認待ち'}</span>
                 )}
                 {!isClosed(order.status) && (
                   <button

@@ -34,7 +34,7 @@ Fieldの `cafe_operations` と注文DB migrationが先行する。Cafe APIはス
 
 ## 検証
 
-- スタッフ画面163テスト、公開画面116テスト成功。
+- スタッフ画面164テスト、公開画面118テスト成功。
 - Cafe API unit 75件とField HTTP gateway 25件成功。
 - BFF 11件成功（決済付き注文の再試行が元の本文を保持することを含む）。
 - Field: 専用MySQL 8.4で入金／部分返金／全額返金／再送／同時数量変更／在庫／
