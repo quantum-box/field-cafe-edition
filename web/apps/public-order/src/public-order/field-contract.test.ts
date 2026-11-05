@@ -285,3 +285,8 @@ it('preserves Field stock availability for the QR menu', () => {
   ] } })
   expect(menu.items.map(item => item.orderable)).toEqual([false, true, undefined])
 })
+
+it('only carries secure hosted checkout links into the public UI', () => {
+  expect(normalizeFieldOrder({ id: 'co_test', checkout_url: 'https://checkout.stripe.com/test', items: [] }).checkoutUrl).toBe('https://checkout.stripe.com/test')
+  expect(normalizeFieldOrder({ id: 'co_test', checkout_url: 'javascript:alert(1)', items: [] }).checkoutUrl).toBeUndefined()
+})

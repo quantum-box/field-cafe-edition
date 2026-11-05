@@ -89,6 +89,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
   }, [state.step])
   const [sessionActive, setSessionActive] = useState(!isKiosk)
   const [busy, setBusy] = useState(false)
+  const [paymentMethod, setPaymentMethod] = useState<'in_store' | 'online'>('in_store')
   const [menuError, setMenuError] = useState<string | null>(null)
   const idempotencyKey = useRef<string | null>(null)
   // Choices are read the first time an item is tapped and kept for the
@@ -246,7 +247,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
       }
       const key = idempotencyKey.current ?? newIdempotencyKey()
       idempotencyKey.current = key
-      const order = realtime && !isKiosk ? await shared.checkout(state.customerName, checkoutRevision) : await placePublicOrder({
+      const order = realtime && !isKiosk ? await shared.checkout(state.customerName, checkoutRevision, paymentMethod) : await placePublicOrder({
         data: {
           idempotencyKey: key,
           ...(state.customerName.trim() ? { customerName: state.customerName.trim() } : {}),
@@ -390,7 +391,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
           />
         )}
 
-        {state.step === 'confirm' && menu && (
+        {state.step === 'confirm' && menu && (<><label className="payment-choice">お支払い方法<select value={paymentMethod} disabled={busy || shared.busy || Boolean(shared.snapshot?.pending)} onChange={e=>setPaymentMethod(e.target.value as typeof paymentMethod)}><option value="in_store">店頭でお支払い</option><option value="online">オンライン決済</option></select></label>
           <ConfirmStep
             lines={lines}
             total={total}
@@ -408,7 +409,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
             onNoteChange={(key, note) => updateCart((cart) => setLineNote(cart, key, note))}
             onBack={() => setState((current) => ({ ...current, step: 'menu', error: null }))}
             onSubmit={() => void submitOrder()}
-          />
+          /></>
         )}
 
         {state.step === 'complete' && state.placedOrder && (
@@ -755,7 +756,9 @@ function CompleteStep({ order, isKiosk, publicToken, busy, onEnd, onNext }: Comp
       <h1 id="complete-title">ご注文を受け付けました</h1>
       <p className="order-number-label">注文番号</p>
       <strong className="order-number">{order.orderNumber || '番号を確認できません。スタッフにお声がけください。'}</strong>
-      <p className="complete-copy">お会計はカウンターでお願いします。できあがりましたらお呼びします。</p>
+      {order.checkoutUrl && order.paymentStatus !== 'paid' && <a className="button button-primary" href={order.checkoutUrl} rel="noreferrer">オンライン決済に進む</a>}
+      {order.status === 'pending' && !order.checkoutUrl && <p role="alert">決済の準備が完了していません。再注文せず、スタッフに注文番号をお伝えください。</p>}
+      <p className="complete-copy">{order.paymentStatus === 'paid' ? 'お支払いを確認しました。' : order.checkoutUrl || order.status === 'pending' ? 'オンライン決済の完了後に調理を開始します。' : 'お会計はカウンターでお願いします。'}できあがりましたらお呼びします。</p>
       <ul className="confirm-list">
         {order.items.map((item, index) => {
           const choices = [item.variantName, ...item.options].filter(Boolean).join(' / ')

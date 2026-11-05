@@ -65,11 +65,12 @@ export async function proxyOrderRequest(request: Request): Promise<Response> {
       const input = await inputBody(request)
       if (action === '/checkout') {
         if (!Number.isSafeInteger(input.revision) || Number(input.revision) < 0 ||
+            (input.paymentMethod !== undefined && !['in_store', 'online'].includes(String(input.paymentMethod))) ||
             (input.customerName !== undefined && (typeof input.customerName !== 'string' || input.customerName.length > 100 || /\p{Cc}/u.test(input.customerName))) ||
-            Object.keys(input).some(key => !['revision', 'customerName'].includes(key))) {
+            Object.keys(input).some(key => !['revision', 'customerName', 'paymentMethod'].includes(key))) {
           throw new PublicOrderApiError(400, 'invalid_checkout', '注文内容を確認してください。')
         }
-        result = await sharedCheckout(context, input as { revision: number; customerName?: string })
+        result = await sharedCheckout(context, input as { revision: number; customerName?: string; paymentMethod?: 'in_store' | 'online' })
       } else if (action === '/next') {
         if (!Number.isSafeInteger(input.revision) || Object.keys(input).some(key => key !== 'revision')) {
           throw new PublicOrderApiError(400, 'invalid_revision', '最新の注文内容を確認してください。')
