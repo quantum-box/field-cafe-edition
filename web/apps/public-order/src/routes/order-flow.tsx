@@ -106,7 +106,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
       ? transitionToComplete(current, normalizeFieldOrder(group.order))
       : current.step === 'complete' ? { ...initialOrderFlowState('menu'), cart: group.cart }
       : { ...current, cart: group.cart })
-  }, [shared.snapshot, realtime, isKiosk])
+  }, [shared.snapshot, realtime, isKiosk, menu])
 
   const loadMenu = useCallback(async () => {
     setMenuError(null)
@@ -128,6 +128,12 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
     let cancelled = false
     void (async () => {
       try {
+        // The shared snapshot owns the order. Load the menu even when an order
+        // already exists, so another diner can start the next cart after reload.
+        if (realtime) {
+          await loadMenu()
+          return
+        }
         const currentOrder = await getCurrentPublicOrder()
         if (cancelled) return
         if (currentOrder) {
@@ -146,7 +152,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
     return () => {
       cancelled = true
     }
-  }, [isKiosk, loadMenu])
+  }, [isKiosk, loadMenu, realtime])
 
   const clearLocalSession = useCallback((step: 'idle' | 'menu' = 'idle') => {
     setMenu(null)

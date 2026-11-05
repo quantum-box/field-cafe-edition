@@ -34,3 +34,32 @@ BFF未配備の状態でマージだけを理由に接続先を切り替えな�
 - 本番検証は既存の「Field Cafe 検証」テナント内の専用QRで実施する。検証注文のキャンセル、QRの無効化まで実施し、結果を追記する。
 
 有効化変更のマージ条件は、Fieldのスタッフ用QR所属確認と同期Workerの本番稼働、および両Workerの同期secret解決を確認できること。本番の共有注文確認はその後の別ゲートとする。
+
+## 2026-11-05 本番再検証
+
+- CLIで確認した有効な本番配備は UI `dep_01m6940jyz2dk6h8kvxwm3v6mp`
+  （build `bld_01m693x1prydfcrvgrya2ewkgj`）、BFF
+  `dep_01m693zyf17p6dj1yywndk1q69`（build `bld_01m693wyk0d50vrhqgpt77qg0f`）。
+  両方とも main `1af955993e2c9334b892c6ad49b8aac86c56732e`。
+  `ORDER_BFF_BASE_URL` は本番BFF URL、BFF `/healthz` は200。
+  以前の本番未配備という記録は解消済み。
+- 実Fieldの検証テナント `tn_01m167tsq19ahrck76410d213n`、検証店舗
+  `sto_01m6b57s6ex71svnwsdekfr6p1` に専用卓を作成。
+  ChromeとCodex内蔵ブラウザの独立したcookieで「2人で注文中」を確認。
+- 商品、検証オーツのオプション、備考、合計1,200円が双方へ反映。
+  Chromeのreloadでカート復元。両端末で確定ボタンを並行操作し、Fieldに新規注文が
+  1件だけ作られ、双方に同じ注文番号 `SK-5ff41562e12ed7cb` が表示された。
+- 追加注文 `SK-40a4aa0f43f7ade5`（600円）は別のField sessionで作成。
+  注文IDは `co_01m6mpmey61t3hdf870kx6ksx3`、`co_01m6mppcmxedmnh0a3dvw805bt`。
+  Fieldの明細にオプション・備考・卓番号 `TEST1105` が保存されていた。
+- CafeスタッフAPIで確認・準備中・準備完了を操作し、公開注文状況の更新を確認。
+  2件とも取消して `cancelled` を確認済み。
+- スタッフ来店終了でブラウザに「この卓の利用が終了しました」を表示。
+  新しい来店は空カートとなり、古いvisit IDによる終了要求は409、
+  新しい来店がactiveのままであることを確認。
+- 別の専用卓はField session TTLを90秒に設定し、自然期限切れ後の
+  終了画面とスタッフinspectの `active: false` を確認。
+- 追加注文に移る際、reload済みの端末で本文が空になる不具合を発見。
+  共有注文でも最初にメニューを読み込み、共有注文状態を表示に再適用する修正を追加。
+  旧実装で回帰テスト2件が失敗し、修正後に成功。公開UI全114件とproduction build成功。
+  修正版の本番確認と最終的な専用QRの無効化は引き続き実施する。
