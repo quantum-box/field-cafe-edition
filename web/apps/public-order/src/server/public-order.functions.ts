@@ -1,3 +1,4 @@
+import { paymentMethod } from './payment-return'
 /**
  * What the order screens are allowed to ask the server for.
  *
@@ -195,6 +196,7 @@ function validatePlaceOrder(data: PlaceOrderInput): PlaceOrderInput {
   }
   return {
     idempotencyKey: data.idempotencyKey,
+    ...(paymentMethod(data.paymentMethod) ? { paymentMethod: paymentMethod(data.paymentMethod) } : {}),
     ...(customerName ? { customerName } : {}),
     items,
   }
