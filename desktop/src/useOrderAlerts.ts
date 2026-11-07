@@ -1,0 +1,69 @@
+import { useEffect, useRef, useState } from 'react'
+import type { Order } from './api'
+
+export function useOrderAlerts(
+  tenantId: string | undefined,
+  orders: Order[],
+  loaded: boolean,
+) {
+  const [enabled, setEnabled] = useState(false)
+  const [message, setMessage] = useState('')
+  const audio = useRef<AudioContext | null>(null)
+  const seen = useRef<Set<string> | null>(null)
+  useEffect(() => {
+    seen.current = null
+    setEnabled(false)
+    setMessage('')
+  }, [tenantId])
+  useEffect(() => {
+    if (!loaded) return
+    const ids = new Set(orders.map((order) => order.orderId))
+    if (seen.current === null) {
+      seen.current = ids
+      return
+    }
+    const fresh = orders.filter(
+      (order) => !seen.current!.has(order.orderId) && order.status === 'placed',
+    )
+    for (const id of ids) seen.current.add(id)
+    if (!fresh.length) return
+    setMessage(`新しい注文が${fresh.length}件入りました`)
+    if (enabled && audio.current?.state === 'running') {
+      const context = audio.current
+      const oscillator = context.createOscillator()
+      const gain = context.createGain()
+      oscillator.connect(gain)
+      gain.connect(context.destination)
+      oscillator.frequency.value = 880
+      gain.gain.setValueAtTime(0.15, context.currentTime)
+      gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.6)
+      oscillator.start()
+      oscillator.stop(context.currentTime + 0.6)
+    }
+  }, [orders, loaded, enabled])
+  useEffect(
+    () => () => {
+      void audio.current?.close()
+    },
+    [],
+  )
+  const toggle = async () => {
+    if (enabled) {
+      setEnabled(false)
+      return
+    }
+    try {
+      audio.current ??= new AudioContext()
+      await audio.current.resume()
+      setEnabled(audio.current.state === 'running')
+      setMessage(
+        audio.current.state === 'running'
+          ? '新規注文の通知音を有効にしました'
+          : '通知音を有効にできませんでした',
+      )
+    } catch {
+      setMessage('この端末では通知音を利用できません')
+    }
+  }
+  return { enabled, message, toggle }
+}

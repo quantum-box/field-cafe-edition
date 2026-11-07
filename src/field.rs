@@ -227,6 +227,31 @@ impl FieldClient {
         Ok(list.items)
     }
 
+    pub async fn all_counter_orders(
+        &self,
+        credentials: FieldCredentials<'_>,
+    ) -> Result<Vec<Order>, FieldError> {
+        let mut orders = Vec::new();
+        for offset in (0..10_000).step_by(100) {
+            let page: StoreKitList<Order> = self
+                .request(
+                    Method::GET,
+                    &format!("{ORDERS_PATH}?limit=100&offset={offset}"),
+                    credentials,
+                    None,
+                )
+                .await?;
+            let done = page.has_more == Some(false) || page.items.len() < 100;
+            orders.extend(page.items);
+            if done {
+                return Ok(orders);
+            }
+        }
+        Err(FieldError::BadRequest(
+            "注文が10,000件を超えるため一覧を表示できません。注文IDを指定してください。".into(),
+        ))
+    }
+
     pub async fn get_order(
         &self,
         credentials: FieldCredentials<'_>,
@@ -731,6 +756,7 @@ pub enum OrderTransition {
     Ready,
     Pickup,
     Cancel,
+    Refund,
 }
 
 impl OrderTransition {
@@ -741,6 +767,7 @@ impl OrderTransition {
             Self::Ready => "ready",
             Self::Pickup => "pickup",
             Self::Cancel => "cancel",
+            Self::Refund => "refund",
         }
     }
 
@@ -751,6 +778,7 @@ impl OrderTransition {
             "ready" => Some(Self::Ready),
             "pickup" => Some(Self::Pickup),
             "cancel" => Some(Self::Cancel),
+            "refund" => Some(Self::Refund),
             _ => None,
         }
     }

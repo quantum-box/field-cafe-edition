@@ -1546,3 +1546,12 @@ button { border-radius: 0; }
   body:has(.qr-print-sheet) .app-header, body:has(.qr-print-sheet) .table-qr-admin > :not(.qr-print-sheet) { display: none !important; }
   .qr-print-sheet button { display: none; }
 }
+
+.kitchen-queue .queue-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); gap:20px; }
+.kitchen-queue .queue-card { font-size:1.15rem; }
+.kitchen-queue .queue-items { font-size:1.3rem; }
+.kitchen-queue select { margin:12px; padding:10px; }
+
+.counter-editor { background:#fff; padding:20px; border:1px solid #ddd; margin:16px 0; }
+.counter-editor label { display:block; margin:12px 0; }
+.counter-editor input, .counter-editor select { padding:8px; margin-left:12px; }

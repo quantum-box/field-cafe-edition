@@ -1,0 +1,148 @@
+//! Counter state and audit stay in Field; this API forwards the current staff identity.
+use crate::{
+    gateway::{resolve_credentials, ApiError},
+    AppState,
+};
+use axum::{
+    extract::{Path, Query, State},
+    http::HeaderMap,
+    Json,
+};
+use chrono::NaiveDate;
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::Value;
+
+fn validate_order_id(id: &str) -> Result<(), ApiError> {
+    if !id.starts_with("co_")
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return Err(ApiError::bad_request("注文IDが不正です"));
+    }
+    Ok(())
+}
+
+pub async fn inspect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    validate_order_id(&id)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
+    Ok(Json(
+        state
+            .field
+            .request(
+                Method::GET,
+                &format!("/v1/storekit/orders/{id}/counter"),
+                credentials.as_field(),
+                None,
+            )
+            .await?,
+    ))
+}
+async fn command(
+    state: AppState,
+    headers: HeaderMap,
+    id: String,
+    body: Value,
+    action: &str,
+) -> Result<Json<Value>, ApiError> {
+    validate_order_id(&id)?;
+    let credentials = resolve_credentials(&state, &headers).await?;
+    Ok(Json(
+        state
+            .field
+            .request(
+                Method::POST,
+                &format!("/v1/storekit/orders/{id}/{action}"),
+                credentials.as_field(),
+                Some(body),
+            )
+            .await?,
+    ))
+}
+macro_rules! handler {
+    ($name:ident,$action:literal) => {
+        pub async fn $name(
+            State(state): State<AppState>,
+            headers: HeaderMap,
+            Path(id): Path<String>,
+            Json(body): Json<Value>,
+        ) -> Result<Json<Value>, ApiError> {
+            command(state, headers, id, body, $action).await
+        }
+    };
+}
+handler!(amend, "amend");
+handler!(pay, "counter-payment");
+handler!(refund, "counter-refund");
+#[derive(Deserialize)]
+pub struct DayQuery {
+    pub date: NaiveDate,
+    #[serde(default)]
+    pub store_id: String,
+}
+pub async fn day(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<DayQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    if !query
+        .store_id
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return Err(ApiError::bad_request("店舗IDが不正です"));
+    }
+    Ok(Json(
+        state
+            .field
+            .request(
+                Method::GET,
+                &format!(
+                    "/v1/storekit/counter-day?date={}&store_id={}",
+                    query.date, query.store_id
+                ),
+                credentials.as_field(),
+                None,
+            )
+            .await?,
+    ))
+}
+pub async fn close(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    Ok(Json(
+        state
+            .field
+            .request(
+                Method::POST,
+                "/v1/storekit/counter-day/close",
+                credentials.as_field(),
+                Some(body),
+            )
+            .await?,
+    ))
+}
+
+pub async fn orders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let orders = state
+        .field
+        .all_counter_orders(credentials.as_field())
+        .await?;
+    Ok(Json(
+        serde_json::json!({"orders": orders.into_iter().map(crate::orders::into_order_response).collect::<Vec<_>>()}),
+    ))
+}
