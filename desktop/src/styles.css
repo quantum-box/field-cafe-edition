@@ -1687,3 +1687,7 @@ button { border-radius: 0; }
 /* 下書きを戻したお知らせ */
 .order-restored { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 10px 12px; font-size: 0.85rem; color: #123047; background: #fdf1d6; border: 1px solid #e6c98a; }
 .order-restored button { min-height: 36px; padding: 4px 10px; font: inherit; font-size: 0.8rem; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
+
+/* 在庫切れ・売切れの商品は一覧で薄くし、ラベルを目立たせる。 */
+.menu-list > li.is-unavailable { opacity: 0.55; }
+.menu-item-unavailable { display: inline-block; margin-top: 4px; padding: 2px 8px; font-size: 0.75rem; font-weight: 700; color: #8b2f21; background: #f8e1dc; }

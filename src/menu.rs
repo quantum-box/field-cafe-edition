@@ -43,6 +43,9 @@ pub struct MenuEntryResponse {
     /// Whole yen.
     pub price: i64,
     pub category_id: Option<String>,
+    /// False when Field counts this item's stock and none is left. The order
+    /// screens show it as 在庫切れ and do not let it be added.
+    pub orderable: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -194,6 +197,18 @@ pub async fn get_menu_with_credentials(
     )
     .await;
     let products = products?;
+    // 在庫が読めなくてもメニューは出す。断られたときは注文時のエラーで分かる。
+    let orderability = match state
+        .field
+        .storefront_orderability(credentials.as_field())
+        .await
+    {
+        Ok(map) => map,
+        Err(error) => {
+            tracing::warn!(%error, "could not read storefront stock; showing every item as orderable");
+            Default::default()
+        }
+    };
     let mut categories = categories?;
     categories.sort_by_key(|category| category.sort_order);
 
@@ -208,6 +223,7 @@ pub async fn get_menu_with_credentials(
         items: products
             .into_iter()
             .map(|product| MenuEntryResponse {
+                orderable: orderability.get(&product.id).copied().unwrap_or(true),
                 name: storefront_display_name(&product).to_owned(),
                 id: product.id,
                 description: product.description,

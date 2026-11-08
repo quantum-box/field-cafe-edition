@@ -155,7 +155,11 @@ export default function OrderPad({ channel }: OrderPadProps) {
       }
       if (signal?.aborted || version !== menuVersion.current) return
       for (const item of next.items) productNames.current[item.id] = item.name
-      setSoldOutIds(new Set(states.filter(item => item.soldOut).map(item => item.id)))
+      // スタッフが付けた「売切れ」と、Field が在庫0と言う「在庫切れ」のどちらも選べなくする。
+      setSoldOutIds(new Set([
+        ...states.filter(item => item.soldOut).map(item => item.id),
+        ...next.items.filter(item => item.orderable === false).map(item => item.id),
+      ]))
       setMenu(next)
       const inCart = [...new Set(Object.values(cartRef.current).map((line) => line.productId))]
       if (inCart.length > 0) {
@@ -256,6 +260,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
     document.querySelector<HTMLElement>(`[data-order-group="${CSS.escape(id)}"]`)?.scrollIntoView?.({ block: 'start' })
   }
   const lines = useMemo(() => cartLines(cart, items, selections), [cart, items, selections])
+  // カートに入れたあとで在庫切れ・売切れになった商品。注文前に外してもらう。
+  const unavailableLines = lines.filter((line) => soldOutIds.has(line.line.productId))
   const missingLines = menu ? Object.entries(cart).filter(([, line]) => !items.some(item => item.id === line.productId)) : []
   const selectedReception = receptions.find(reception => reception.receptionId === selectedReceptionId)
   const total = lines.reduce((sum, line) => sum + line.amount, 0)
@@ -567,12 +573,12 @@ export default function OrderPad({ channel }: OrderPadProps) {
             {group.items.map((item) => {
               const quantity = productQuantity(cart, item.id)
               return (
-                <li key={item.id} className={quantity > 0 ? 'is-chosen' : ''}>
+                <li key={item.id} className={[quantity > 0 ? 'is-chosen' : '', soldOutIds.has(item.id) ? 'is-unavailable' : ''].join(' ').trim()}>
                   <div className="menu-item-body">
                     <strong>{item.name}</strong>
                     {item.description && <small>{item.description}</small>}
                     <em>{formatYen(item.price)}</em>
-                    {soldOutIds.has(item.id) && <small role="status">売切れ</small>}
+                    {soldOutIds.has(item.id) && <small role="status" className="menu-item-unavailable">{item.orderable === false ? '在庫切れ' : '売切れ'}</small>}
                   </div>
                   <div className="menu-item-actions">
                     <button
@@ -633,6 +639,11 @@ export default function OrderPad({ channel }: OrderPadProps) {
             <button type="button" className="retry-api" onClick={() => void loadMenu()}>
               メニューを再読み込み
             </button>
+          </p>
+        )}
+        {unavailableLines.length > 0 && (
+          <p className="step-error" role="alert">
+            {unavailableLines.map((line) => `「${line.item.name}」`).join('')}は在庫切れ・売切れです。数量を0にしてから注文してください。
           </p>
         )}
         {missingLines.length > 0 && <div role="alert"><p>販売が終了した商品があります。削除してから注文してください。</p>
@@ -704,7 +715,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
             type="button"
             className="primary-button"
             onClick={() => void submit()}
-            disabled={submitting || !selectionsChecked || lines.length === 0 || missingLines.length > 0}
+            disabled={submitting || !selectionsChecked || lines.length === 0 || missingLines.length > 0 || unavailableLines.length > 0}
           >
             {submitting ? '送信中…' : 'この内容で注文する'}
             <span aria-hidden="true">→</span>

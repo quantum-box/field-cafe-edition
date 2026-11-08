@@ -125,7 +125,10 @@ test('an item sold out after being added cannot be submitted', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
   await waitFor(() => expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeEnabled())
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
-  expect(await screen.findByRole('alert')).toHaveTextContent('売切れになった商品')
+  await waitFor(() => expect(screen.getAllByRole('alert').map((alert) => alert.textContent).join('')).toContain('売切れになった商品'))
+  // The list now also tells which line to take out, and the button stays off.
+  expect(screen.getAllByRole('alert').map((alert) => alert.textContent).join('')).toContain('「カフェラテ」は在庫切れ・売切れです')
+  expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeDisabled()
   expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/v1/orders'))).toBe(false)
 })
 
@@ -495,4 +498,15 @@ test('a restored order whose prices cannot be checked says so on the confirmatio
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
   await toConfirm()
   expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeEnabled()
+})
+
+test('an item Field has no stock for shows as 在庫切れ in the list and cannot be added', async () => {
+  mockApi([
+    [/\/v1\/menu$/, () => json({ ...MENU, items: MENU.items.map((item: { id: string }) => item.id === 'pd_latte' ? { ...item, orderable: false } : item) })],
+    [/\/v1\/menu\/products\/.*\/availability$/, () => json({ soldOut: false })],
+  ])
+  render(<OrderPad channel="self" />)
+  await screen.findByText('カフェラテ')
+  expect(await screen.findByText('在庫切れ')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeDisabled()
 })
