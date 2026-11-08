@@ -510,3 +510,36 @@ test('an item Field has no stock for shows as 在庫切れ in the list and canno
   expect(await screen.findByText('在庫切れ')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeDisabled()
 })
+
+test('staff enter guest counts on the seat step and they go out with the order', async () => {
+  let sent: { guestCounts?: unknown } | undefined
+  mockPad([[/\/v1\/orders$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json(PLACED, 201) }]])
+  await renderPad('staff')
+  fireEvent.click(screen.getByRole('button', { name: '30代の女性を1人増やす' }))
+  fireEvent.click(screen.getByRole('button', { name: '30代の女性を1人増やす' }))
+  fireEvent.click(screen.getByRole('button', { name: '子どもの男性を1人増やす' }))
+  expect(screen.getByLabelText('30代の女性の人数')).toHaveTextContent('2')
+  await toMenu()
+  expect(screen.getByText(/3名（男性1・女性2）/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('SK-1234567890abcdef')
+  expect(sent?.guestCounts).toEqual([
+    { gender: 'male', ageBand: 'child', count: 1 },
+    { gender: 'female', ageBand: '30s', count: 2 },
+  ])
+})
+
+test('an order without guest counts sends none', async () => {
+  let sent: { guestCounts?: unknown } | undefined
+  mockPad([[/\/v1\/orders$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json(PLACED, 201) }]])
+  await renderPad('staff')
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('SK-1234567890abcdef')
+  expect(sent).toBeDefined()
+  expect(sent?.guestCounts).toBeUndefined()
+})

@@ -1,5 +1,6 @@
 import type { ReceptionRecord } from './api'
 import type { Cart, SelectionsByProduct } from './cart'
+import { sanitizeTally, type GuestTally } from './guestCounts'
 
 /**
  * The order being keyed in, kept on this device so an accidental reload or a
@@ -26,6 +27,8 @@ export interface OrderDraft {
    */
   reception: ReceptionRecord | null
   applyMealVoucher: boolean
+  /** 客層の人数（guestCounts.ts の GuestTally）。 */
+  guests: GuestTally
 }
 
 interface StoredDraft extends OrderDraft {
@@ -59,6 +62,7 @@ export function loadOrderDraft(storeId: string | undefined, channel: string, now
       customerName: typeof stored.customerName === 'string' ? stored.customerName : '',
       reception: stored.reception && typeof stored.reception.receptionId === 'number' ? stored.reception : null,
       applyMealVoucher: stored.applyMealVoucher !== false,
+      guests: sanitizeTally(stored.guests),
     }
   } catch {
     return null
@@ -88,6 +92,7 @@ export function hasDraftContent(draft: OrderDraft): boolean {
     Object.values(draft.cart).some((line) => line.quantity > 0) ||
     draft.tableNumber.trim() !== '' ||
     draft.customerName.trim() !== '' ||
-    draft.reception !== null
+    draft.reception !== null ||
+    Object.keys(draft.guests).length > 0
   )
 }

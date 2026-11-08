@@ -228,6 +228,17 @@ impl FieldClient {
         if let Some(coupon_code) = input.coupon_code {
             body["coupon_code"] = json!(coupon_code);
         }
+        if !input.guest_counts.is_empty() {
+            body["guest_counts"] = json!(input
+                .guest_counts
+                .iter()
+                .map(|entry| json!({
+                    "gender": entry.gender,
+                    "age_band": entry.age_band,
+                    "count": entry.count,
+                }))
+                .collect::<Vec<_>>());
+        }
         self.request(Method::POST, CHECKOUT_PATH, credentials, Some(body))
             .await
     }
@@ -872,6 +883,8 @@ pub struct CheckoutInput<'a> {
     pub table_number: Option<&'a str>,
     /// 飲食割引券の Field クーポン。スタッフ経路でだけ送る。
     pub coupon_code: Option<&'a str>,
+    /// 客層（性別×年齢層ごとの人数）。空なら送らない。
+    pub guest_counts: &'a [crate::orders::GuestCount],
 }
 
 /// One cart line as the guest chose it: ids and a note, never a price.
