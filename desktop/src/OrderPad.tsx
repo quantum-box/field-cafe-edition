@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { matchesSearch } from './searchText'
+import { describeOrderError } from './orderErrors'
 import {
+  HttpApiError,
   fetchMenu,
   fetchMenuItems,
   getProductAvailability,
@@ -331,7 +333,12 @@ export default function OrderPad({ channel }: OrderPadProps) {
       setRestoredNotice(false)
     } catch (error) {
       // The selection stays put so the guest can retry without rebuilding it.
-      setSubmitError(error instanceof Error ? error.message : '注文を送信できませんでした')
+      setSubmitError(describeOrderError(error, productNames.current))
+      // 在庫0の商品は、その場で売切れとして扱い、＋を押せなくする。
+      if (error instanceof HttpApiError && error.code === 'out_of_stock' && error.stock?.productId && error.stock.available <= 0) {
+        const productId = error.stock.productId
+        setSoldOutIds((current) => new Set(current).add(productId))
+      }
     } finally {
       setSubmitting(false)
     }
@@ -889,3 +896,4 @@ function groupByCategory(menu: Menu | null, categoryByProduct: Record<string, st
 
   return groups.filter((group) => group.items.length > 0)
 }
+
