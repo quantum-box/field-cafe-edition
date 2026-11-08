@@ -100,3 +100,28 @@ test('registration is locked while a replacement photo is being read', async () 
   await waitFor(() => expect(button).toBeDisabled())
   release(json({ candidates: [] }))
 })
+
+test('a store switch mid-batch stops the remaining rows from reaching the new store', async () => {
+  const session = await import('./auth/session')
+  let store = { id: 'tn_a', name: 'A' }
+  vi.spyOn(session, 'currentStore').mockImplementation(() => store as never)
+  const created: string[] = []
+  mockApi([
+    [/\/v1\/menu\/extract$/, () =>
+      json({ candidates: [
+        { name: 'A1', price: 100, category: null, description: null },
+        { name: 'A2', price: 200, category: null, description: null },
+      ] })],
+    [/\/v1\/menu\/items$/, (_url, init) => {
+      created.push(JSON.parse(String(init?.body)).name)
+      store = { id: 'tn_b', name: 'B' }
+      return json({ id: 'prod_a1' }, 201)
+    }],
+  ])
+  render(<MenuPhotoImport onRegistered={() => {}} />)
+  await readPhoto()
+  fireEvent.click(screen.getByRole('button', { name: '選んだ2件を登録する' }))
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('店舗が切り替わった')
+  expect(created).toEqual(['A1'])
+})

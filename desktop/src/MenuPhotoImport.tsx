@@ -1,4 +1,5 @@
-import { useRef, useState, type ChangeEvent } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { currentStore } from './auth/session'
 import { createMenuItem, extractMenuItems, type ExtractedMenuItem } from './api'
 
 /** Long edge after downscaling; enough for printed prices, small to upload. */
@@ -69,6 +70,14 @@ export default function MenuPhotoImport({ onRegistered }: { onRegistered: () => 
   const [notice, setNotice] = useState<string | null>(null)
   /** Row keys never repeat across photos, so a late save cannot mark a row from the next photo. */
   const nextKey = useRef(0)
+  /** False once the screen is gone (sign-out or store switch); a running batch stops there. */
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   const choose = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
@@ -98,7 +107,15 @@ export default function MenuPhotoImport({ onRegistered }: { onRegistered: () => 
     setRegistering(true)
     setError(null)
     let saved = 0
+    // Every row belongs to the store the photo was registered for. If the
+    // store changes mid-batch, the rest must not be written to the new one.
+    const store = currentStore()?.id
+    let stopped = false
     for (const row of pending) {
+      if (!mounted.current || currentStore()?.id !== store) {
+        stopped = true
+        break
+      }
       try {
         await createMenuItem({
           name: row.name.trim(),
@@ -114,7 +131,13 @@ export default function MenuPhotoImport({ onRegistered }: { onRegistered: () => 
         setRows((current) => current.map((each) => (each.key === row.key ? { ...each, status: 'failed', message } : each)))
       }
     }
+    if (!mounted.current) return
     setRegistering(false)
+    if (stopped) {
+      setError('店舗が切り替わったため、登録を途中で止めました。元の店舗で残りを登録してください。')
+      if (saved > 0) onRegistered()
+      return
+    }
     if (saved > 0) {
       onRegistered()
       setNotice(`${saved}件を非公開で登録しました。一覧で内容を確認して公開してください。`)
