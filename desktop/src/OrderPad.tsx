@@ -57,6 +57,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [customerName, setCustomerName] = useState('')
   const [receptions, setReceptions] = useState<ReceptionRecord[]>([])
   const [selectedReceptionId, setSelectedReceptionId] = useState<number | null>(null)
+  const [applyMealVoucher, setApplyMealVoucher] = useState(true)
   const [receptionsLoaded, setReceptionsLoaded] = useState(false)
   const [receptionQuery, setReceptionQuery] = useState('')
   const [receptionsHaveMore, setReceptionsHaveMore] = useState(false)
@@ -126,6 +127,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const grouped = useMemo(() => groupByCategory(menu), [menu])
   const lines = useMemo(() => cartLines(cart, items, selections), [cart, items, selections])
   const missingLines = menu ? Object.entries(cart).filter(([, line]) => !items.some(item => item.id === line.productId)) : []
+  const selectedReception = receptions.find(reception => reception.receptionId === selectedReceptionId)
   const total = lines.reduce((sum, line) => sum + line.amount, 0)
   const count = cartCount(cart)
 
@@ -192,7 +194,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         fulfillmentMethod: channel === 'staff' ? fulfillmentMethod : 'pickup',
         tableNumber: channel === 'staff' && fulfillmentMethod === 'pickup' ? undefined : tableNumber.trim() || undefined,
         customerName: customerName.trim() || undefined,
-        ...(channel === 'staff' && selectedReceptionId !== null ? { confirmedReceptionId: selectedReceptionId } : {}),
+        ...(channel === 'staff' && selectedReceptionId !== null ? { confirmedReceptionId: selectedReceptionId, applyMealVoucher } : {}),
         items: orderLines(cart),
       })
       setPlaced(order)
@@ -227,11 +229,19 @@ export default function OrderPad({ channel }: OrderPadProps) {
           できあがりましたらお呼びします。
         </p>
         {placed.customerLinkStatus === 'unconfirmed' && <p role="alert">注文は受け付けましたが、顧客との紐付けを確認できませんでした。再注文せず、Field で注文を確認してください。</p>}
+        {placed.mealVoucherStatus === 'used' && <p role="status">この受付の飲食割引券は使用済みのため、値引きしていません。</p>}
+        {placed.mealVoucherStatus === 'expired' && <p role="status">飲食割引券は受付当日のみ使えるため、値引きしていません。</p>}
         <dl>
           <div>
             <dt>点数</dt>
             <dd>{placed.items.reduce((sum, item) => sum + item.quantity, 0)}点</dd>
           </div>
+          {(placed.discountAmount ?? 0) > 0 && (
+            <div>
+              <dt>飲食割引券</dt>
+              <dd>−{formatYen(placed.discountAmount ?? 0)}</dd>
+            </div>
+          )}
           <div>
             <dt>合計</dt>
             <dd>{formatYen(placed.totalAmount)}</dd>
@@ -411,10 +421,13 @@ export default function OrderPad({ channel }: OrderPadProps) {
           <label>受付の名前・電話番号・受付番号で検索<input value={receptionQuery} maxLength={100} onChange={event => { receptionVersion.current++; setReceptionQuery(event.target.value); setReceptions([]); setSelectedReceptionId(null); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionsError(null); setReceptionsLoading(false) }} /></label>
           <button type="button" onClick={() => void loadReceptions()} disabled={receptionsLoading}>{receptionsLoading ? '受付を確認しています…' : '受付済みのお客さまを選ぶ'}</button>
           {receptionsError && <p role="alert">{receptionsError}</p>}
-          {receptionsLoaded && <label>受付を確認して選択（任意）<select value={selectedReceptionId ?? ''} onChange={event => setSelectedReceptionId(event.target.value ? Number(event.target.value) : null)}>
+          {receptionsLoaded && <label>受付を確認して選択（任意）<select value={selectedReceptionId ?? ''} onChange={event => { setSelectedReceptionId(event.target.value ? Number(event.target.value) : null); setApplyMealVoucher(true) }}>
             <option value="">顧客を紐付けない</option>
             {receptions.map(reception => <option key={reception.receptionId} value={reception.receptionId}>{reception.receptionNumber} · {reception.businessDate} · {reception.customer.name} · {reception.customer.phone} · {reception.dogs.map(dog => dog.name).join('、')}</option>)}
           </select></label>}
+          {selectedReception && (selectedReception.mealVoucherUsed
+            ? <p role="status">この受付の飲食割引券は使用済みです。</p>
+            : <label><input type="checkbox" checked={applyMealVoucher} onChange={event => setApplyMealVoucher(event.target.checked)} /> 飲食割引券を使う（注文額まで値引き）</label>)}
           {receptionsLoaded && receptions.length === 0 && <p>該当する受付がありません。</p>}
           {receptionsHaveMore && <button type="button" disabled={receptionsLoading} onClick={() => void loadReceptions(true)}>さらに受付を表示</button>}
         </section>}

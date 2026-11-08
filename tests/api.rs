@@ -422,7 +422,7 @@ async fn stub_checkout_order(
 ) -> Json<Value> {
     stub.checkouts.lock().unwrap().push(body.clone());
     Json(
-        json!({"id":"co_test", "order_number":"SK-test", "status":"placed", "payment_status":"unpaid", "customer_name":body["customer_name"], "customer_id": if *stub.omit_customer_id.lock().unwrap() { Value::Null } else { body["customer_id"].clone() }, "sales_channel_detail":"staff", "total_nanodollar":500000000i64, "created_at":"2026-10-30T00:00:00Z", "items":[]}),
+        json!({"id":"co_test", "order_number":"SK-test", "status":"placed", "payment_status":"unpaid", "customer_name":body["customer_name"], "customer_id": if *stub.omit_customer_id.lock().unwrap() { Value::Null } else { body["customer_id"].clone() }, "sales_channel_detail":"staff", "total_nanodollar":500000000i64, "discount_nanodollar": if body["coupon_code"].is_string() { 650000000i64 } else { 0 }, "created_at":"2026-10-30T00:00:00Z", "items":[]}),
     )
 }
 
@@ -689,6 +689,7 @@ async fn setup_with_plan_guard(name: &str, verified: bool) -> Option<TestApp> {
     config.field_existing_credential_verified = true;
     config.field_credential_guard_verified = true;
     config.field_credential_update_verified = true;
+    config.meal_voucher_coupon_code = Some("DOGRUN-MEAL".to_owned());
     let state = AppState::new(
         config,
         FieldClient::new(format!("http://{field_address}")).expect("client should build"),
@@ -830,6 +831,54 @@ async fn staff_order_links_only_an_explicit_reception_from_the_current_tenant() 
     let (status, result) = app.post("/v1/orders", &order).await;
     assert_eq!(status, StatusCode::CREATED, "{result}");
     assert_eq!(result["customerLinkStatus"], "unconfirmed");
+}
+
+#[tokio::test]
+async fn meal_voucher_applies_once_per_reception_and_only_from_staff_orders() {
+    let app = test_app!("order_meal_voucher");
+    let (_, reception) = app.post_reception(&reception("090-7000-0421", 1)).await;
+    let reception_id = reception["receptionId"].as_u64().unwrap();
+    let order = json!({"sessionId":"staff-session","channel":"staff","fulfillmentMethod":"dine_in","confirmedReceptionId":reception_id,"items":[{"productId":"pd_test","quantity":1}]});
+
+    let mut skipped = order.clone();
+    skipped["applyMealVoucher"] = json!(false);
+    let (status, result) = app.post("/v1/orders", &skipped).await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(result.get("mealVoucherStatus"), None);
+    assert_eq!(
+        app.field.checkouts.lock().unwrap()[0].get("coupon_code"),
+        None
+    );
+
+    let (status, result) = app.post("/v1/orders", &order).await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(result["mealVoucherStatus"], "applied");
+    assert_eq!(result["discountAmount"], 650);
+    assert_eq!(
+        app.field.checkouts.lock().unwrap()[1]["coupon_code"],
+        "DOGRUN-MEAL"
+    );
+
+    let (status, result) = app.post("/v1/orders", &order).await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(result["mealVoucherStatus"], "used");
+    assert_eq!(
+        app.field.checkouts.lock().unwrap()[2].get("coupon_code"),
+        None
+    );
+
+    let (_, list) = app.get("/v1/receptions").await;
+    let row = list["receptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["receptionId"] == reception_id)
+        .cloned();
+    assert_eq!(
+        row.map(|row| row["mealVoucherUsed"].clone()),
+        Some(json!(true)),
+        "{list}"
+    );
 }
 
 #[tokio::test]

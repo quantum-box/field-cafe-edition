@@ -199,6 +199,9 @@ impl FieldClient {
         if let Some(customer_id) = input.customer_id {
             body["customer_id"] = json!(customer_id);
         }
+        if let Some(coupon_code) = input.coupon_code {
+            body["coupon_code"] = json!(coupon_code);
+        }
         self.request(Method::POST, CHECKOUT_PATH, credentials, Some(body))
             .await
     }
@@ -795,6 +798,8 @@ pub struct CheckoutInput<'a> {
     /// Seat a dine-in order is served to (tachyonfield#1138). A column of its
     /// own on Field's side; this app used to fold it into the detail above.
     pub table_number: Option<&'a str>,
+    /// 飲食割引券の Field クーポン。スタッフ経路でだけ送る。
+    pub coupon_code: Option<&'a str>,
 }
 
 /// One cart line as the guest chose it: ids and a note, never a price.
@@ -885,6 +890,9 @@ pub struct Order {
     pub table_number: Option<String>,
     pub sales_channel_detail: Option<String>,
     pub total_nanodollar: i64,
+    /// クーポン値引き額。古い Field 応答にはない。
+    #[serde(default)]
+    pub discount_nanodollar: i64,
     pub created_at: String,
     /// Last change, which is also the cursor a delta poll hands back.
     #[serde(default)]

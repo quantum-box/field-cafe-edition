@@ -38,6 +38,8 @@ pub struct ReceptionRecord {
     pub confirmed_rules: Vec<String>,
     pub customer: ReceptionGuest,
     pub dogs: Vec<DogRecord>,
+    /// 飲食割引券を注文で使い済みか（確保中も含む）。
+    pub meal_voucher_used: bool,
 }
 
 /// `receptions` を読むときの中間行。`dogs` は別クエリでまとめて解決する。
@@ -54,6 +56,7 @@ pub struct ReceptionRow {
     pub customer_name: String,
     pub customer_name_kana: String,
     pub customer_phone: String,
+    pub meal_voucher_order_id: Option<String>,
 }
 
 impl ReceptionRow {
@@ -74,6 +77,7 @@ impl ReceptionRow {
                 phone: self.customer_phone,
             },
             dogs,
+            meal_voucher_used: self.meal_voucher_order_id.is_some(),
         }
     }
 }
@@ -89,7 +93,8 @@ pub const RECEPTION_SELECT: &str = r"SELECT
         r.field_customer_id AS field_customer_id,
         r.customer_name AS customer_name,
         r.customer_name_kana AS customer_name_kana,
-        r.customer_phone AS customer_phone
+        r.customer_phone AS customer_phone,
+        r.meal_voucher_order_id AS meal_voucher_order_id
     FROM receptions r";
 
 /// 受付行に愛犬を紐付けて返す。受付ごとに問い合わせず、1回のクエリで解決する。

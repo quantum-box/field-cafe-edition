@@ -1319,6 +1319,7 @@ async fn persist(
             phone: reception.owner.phone.clone(),
         },
         dogs,
+        meal_voucher_used: false,
     })
 }
 
