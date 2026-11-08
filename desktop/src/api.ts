@@ -729,3 +729,20 @@ export interface ReceptionMembershipView {
 export function fetchReceptionMembership(customerId: string, signal?: AbortSignal): Promise<ReceptionMembershipView> {
   return request(`/v1/reception-membership/customers/${encodeURIComponent(customerId)}`, { signal })
 }
+
+/** One menu line read off a photo. Every field is a candidate to confirm. */
+export interface ExtractedMenuItem {
+  name: string
+  price: number | null
+  category: string | null
+  description: string | null
+}
+
+/** Sends the photo as the raw body; Field's OCR reads it as the staff member. */
+export function extractMenuItems(photo: Blob): Promise<ExtractedMenuItem[]> {
+  return request<{ candidates: ExtractedMenuItem[] }>('/v1/menu/extract', {
+    method: 'POST',
+    body: photo,
+    headers: { 'Content-Type': photo.type || 'image/jpeg' },
+  }).then((body) => body.candidates)
+}

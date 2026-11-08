@@ -1,0 +1,82 @@
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, test, vi } from 'vitest'
+import MenuPhotoImport from './MenuPhotoImport'
+import { json, mockApi } from './test/mockApi'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+async function readPhoto() {
+  fireEvent.click(screen.getByRole('button', { name: '写真からメニューを追加' }))
+  const input = document.querySelector('input[type="file"]') as HTMLInputElement
+  fireEvent.change(input, { target: { files: [new File(['jpeg'], 'board.jpg', { type: 'image/jpeg' })] } })
+  await screen.findByLabelText('1行目のメニュー名')
+}
+
+test('reads a photo, lets staff fix and exclude rows, then registers the rest unpublished', async () => {
+  const created: unknown[] = []
+  const fetch = mockApi([
+    [/\/v1\/menu\/extract$/, () =>
+      json({ candidates: [
+        { name: 'カフェラテ', price: 550, category: 'ドリンク', description: null },
+        { name: 'ドッグクッキー', price: null, category: null, description: '国産' },
+        { name: '読み間違い', price: 1, category: null, description: null },
+      ] })],
+    [/\/v1\/menu\/items$/, (_url, init) => {
+      created.push(JSON.parse(String(init?.body)))
+      return json({ id: `prod_${created.length}` }, 201)
+    }],
+  ])
+  const onRegistered = vi.fn()
+  render(<MenuPhotoImport onRegistered={onRegistered} />)
+  await readPhoto()
+
+  const extract = fetch.mock.calls.find(([url]) => String(url).endsWith('/v1/menu/extract'))
+  expect(new Headers(extract?.[1]?.headers).get('Content-Type')).toBe('image/jpeg')
+
+  // An unreadable price blocks registration until it is filled in.
+  expect(screen.getByText('価格を入力してください')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '選んだ3件を登録する' })).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('2行目の価格'), { target: { value: '300' } })
+  fireEvent.click(screen.getByLabelText('3行目を登録する'))
+  fireEvent.click(screen.getByRole('button', { name: '選んだ2件を登録する' }))
+
+  await waitFor(() => expect(onRegistered).toHaveBeenCalled())
+  expect(created).toEqual([
+    { name: 'カフェラテ', price: 550, category: 'ドリンク', description: null, published: false },
+    { name: 'ドッグクッキー', price: 300, category: null, description: '国産', published: false },
+  ])
+  expect(screen.getAllByText('登録済み')).toHaveLength(2)
+  expect(screen.getByRole('status')).toHaveTextContent('2件を非公開で登録しました')
+})
+
+test('a failed row stays for another try while the others are saved', async () => {
+  let calls = 0
+  mockApi([
+    [/\/v1\/menu\/extract$/, () =>
+      json({ candidates: [
+        { name: 'A', price: 100, category: null, description: null },
+        { name: 'B', price: 200, category: null, description: null },
+      ] })],
+    [/\/v1\/menu\/items$/, () => (++calls === 2 ? json({ message: '同じ名前があります' }, 409) : json({ id: 'prod_a' }, 201))],
+  ])
+  render(<MenuPhotoImport onRegistered={() => {}} />)
+  await readPhoto()
+  fireEvent.click(screen.getByRole('button', { name: '選んだ2件を登録する' }))
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('1件を登録できませんでした')
+  expect(screen.getByText('登録済み')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '選んだ1件を登録する' })).toBeEnabled()
+})
+
+test('says so when nothing could be read', async () => {
+  mockApi([[/\/v1\/menu\/extract$/, () => json({ candidates: [] })]])
+  render(<MenuPhotoImport onRegistered={() => {}} />)
+  fireEvent.click(screen.getByRole('button', { name: '写真からメニューを追加' }))
+  const input = document.querySelector('input[type="file"]') as HTMLInputElement
+  fireEvent.change(input, { target: { files: [new File(['x'], 'x.jpg', { type: 'image/jpeg' })] } })
+  expect(await screen.findByRole('alert')).toHaveTextContent('メニューを読み取れませんでした')
+})

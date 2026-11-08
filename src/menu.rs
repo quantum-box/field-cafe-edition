@@ -275,6 +275,53 @@ pub async fn create_menu_item(
     Ok((StatusCode::CREATED, Json(into_menu_item_response(item))))
 }
 
+/// Photos larger than this are refused before Field is asked; the console
+/// downscales before sending, so only an unprocessed upload gets near it.
+pub const MENU_PHOTO_MAX_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Serialize)]
+pub struct ExtractedMenuResponse {
+    pub candidates: Vec<crate::field::ExtractedMenuItem>,
+}
+
+/// `POST /v1/menu/extract`: the raw image is the body, its type the
+/// `Content-Type`. Nothing is written; the candidates come back for review.
+pub async fn extract_menu_items(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<ExtractedMenuResponse>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+    if !matches!(
+        content_type.as_str(),
+        "image/jpeg" | "image/png" | "image/webp" | "image/heic"
+    ) {
+        return Err(ApiError::bad_request(
+            "写真は JPEG・PNG・WebP・HEIC で送ってください",
+        ));
+    }
+    if body.is_empty() {
+        return Err(ApiError::bad_request("写真が空です"));
+    }
+    let candidates = state
+        .field
+        .extract_menu_items(credentials.as_field(), body.to_vec(), &content_type)
+        .await?;
+    Ok(Json(ExtractedMenuResponse { candidates }))
+}
+
 pub async fn update_menu_item(
     State(state): State<AppState>,
     headers: HeaderMap,
