@@ -67,10 +67,10 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [tableNumber, setTableNumber] = useState(restored?.tableNumber ?? '')
   const [fulfillmentMethod, setFulfillmentMethod] = useState<'dine_in' | 'pickup'>(restored?.fulfillmentMethod ?? 'dine_in')
   const [customerName, setCustomerName] = useState(restored?.customerName ?? '')
-  const [receptions, setReceptions] = useState<ReceptionRecord[]>([])
-  const [selectedReceptionId, setSelectedReceptionId] = useState<number | null>(null)
-  const [applyMealVoucher, setApplyMealVoucher] = useState(true)
-  const [receptionsLoaded, setReceptionsLoaded] = useState(false)
+  const [receptions, setReceptions] = useState<ReceptionRecord[]>(restored?.reception ? [restored.reception] : [])
+  const [selectedReceptionId, setSelectedReceptionId] = useState<number | null>(restored?.reception?.receptionId ?? null)
+  const [applyMealVoucher, setApplyMealVoucher] = useState(restored?.applyMealVoucher ?? true)
+  const [receptionsLoaded, setReceptionsLoaded] = useState(restored?.reception != null)
   const [receptionQuery, setReceptionQuery] = useState('')
   const [receptionsHaveMore, setReceptionsHaveMore] = useState(false)
   const [receptionsError, setReceptionsError] = useState<string | null>(null)
@@ -110,10 +110,12 @@ export default function OrderPad({ channel }: OrderPadProps) {
       fulfillmentMethod,
       tableNumber,
       customerName,
+      reception: receptions.find((entry) => entry.receptionId === selectedReceptionId) ?? null,
+      applyMealVoucher,
     }
     if (hasDraftContent(draft)) saveOrderDraft(store?.id, channel, draft)
     else clearOrderDraft(store?.id, channel)
-  }, [cart, selections, step, fulfillmentMethod, tableNumber, customerName, placed, store?.id, channel])
+  }, [cart, selections, step, fulfillmentMethod, tableNumber, customerName, receptions, selectedReceptionId, applyMealVoucher, placed, store?.id, channel])
 
   const discardDraft = () => {
     clearOrderDraft(store?.id, channel)
@@ -121,6 +123,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setTableNumber('')
     setCustomerName('')
     setFulfillmentMethod('dine_in')
+    setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setApplyMealVoucher(true)
     setStep('guest')
     setRestoredNotice(false)
     startNewSession()
@@ -180,7 +183,13 @@ export default function OrderPad({ channel }: OrderPadProps) {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [loadMenu])
 
+  // 店舗や入口が変わったら受付の選択を捨てる。最初の描画では、下書きから
+  // 戻した受付を消さないよう何もしない。
+  const receptionScope = useRef(`${store?.id}:${channel}`)
   useEffect(() => {
+    const scope = `${store?.id}:${channel}`
+    if (scope === receptionScope.current) return
+    receptionScope.current = scope
     receptionVersion.current++
     setReceptions([]); setSelectedReceptionId(null); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionQuery(''); setReceptionsError(null); setReceptionsLoading(false)
   }, [store?.id, channel])

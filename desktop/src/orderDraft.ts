@@ -1,3 +1,4 @@
+import type { ReceptionRecord } from './api'
 import type { Cart, SelectionsByProduct } from './cart'
 
 /**
@@ -18,6 +19,13 @@ export interface OrderDraft {
   fulfillmentMethod: 'dine_in' | 'pickup'
   tableNumber: string
   customerName: string
+  /**
+   * The dog-run reception picked on step 1 and whether to use its meal
+   * voucher. Without them a restored order would go out with no customer
+   * link and no discount. The API checks the reception again on submit.
+   */
+  reception: ReceptionRecord | null
+  applyMealVoucher: boolean
 }
 
 interface StoredDraft extends OrderDraft {
@@ -49,6 +57,8 @@ export function loadOrderDraft(storeId: string | undefined, channel: string, now
       fulfillmentMethod: stored.fulfillmentMethod === 'pickup' ? 'pickup' : 'dine_in',
       tableNumber: typeof stored.tableNumber === 'string' ? stored.tableNumber : '',
       customerName: typeof stored.customerName === 'string' ? stored.customerName : '',
+      reception: stored.reception && typeof stored.reception.receptionId === 'number' ? stored.reception : null,
+      applyMealVoucher: stored.applyMealVoucher !== false,
     }
   } catch {
     return null
@@ -77,6 +87,7 @@ export function hasDraftContent(draft: OrderDraft): boolean {
   return (
     Object.values(draft.cart).some((line) => line.quantity > 0) ||
     draft.tableNumber.trim() !== '' ||
-    draft.customerName.trim() !== ''
+    draft.customerName.trim() !== '' ||
+    draft.reception !== null
   )
 }

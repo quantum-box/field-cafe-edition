@@ -421,3 +421,29 @@ test('a restored draft can be thrown away', async () => {
   expect(screen.getByLabelText('お名前 任意')).toHaveValue('')
   expect(Object.keys(localStorage).filter((key) => key.startsWith('field-cafe.order-draft'))).toEqual([])
 })
+
+test('a reload keeps the chosen reception and its meal voucher on the restored order', async () => {
+  let sent: { confirmedReceptionId?: number; applyMealVoucher?: boolean } | undefined
+  mockPad([
+    [/\/v1\/receptions\?/, () => json({ receptions: [RECEPTION] })],
+    [/\/v1\/orders$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json(PLACED, 201) }],
+  ])
+  await renderPad('staff')
+  fireEvent.click(screen.getByRole('button', { name: '受付済みのお客さまを選ぶ' }))
+  fireEvent.change(await screen.findByLabelText('受付を確認して選択（任意）'), { target: { value: '42' } })
+  fireEvent.click(screen.getByLabelText(/飲食割引券を使う/))
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await screen.findByRole('button', { name: /確認へ/ })
+
+  cleanup()
+  sessionStorage.clear()
+  render(<OrderPad channel="staff" />)
+  await screen.findByRole('status')
+  await toConfirm()
+  expect(screen.getByText(/受付 RCP-0007/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('SK-1234567890abcdef')
+  expect(sent?.confirmedReceptionId).toBe(42)
+  expect(sent?.applyMealVoucher).toBe(false)
+})
