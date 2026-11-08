@@ -618,3 +618,13 @@ test('hides postal lookup when Field disables the address field', async () => {
   expect(screen.queryByLabelText('郵便番号')).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '郵便番号から再検索' })).not.toBeInTheDocument()
 })
+
+test('finds the next pricing boundary in Japan time', async () => {
+  const { msUntilNextPricingBoundary } = await import('./Reception')
+  // 14:59 JST → 1 minute to the evening course.
+  expect(msUntilNextPricingBoundary(new Date('2026-11-08T05:59:00Z'))).toBe(60_000)
+  // 15:00 JST → next switch is midnight JST, 9 hours later.
+  expect(msUntilNextPricingBoundary(new Date('2026-11-08T06:00:00Z'))).toBe(9 * 3_600_000)
+  // 23:30 JST → 30 minutes.
+  expect(msUntilNextPricingBoundary(new Date('2026-11-08T14:30:00Z'))).toBe(30 * 60_000)
+})
