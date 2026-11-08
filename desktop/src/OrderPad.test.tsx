@@ -93,7 +93,8 @@ test('refreshing the menu makes a resumed item orderable again', async () => {
   await renderPad()
   expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeDisabled()
   soldOut = false
-  fireEvent.click(screen.getByRole('button', { name: 'メニューを更新' }))
+  // 別の画面から戻ると読み直す。
+  document.dispatchEvent(new Event('visibilitychange'))
   await waitFor(() => expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeEnabled())
 })
 
@@ -106,7 +107,8 @@ test('a product removed from the refreshed menu remains visible and blocks check
   fireEvent.click(screen.getByRole('button', { name: 'トースト を1つ追加' }))
   await waitFor(() => expect(screen.getByLabelText('トースト の数量')).toHaveTextContent('1'))
   menu = { ...MENU, items: MENU.items.filter(item => item.id !== 'pd_latte') }
-  fireEvent.click(screen.getByRole('button', { name: 'メニューを更新' }))
+  // 別の画面から戻ると読み直す。
+  document.dispatchEvent(new Event('visibilitychange'))
   const warning = await screen.findByRole('alert')
   expect(warning).toHaveTextContent('販売が終了した商品があります')
   expect(warning).toHaveTextContent('カフェラテ')
