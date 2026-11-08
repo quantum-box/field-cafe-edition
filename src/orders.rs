@@ -232,7 +232,11 @@ pub async fn place_order(
                 .map(str::trim)
                 .filter(|note| !note.is_empty()),
         };
-        state.field.add_cart_item(field, &cart.id, &line).await?;
+        state
+            .field
+            .add_cart_item(field, &cart.id, &line)
+            .await
+            .map_err(|error| ApiError::from(error).for_product(&item.product_id))?;
     }
 
     // 割引券は受付1件につき1回。Field へ送る前に受付行で確保し、二重利用を防ぐ。

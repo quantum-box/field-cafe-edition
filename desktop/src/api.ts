@@ -251,15 +251,22 @@ export const publicReceptionUrl = (storeId: string) =>
 const configuredBaseUrl = import.meta.env.VITE_FIELD_CAFE_API_BASE_URL?.replace(/\/$/, '')
 const apiBaseUrl = configuredBaseUrl ?? (import.meta.env.DEV ? '/api' : 'http://127.0.0.1:8080')
 
+/** 在庫が足りなくて Field に断られたとき、どの商品がいくつ足りないか。 */
+export interface StockShortage {
+  productId?: string
+  available: number
+  requested: number
+}
+
 export class HttpApiError extends Error {
-  constructor(public status: number, message: string) { super(message) }
+  constructor(public status: number, message: string, public code?: string, public stock?: StockShortage) { super(message) }
 }
 
 async function apiError(response: Response): Promise<Error> {
   const fallback = `受付サービスがエラーを返しました (${response.status})`
   try {
-    const body = (await response.json()) as { message?: string }
-    return new HttpApiError(response.status, body.message ?? fallback)
+    const body = (await response.json()) as { message?: string; error?: string; stock?: StockShortage }
+    return new HttpApiError(response.status, body.message ?? fallback, body.error, body.stock)
   } catch {
     return new HttpApiError(response.status, fallback)
   }
