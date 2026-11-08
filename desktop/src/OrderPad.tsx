@@ -451,6 +451,14 @@ export default function OrderPad({ channel }: OrderPadProps) {
         </p>
       )}
 
+      {/* 商品を足すときの失敗（売切れ確認・選択肢の取得）も submitError に入る。
+          確認画面だけに出すと、＋を押しても何も起きないように見える。 */}
+      {stepped && submitError && (
+        <p className="step-error" role="alert">
+          {submitError}
+        </p>
+      )}
+
       {menuError && (
         <p className="step-error" role="alert">
           {menuError}{' '}

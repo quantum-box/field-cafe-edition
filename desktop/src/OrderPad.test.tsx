@@ -373,3 +373,14 @@ test('staff moves from seat to menu to confirmation, and can go back to change t
   fireEvent.click(screen.getByRole('button', { name: '変更' }))
   expect(screen.getByLabelText('テーブル番号 任意')).toHaveValue('7')
 })
+
+test('staff sees why an item could not be added while still choosing from the menu', async () => {
+  mockPad([
+    [/\/v1\/menu\/selections\/pd_latte$/, () => json({ error: 'field_unavailable', message: 'Field に接続できません' }, 502)],
+  ])
+  render(<OrderPad channel="staff" />)
+  await screen.findByRole('heading', { name: /席・お客さま/ })
+  fireEvent.click(screen.getByRole('button', { name: /メニューを選ぶ/ }))
+  fireEvent.click(await screen.findByRole('button', { name: 'カフェラテ を1つ追加' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Field に接続できません')
+})
