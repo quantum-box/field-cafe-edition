@@ -167,6 +167,8 @@ export interface ReceptionRecord {
   confirmedRules: string[]
   customer: ReceptionGuest
   dogs: DogRecord[]
+  /** 飲食割引券を注文で使い済みか。 */
+  mealVoucherUsed?: boolean
 }
 
 export interface CreateReceptionResponse extends ReceptionRecord {
@@ -504,6 +506,8 @@ export interface PlaceOrderInput {
   tableNumber?: string
   customerName?: string
   confirmedReceptionId?: number
+  /** 受付の飲食割引券を使うか。省略時は使う。 */
+  applyMealVoucher?: boolean
   items: PlaceOrderLine[]
 }
 
@@ -531,6 +535,10 @@ export interface Order {
   customerId?: string | null
   customerLinkStatus?: 'confirmed' | 'unconfirmed'
   totalAmount: number
+  /** Field のクーポン値引き額（円）。 */
+  discountAmount?: number
+  /** 飲食割引券: applied=値引き済み, used=使用済み, expired=受付日以外。 */
+  mealVoucherStatus?: 'applied' | 'used' | 'expired'
   placedAt: string
   /** When Field last touched it; the queue polls for anything newer. */
   updatedAt: string

@@ -90,7 +90,14 @@ pub struct PlaceOrderRequest {
     pub customer_name: Option<String>,
     #[serde(default)]
     pub confirmed_reception_id: Option<u64>,
+    /// 受付の飲食割引券を使うか。受付を選んだスタッフ注文でだけ効く。
+    #[serde(default = "default_true")]
+    pub apply_meal_voucher: bool,
     pub items: Vec<PlaceOrderItem>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -140,6 +147,12 @@ pub struct OrderResponse {
     pub customer_link_status: Option<String>,
     /// Whole yen.
     pub total_amount: i64,
+    /// クーポン値引き額（円）。値引き前は `totalAmount + discountAmount`。
+    #[serde(default)]
+    pub discount_amount: i64,
+    /// 飲食割引券の結果: `applied` / `used`（使用済み）/ `expired`（受付日以外）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meal_voucher_status: Option<String>,
     pub placed_at: String,
     /// When Field last touched the order. A delta poll sends the largest of
     /// these back as `updatedAfter`.
@@ -222,6 +235,26 @@ pub async fn place_order(
         state.field.add_cart_item(field, &cart.id, &line).await?;
     }
 
+    // 割引券は受付1件につき1回。Field へ送る前に受付行で確保し、二重利用を防ぐ。
+    let mut meal_voucher_status = None;
+    let mut voucher_hold = None;
+    if let (Some(reception_id), Some(coupon), true) = (
+        request.confirmed_reception_id,
+        state.config.meal_voucher_coupon_code.as_deref(),
+        request.apply_meal_voucher,
+    ) {
+        let hold = format!("pending:{}", uuid::Uuid::new_v4());
+        match reserve_meal_voucher(&state.pool, credentials.tenant_id(), reception_id, &hold)
+            .await?
+        {
+            VoucherReservation::Reserved => {
+                voucher_hold = Some((reception_id, hold, coupon));
+            }
+            VoucherReservation::Used => meal_voucher_status = Some("used"),
+            VoucherReservation::Expired => meal_voucher_status = Some("expired"),
+        }
+    }
+
     let table_number = request
         .table_number
         .as_deref()
@@ -258,9 +291,27 @@ pub async fn place_order(
                 } else {
                     None
                 },
+                coupon_code: voucher_hold.as_ref().map(|(_, _, coupon)| *coupon),
             },
         )
-        .await?;
+        .await;
+    let order = match (order, &voucher_hold) {
+        (Ok(order), Some((reception_id, hold, _))) => {
+            sqlx::query("UPDATE receptions SET meal_voucher_order_id = ? WHERE tenant_id = ? AND id = ? AND meal_voucher_order_id = ?")
+                .bind(&order.id).bind(credentials.tenant_id()).bind(reception_id).bind(hold)
+                .execute(&state.pool).await?;
+            meal_voucher_status = Some("applied");
+            order
+        }
+        (Ok(order), None) => order,
+        (Err(error), hold) => {
+            if let Some((reception_id, hold, _)) = hold {
+                release_meal_voucher(&state.pool, credentials.tenant_id(), *reception_id, hold)
+                    .await;
+            }
+            return Err(error.into());
+        }
+    };
 
     let customer_link_status = selected_customer.as_ref().map(|(id, _)| {
         if order.customer_id.as_deref() == Some(id.as_str()) {
@@ -271,7 +322,73 @@ pub async fn place_order(
     });
     let mut response = into_order_response(order);
     response.customer_link_status = customer_link_status;
+    response.meal_voucher_status = meal_voucher_status.map(str::to_owned);
     Ok((StatusCode::CREATED, Json(response)))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum VoucherReservation {
+    Reserved,
+    Used,
+    Expired,
+}
+
+/// 受付当日・未使用のときだけ割引券を確保する。条件付き UPDATE 1文なので、
+/// 同じ受付で同時に注文しても確保できるのは1件だけ。
+async fn reserve_meal_voucher(
+    pool: &crate::db::Db,
+    tenant_id: &str,
+    reception_id: u64,
+    hold: &str,
+) -> Result<VoucherReservation, ApiError> {
+    let today = crate::clock::business_date();
+    let updated = sqlx::query(
+        "UPDATE receptions SET meal_voucher_order_id = ?, meal_voucher_used_at = ? \
+         WHERE tenant_id = ? AND id = ? AND meal_voucher_order_id IS NULL AND business_date = ?",
+    )
+    .bind(hold)
+    .bind(crate::clock::naive_now())
+    .bind(tenant_id)
+    .bind(reception_id)
+    .bind(today)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if updated == 1 {
+        return Ok(VoucherReservation::Reserved);
+    }
+    let used: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT meal_voucher_order_id FROM receptions WHERE tenant_id = ? AND id = ?",
+    )
+    .bind(tenant_id)
+    .bind(reception_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match used {
+        Some((Some(_),)) => VoucherReservation::Used,
+        _ => VoucherReservation::Expired,
+    })
+}
+
+/// Field の注文作成に失敗したら確保を戻す。戻せなくても注文エラーを優先して返す。
+async fn release_meal_voucher(
+    pool: &crate::db::Db,
+    tenant_id: &str,
+    reception_id: u64,
+    hold: &str,
+) {
+    if let Err(error) = sqlx::query(
+        "UPDATE receptions SET meal_voucher_order_id = NULL, meal_voucher_used_at = NULL \
+         WHERE tenant_id = ? AND id = ? AND meal_voucher_order_id = ?",
+    )
+    .bind(tenant_id)
+    .bind(reception_id)
+    .bind(hold)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(%error, reception_id, "failed to release meal voucher hold");
+    }
 }
 
 pub async fn list_orders(
@@ -475,6 +592,8 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
         customer_id: order.customer_id,
         customer_link_status: None,
         total_amount: yen_from_nanodollar(order.total_nanodollar),
+        discount_amount: yen_from_nanodollar(order.discount_nanodollar),
+        meal_voucher_status: None,
         // An order nobody has touched was last changed when it was placed.
         updated_at: order.updated_at.unwrap_or_else(|| order.created_at.clone()),
         placed_at: order.created_at,
@@ -507,6 +626,7 @@ mod tests {
             table_number: Some("12".to_owned()),
             customer_name: None,
             confirmed_reception_id: None,
+            apply_meal_voucher: true,
             items,
         }
     }
@@ -599,6 +719,7 @@ mod tests {
         sales_channel_detail: Option<&str>,
     ) -> Order {
         Order {
+            discount_nanodollar: 0,
             id: "co_1".to_owned(),
             order_number: None,
             status: "placed".to_owned(),

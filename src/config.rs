@@ -49,6 +49,8 @@ pub struct RuntimeConfig {
     pub field_existing_credential_verified: bool,
     pub field_credential_guard_verified: bool,
     pub field_credential_update_verified: bool,
+    /// Field の定額クーポン（飲食割引券）のコード。未設定なら自動値引きしない。
+    pub meal_voucher_coupon_code: Option<String>,
     pub(crate) allowed_origins: Vec<String>,
 }
 
@@ -124,6 +126,7 @@ impl RuntimeConfig {
             )
             .as_deref()
                 == Some("true"),
+            meal_voucher_coupon_code: non_empty_var("FIELD_CAFE_MEAL_VOUCHER_COUPON_CODE"),
             allowed_origins: parse_csv_list(non_empty_var("FIELD_CAFE_ALLOWED_ORIGINS")),
         })
     }
@@ -180,6 +183,7 @@ impl Default for RuntimeConfig {
             field_existing_credential_verified: false,
             field_credential_guard_verified: false,
             field_credential_update_verified: false,
+            meal_voucher_coupon_code: None,
             allowed_origins: Vec::new(),
         }
     }
