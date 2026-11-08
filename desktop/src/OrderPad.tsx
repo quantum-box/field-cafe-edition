@@ -83,6 +83,14 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [query, setQuery] = useState('')
   const [activeGroup, setActiveGroup] = useState<string | null>(null)
   const summaryRef = useRef<HTMLElement>(null)
+  // スタッフの入力は「席・お客さま → メニュー → 確認」の3段階に分ける。
+  // お客さま自身のスマホ（self）は従来どおり1画面。
+  const stepped = channel === 'staff'
+  const [step, setStep] = useState<'guest' | 'menu' | 'confirm'>('guest')
+  const goTo = (next: 'guest' | 'menu' | 'confirm') => {
+    setStep(next)
+    window.scrollTo?.({ top: 0 })
+  }
 
   const loadMenu = useCallback(async (signal?: AbortSignal) => {
     const version = ++menuVersion.current
@@ -263,12 +271,68 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const startNextOrder = () => {
     startNewSession()
     setPlaced(null)
+    setStep('guest')
     setTableNumber('')
     setCustomerName('')
     setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionQuery(''); setReceptionsError(null)
     setSubmitError(null)
     void loadMenu()
   }
+
+  const guestFields = (
+        <div className="field-grid order-fields">
+            {channel === 'staff' && <label className="field"><span>受け渡し方法</span>
+              <select value={fulfillmentMethod} onChange={(event) => setFulfillmentMethod(event.target.value === 'pickup' ? 'pickup' : 'dine_in')}>
+                <option value="dine_in">店内</option><option value="pickup">持ち帰り</option>
+              </select>
+            </label>}
+            {(channel !== 'staff' || fulfillmentMethod === 'dine_in') && <label className="field">
+              <span>
+                テーブル番号 <em>任意</em>
+              </span>
+              <input
+                inputMode="numeric"
+                value={tableNumber}
+                onChange={(event) => setTableNumber(event.target.value)}
+                placeholder="12"
+              />
+            </label>}
+            <label className="field">
+              <span>
+                お名前 <em>任意</em>
+              </span>
+              <input
+                value={customerName}
+                onChange={(event) => setCustomerName(event.target.value)}
+                placeholder="山田"
+              />
+            </label>
+          </div>
+  )
+
+  const receptionPicker = (
+  <section aria-label="受付顧客の確認">
+            <label>受付の名前・電話番号・受付番号で検索<input value={receptionQuery} maxLength={100} onChange={event => { receptionVersion.current++; setReceptionQuery(event.target.value); setReceptions([]); setSelectedReceptionId(null); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionsError(null); setReceptionsLoading(false) }} /></label>
+            <button type="button" onClick={() => void loadReceptions()} disabled={receptionsLoading}>{receptionsLoading ? '受付を確認しています…' : '受付済みのお客さまを選ぶ'}</button>
+            {receptionsError && <p role="alert">{receptionsError}</p>}
+            {receptionsLoaded && <label>受付を確認して選択（任意）<select value={selectedReceptionId ?? ''} onChange={event => { setSelectedReceptionId(event.target.value ? Number(event.target.value) : null); setApplyMealVoucher(true) }}>
+              <option value="">顧客を紐付けない</option>
+              {receptions.map(reception => <option key={reception.receptionId} value={reception.receptionId}>{reception.receptionNumber} · {reception.businessDate} · {reception.customer.name} · {reception.customer.phone} · {reception.dogs.map(dog => dog.name).join('、')}</option>)}
+            </select></label>}
+            {selectedReception && (selectedReception.mealVoucherUsed
+              ? <p role="status">この受付の飲食割引券は使用済みです。</p>
+              : <label><input type="checkbox" checked={applyMealVoucher} onChange={event => setApplyMealVoucher(event.target.checked)} /> 飲食割引券を使う（注文額まで値引き）</label>)}
+            {receptionsLoaded && receptions.length === 0 && <p>該当する受付がありません。</p>}
+            {receptionsHaveMore && <button type="button" disabled={receptionsLoading} onClick={() => void loadReceptions(true)}>さらに受付を表示</button>}
+          </section>
+  )
+
+  const guestSummary = [
+    fulfillmentMethod === 'pickup' ? '持ち帰り' : '店内',
+    fulfillmentMethod === 'dine_in' && tableNumber.trim() ? `テーブル ${tableNumber.trim()}` : null,
+    customerName.trim() ? `${customerName.trim()} さま` : null,
+    selectedReception ? `受付 ${selectedReception.receptionNumber}` : null,
+  ].filter(Boolean).join(' · ')
 
   if (placed) {
     return (
@@ -327,7 +391,34 @@ export default function OrderPad({ channel }: OrderPadProps) {
         </p>
       </section>
 
-      {menu && items.length > 0 && (
+
+      {stepped && (
+        <ol className="order-steps" aria-label="注文の手順">
+          {([['guest', '席・お客さま'], ['menu', 'メニュー'], ['confirm', '確認']] as const).map(([key, label], index) => (
+            <li key={key} aria-current={step === key ? 'step' : undefined}>
+              <button type="button" onClick={() => goTo(key)} disabled={key === 'confirm' && lines.length === 0}>
+                {index + 1}. {label}
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {stepped && step === 'guest' && (
+        <section className="order-guest-step" aria-labelledby="order-guest-title">
+          <h2 id="order-guest-title">席・お客さま <em>すべて任意</em></h2>
+          {guestFields}
+          {receptionPicker}
+          <footer className="order-actions">
+            <span />
+            <button type="button" className="primary-button" onClick={() => goTo('menu')}>
+              メニューを選ぶ <span aria-hidden="true">→</span>
+            </button>
+          </footer>
+        </section>
+      )}
+
+      {menu && items.length > 0 && (!stepped || step === 'menu') && (
         <div className="order-browse">
           <input
             type="search"
@@ -352,6 +443,12 @@ export default function OrderPad({ channel }: OrderPadProps) {
             </nav>
           )}
         </div>
+      )}
+      {(!stepped || step === 'menu') && (<>
+      {stepped && (
+        <p className="order-guest-chip">
+          {guestSummary} <button type="button" onClick={() => goTo('guest')}>変更</button>
+        </p>
       )}
 
       {menuError && (
@@ -420,16 +517,23 @@ export default function OrderPad({ channel }: OrderPadProps) {
       {count > 0 && (
         <button
           type="button"
-          className="order-jump-bar"
-          onClick={() => summaryRef.current?.scrollIntoView?.({ block: 'start' })}
+          className={`order-jump-bar${stepped ? ' is-stepped' : ''}`}
+          onClick={() => (stepped ? goTo('confirm') : summaryRef.current?.scrollIntoView?.({ block: 'start' }))}
         >
           <strong>{`${count}点 · ${formatYen(total)}`}</strong>
-          <span>ご注文内容へ ↓</span>
+          <span>{stepped ? '確認へ →' : 'ご注文内容へ ↓'}</span>
         </button>
       )}
+      </>)}
 
+      {(!stepped || step === 'confirm') && (
       <section className="order-summary" aria-labelledby="order-summary-title" ref={summaryRef}>
         <h2 id="order-summary-title">ご注文内容</h2>
+        {stepped && (
+          <p className="order-guest-chip">
+            {guestSummary} <button type="button" onClick={() => goTo('guest')}>変更</button>
+          </p>
+        )}
         {missingLines.length > 0 && <div role="alert"><p>販売が終了した商品があります。削除してから注文してください。</p>
           {missingLines.map(([key, line]) => <p key={key}>{productNames.current[line.productId] ?? '販売終了した商品'} × {line.quantity} <button type="button" onClick={() => updateCart(current => { const next = { ...current }; delete next[key]; return next })}>この商品を削除</button></p>)}
         </div>}
@@ -481,49 +585,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
           </ul>
         )}
 
-        <div className="field-grid order-fields">
-          {channel === 'staff' && <label className="field"><span>受け渡し方法</span>
-            <select value={fulfillmentMethod} onChange={(event) => setFulfillmentMethod(event.target.value === 'pickup' ? 'pickup' : 'dine_in')}>
-              <option value="dine_in">店内</option><option value="pickup">持ち帰り</option>
-            </select>
-          </label>}
-          {(channel !== 'staff' || fulfillmentMethod === 'dine_in') && <label className="field">
-            <span>
-              テーブル番号 <em>任意</em>
-            </span>
-            <input
-              inputMode="numeric"
-              value={tableNumber}
-              onChange={(event) => setTableNumber(event.target.value)}
-              placeholder="12"
-            />
-          </label>}
-          <label className="field">
-            <span>
-              お名前 <em>任意</em>
-            </span>
-            <input
-              value={customerName}
-              onChange={(event) => setCustomerName(event.target.value)}
-              placeholder="山田"
-            />
-          </label>
-        </div>
+        {!stepped && guestFields}
 
-        {channel === 'staff' && <section aria-label="受付顧客の確認">
-          <label>受付の名前・電話番号・受付番号で検索<input value={receptionQuery} maxLength={100} onChange={event => { receptionVersion.current++; setReceptionQuery(event.target.value); setReceptions([]); setSelectedReceptionId(null); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionsError(null); setReceptionsLoading(false) }} /></label>
-          <button type="button" onClick={() => void loadReceptions()} disabled={receptionsLoading}>{receptionsLoading ? '受付を確認しています…' : '受付済みのお客さまを選ぶ'}</button>
-          {receptionsError && <p role="alert">{receptionsError}</p>}
-          {receptionsLoaded && <label>受付を確認して選択（任意）<select value={selectedReceptionId ?? ''} onChange={event => { setSelectedReceptionId(event.target.value ? Number(event.target.value) : null); setApplyMealVoucher(true) }}>
-            <option value="">顧客を紐付けない</option>
-            {receptions.map(reception => <option key={reception.receptionId} value={reception.receptionId}>{reception.receptionNumber} · {reception.businessDate} · {reception.customer.name} · {reception.customer.phone} · {reception.dogs.map(dog => dog.name).join('、')}</option>)}
-          </select></label>}
-          {selectedReception && (selectedReception.mealVoucherUsed
-            ? <p role="status">この受付の飲食割引券は使用済みです。</p>
-            : <label><input type="checkbox" checked={applyMealVoucher} onChange={event => setApplyMealVoucher(event.target.checked)} /> 飲食割引券を使う（注文額まで値引き）</label>)}
-          {receptionsLoaded && receptions.length === 0 && <p>該当する受付がありません。</p>}
-          {receptionsHaveMore && <button type="button" disabled={receptionsLoading} onClick={() => void loadReceptions(true)}>さらに受付を表示</button>}
-        </section>}
 
         {submitError && (
           <p className="step-error" role="alert">
@@ -546,7 +609,13 @@ export default function OrderPad({ channel }: OrderPadProps) {
             <span aria-hidden="true">→</span>
           </button>
         </footer>
+        {stepped && (
+          <button type="button" className="back-button" onClick={() => goTo('menu')}>
+            ← メニューに戻る
+          </button>
+        )}
       </section>
+      )}
 
       {choosing && selections[choosing.id] && (
         <ChoiceSheet

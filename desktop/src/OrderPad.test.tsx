@@ -139,7 +139,20 @@ test('an item sold out after the menu loaded is not added', async () => {
 
 async function renderPad(channel: 'self' | 'staff' = 'self') {
   render(<OrderPad channel={channel} />)
+  // スタッフは「席・お客さま」から始まる。
+  if (channel === 'staff') await screen.findByRole('heading', { name: /席・お客さま/ })
+  else await screen.findByText('カフェラテ')
+}
+
+/** スタッフの手順: 席・お客さま → メニュー。 */
+async function toMenu() {
+  fireEvent.click(screen.getByRole('button', { name: /メニューを選ぶ/ }))
   await screen.findByText('カフェラテ')
+}
+
+/** スタッフの手順: メニュー → 確認。 */
+async function toConfirm() {
+  fireEvent.click(await screen.findByRole('button', { name: /確認へ/ }))
 }
 
 test('staff explicitly selects a reception and is warned if Field does not confirm the customer', async () => {
@@ -149,12 +162,15 @@ test('staff explicitly selects a reception and is warned if Field does not confi
     [/\/v1\/orders$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ ...PLACED, customerLinkStatus: 'unconfirmed' }, 201) }],
   ])
   await renderPad('staff')
-  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
   fireEvent.click(screen.getByRole('button', { name: '受付済みのお客さまを選ぶ' }))
   const select = await screen.findByLabelText('受付を確認して選択（任意）')
   expect(select).toHaveValue('')
   expect(screen.getByRole('option', { name: /RCP-0007.*山田 花子.*モカ/ })).toBeInTheDocument()
   fireEvent.change(select, { target: { value: '42' } })
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
+  expect(screen.getByText(/受付 RCP-0007/)).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
   await screen.findByText('SK-1234567890abcdef')
   expect(sent?.confirmedReceptionId).toBe(42)
@@ -168,13 +184,15 @@ test('staff order applies the reception meal voucher and shows the discount', as
     [/\/v1\/orders$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ ...PLACED, totalAmount: 0, discountAmount: 600, mealVoucherStatus: 'applied' }, 201) }],
   ])
   await renderPad('staff')
-  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
   fireEvent.click(screen.getByRole('button', { name: '受付済みのお客さまを選ぶ' }))
   const select = await screen.findByLabelText('受付を確認して選択（任意）')
   fireEvent.change(select, { target: { value: '43' } })
   expect(screen.getByText('この受付の飲食割引券は使用済みです。')).toBeInTheDocument()
   fireEvent.change(select, { target: { value: '42' } })
   expect(screen.getByLabelText(/飲食割引券を使う/)).toBeChecked()
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
   await screen.findByText('SK-1234567890abcdef')
   expect(sent?.applyMealVoucher).toBe(true)
@@ -260,6 +278,7 @@ test('asks for size and milk when the item offers them, and sends the ids', asyn
     [/\/v1\/orders$/, () => json(PLACED, 201)],
   ])
   await renderPad('staff')
+  await toMenu()
 
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
   const sheet = await screen.findByRole('dialog', { name: 'カフェラテ' })
@@ -275,6 +294,7 @@ test('asks for size and milk when the item offers them, and sends the ids', asyn
   fireEvent.click(screen.getByRole('button', { name: '720円 で追加する' }))
 
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  await toConfirm()
   expect(screen.getByText('L / オーツミルク')).toBeInTheDocument()
   // The line and the running total both read the choice-inclusive price.
   expect(screen.getAllByText('720円')).toHaveLength(2)
@@ -300,7 +320,9 @@ test('staff can choose takeaway without sending a table', async () => {
   fireEvent.change(screen.getByLabelText('テーブル番号 任意'), { target: { value: '12' } })
   fireEvent.change(screen.getByLabelText('受け渡し方法'), { target: { value: 'pickup' } })
   expect(screen.queryByLabelText('テーブル番号 任意')).not.toBeInTheDocument()
+  await toMenu()
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
   await screen.findByText('1点')
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
   await screen.findByText('SK-1234567890abcdef')
@@ -315,14 +337,17 @@ test('keeps the selection when the order cannot be sent', async () => {
     [/\/v1\/orders$/, () => json({ error: 'field_unavailable', message: 'Field に接続できません' }, 502)],
   ])
   await renderPad('staff')
+  await toMenu()
 
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
-  await screen.findByText('560円')
+  await toConfirm()
+  await screen.findAllByText('560円')
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
 
   expect(await screen.findByRole('alert')).toHaveTextContent('Field に接続できません')
   // The selection survives the failure, so a retry needs no re-tapping.
   expect(screen.getByText('× 1')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: /メニューに戻る/ }))
   expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1')
 })
 
@@ -331,4 +356,20 @@ test('explains an empty menu instead of showing a blank screen', async () => {
   render(<OrderPad channel="self" />)
 
   expect(await screen.findByText(/公開中のメニューがありません/)).toBeInTheDocument()
+})
+
+test('staff moves from seat to menu to confirmation, and can go back to change the seat', async () => {
+  mockPad([])
+  await renderPad('staff')
+  fireEvent.change(screen.getByLabelText('テーブル番号 任意'), { target: { value: '7' } })
+  await toMenu()
+  expect(screen.getByText(/店内 · テーブル 7/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /この内容で注文する/ })).not.toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
+  expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeEnabled()
+
+  fireEvent.click(screen.getByRole('button', { name: '変更' }))
+  expect(screen.getByLabelText('テーブル番号 任意')).toHaveValue('7')
 })
