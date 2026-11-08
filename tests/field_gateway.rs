@@ -861,6 +861,34 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
 }
 
 #[tokio::test]
+async fn guest_counts_ride_on_the_field_checkout_only_when_entered() {
+    for (counts, expected) in [
+        (
+            json!([{ "gender": "female", "ageBand": "30s", "count": 2 }]),
+            json!([{ "gender": "female", "age_band": "30s", "count": 2 }]),
+        ),
+        (json!([]), Value::Null),
+    ] {
+        let (field, mut seen) = start_field_stub().await;
+        let (status, _) = call(
+            field,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "sessionId": "staff-session", "channel": "staff", "fulfillmentMethod": "dine_in",
+                "guestCounts": counts, "items": [{"productId":"pd_latte", "quantity":1}]
+            })),
+        )
+        .await;
+        assert_eq!(status, 201);
+        let _cart = seen.recv().await.expect("the cart call");
+        let _item = seen.recv().await.expect("the item call");
+        let checkout = seen.recv().await.expect("the checkout call");
+        assert_eq!(checkout.body["guest_counts"], expected);
+    }
+}
+
+#[tokio::test]
 async fn staff_orders_send_formal_channel_and_selected_fulfillment() {
     for (method, expected_table) in [("dine_in", json!("12")), ("pickup", Value::Null)] {
         let (field, mut seen) = start_field_stub().await;

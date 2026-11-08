@@ -1694,3 +1694,16 @@ button { border-radius: 0; }
 .menu-list > li.is-unavailable .menu-item-body em { opacity: 0.45; text-decoration: line-through; text-decoration-thickness: 1px; }
 .menu-list > li.is-unavailable .menu-item-actions { opacity: 0.35; }
 .menu-item-unavailable { justify-self: start; width: fit-content; margin-top: 4px; padding: 2px 10px; font-size: 0.75rem; font-weight: 800; color: #fff; background: #b23a26; border-radius: 999px; }
+
+/* 客層（性別×年齢層の人数） */
+.guest-counts { margin: 0; padding: 12px; border: 1px solid rgb(18 48 71 / 18%); background: white; }
+.guest-counts legend { display: flex; gap: 10px; align-items: baseline; padding: 0 4px; font-weight: 700; color: #123047; }
+.guest-counts legend em { font-size: 0.75rem; font-style: normal; font-weight: 400; opacity: 0.6; }
+.guest-counts legend strong { font-size: 0.85rem; color: #2a6f97; }
+.guest-counts table { width: 100%; border-collapse: collapse; }
+.guest-counts th, .guest-counts td { padding: 4px; text-align: center; font-size: 0.85rem; }
+.guest-counts tbody th { text-align: left; font-weight: 600; white-space: nowrap; }
+.guest-stepper { display: inline-flex; align-items: center; gap: 6px; }
+.guest-stepper button { width: 40px; height: 40px; font: inherit; font-size: 1.1rem; color: #123047; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
+.guest-stepper button:disabled { opacity: 0.35; cursor: default; }
+.guest-stepper span { min-width: 1.6em; font-weight: 700; font-variant-numeric: tabular-nums; }

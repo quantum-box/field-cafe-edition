@@ -526,6 +526,14 @@ export interface PlaceOrderInput {
   /** 受付の飲食割引券を使うか。省略時は使う。 */
   applyMealVoucher?: boolean
   items: PlaceOrderLine[]
+  /** 客層（性別×年齢層ごとの人数）。スタッフの注文でだけ送る。 */
+  guestCounts?: GuestCount[]
+}
+
+export interface GuestCount {
+  gender: 'male' | 'female'
+  ageBand: 'child' | '10s' | '20s' | '30s' | '40s' | '50s' | '60plus'
+  count: number
 }
 
 export interface OrderItem {

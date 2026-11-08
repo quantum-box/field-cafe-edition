@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { matchesSearch } from './searchText'
 import { describeOrderError } from './orderErrors'
+import { GUEST_AGE_BANDS, GUEST_GENDERS, changeGuest, describeGuests, guestTotal, tallyKey, toGuestCounts, type GuestTally } from './guestCounts'
 import {
   HttpApiError,
   fetchMenu,
@@ -74,6 +75,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [tableNumber, setTableNumber] = useState(restored?.tableNumber ?? '')
   const [fulfillmentMethod, setFulfillmentMethod] = useState<'dine_in' | 'pickup'>(restored?.fulfillmentMethod ?? 'dine_in')
   const [customerName, setCustomerName] = useState(restored?.customerName ?? '')
+  const [guests, setGuests] = useState<GuestTally>(restored?.guests ?? {})
   const [receptions, setReceptions] = useState<ReceptionRecord[]>(restored?.reception ? [restored.reception] : [])
   const [selectedReceptionId, setSelectedReceptionId] = useState<number | null>(restored?.reception?.receptionId ?? null)
   const [applyMealVoucher, setApplyMealVoucher] = useState(restored?.applyMealVoucher ?? true)
@@ -119,10 +121,11 @@ export default function OrderPad({ channel }: OrderPadProps) {
       customerName,
       reception: receptions.find((entry) => entry.receptionId === selectedReceptionId) ?? null,
       applyMealVoucher,
+      guests,
     }
     if (hasDraftContent(draft)) saveOrderDraft(store?.id, channel, draft)
     else clearOrderDraft(store?.id, channel)
-  }, [cart, selections, step, fulfillmentMethod, tableNumber, customerName, receptions, selectedReceptionId, applyMealVoucher, placed, store?.id, channel])
+  }, [cart, selections, step, fulfillmentMethod, tableNumber, customerName, receptions, selectedReceptionId, applyMealVoucher, guests, placed, store?.id, channel])
 
   const discardDraft = () => {
     clearOrderDraft(store?.id, channel)
@@ -130,6 +133,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setTableNumber('')
     setCustomerName('')
     setFulfillmentMethod('dine_in')
+    setGuests({})
     setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setApplyMealVoucher(true)
     setSelections({})
     setSelectionsChecked(true)
@@ -332,6 +336,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         customerName: customerName.trim() || undefined,
         ...(channel === 'staff' && selectedReceptionId !== null ? { confirmedReceptionId: selectedReceptionId, applyMealVoucher } : {}),
         items: orderLines(cart),
+        ...(channel === 'staff' && guestTotal(guests) > 0 ? { guestCounts: toGuestCounts(guests) } : {}),
       })
       setPlaced(order)
       setCart({})
@@ -356,6 +361,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setStep('guest')
     setTableNumber('')
     setCustomerName('')
+    setGuests({})
     setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionQuery(''); setReceptionsError(null)
     setSubmitError(null)
     void loadMenu()
@@ -392,6 +398,44 @@ export default function OrderPad({ channel }: OrderPadProps) {
           </div>
   )
 
+  // 客層: 年齢層ごとに男性・女性の人数を＋−で入れる。すべて任意。
+  const guestPicker = (
+    <fieldset className="guest-counts">
+      <legend>
+        客層 <em>任意</em>
+        {guestTotal(guests) > 0 && <strong>{describeGuests(guests)}</strong>}
+      </legend>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">年齢層</th>
+            {GUEST_GENDERS.map((gender) => <th key={gender.id} scope="col">{gender.label}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {GUEST_AGE_BANDS.map((band) => (
+            <tr key={band.id}>
+              <th scope="row">{band.label}</th>
+              {GUEST_GENDERS.map((gender) => {
+                const count = guests[tallyKey(gender.id, band.id)] ?? 0
+                const label = `${band.label}の${gender.label}`
+                return (
+                  <td key={gender.id}>
+                    <span className="guest-stepper">
+                      <button type="button" aria-label={`${label}を1人減らす`} disabled={count === 0} onClick={() => setGuests((current) => changeGuest(current, gender.id, band.id, -1))}>−</button>
+                      <span aria-label={`${label}の人数`}>{count}</span>
+                      <button type="button" aria-label={`${label}を1人増やす`} onClick={() => setGuests((current) => changeGuest(current, gender.id, band.id, 1))}>＋</button>
+                    </span>
+                  </td>
+                )
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </fieldset>
+  )
+
   const receptionPicker = (
   <section aria-label="受付顧客の確認">
             <label>受付の名前・電話番号・受付番号で検索<input value={receptionQuery} maxLength={100} onChange={event => { receptionVersion.current++; setReceptionQuery(event.target.value); setReceptions([]); setSelectedReceptionId(null); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionsError(null); setReceptionsLoading(false) }} /></label>
@@ -413,6 +457,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     fulfillmentMethod === 'pickup' ? '持ち帰り' : '店内',
     fulfillmentMethod === 'dine_in' && tableNumber.trim() ? `テーブル ${tableNumber.trim()}` : null,
     customerName.trim() ? `${customerName.trim()} さま` : null,
+    describeGuests(guests) || null,
     selectedReception ? `受付 ${selectedReception.receptionNumber}` : null,
   ].filter(Boolean).join(' · ')
 
@@ -498,6 +543,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         <section className="order-guest-step" aria-labelledby="order-guest-title">
           <h2 id="order-guest-title">席・お客さま <em>すべて任意</em></h2>
           {guestFields}
+          {guestPicker}
           {receptionPicker}
           <footer className="order-actions">
             <span />

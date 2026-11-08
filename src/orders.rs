@@ -94,6 +94,51 @@ pub struct PlaceOrderRequest {
     #[serde(default = "default_true")]
     pub apply_meal_voucher: bool,
     pub items: Vec<PlaceOrderItem>,
+    /// 客層: 性別×年齢層ごとの人数。省略・空は「入力なし」。
+    #[serde(default)]
+    pub guest_counts: Vec<GuestCount>,
+}
+
+/// 客層の1行。Field の注文の `guest_counts` にそのまま渡す。
+#[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestCount {
+    /// `male` / `female`
+    pub gender: String,
+    /// `child`（12歳以下）/ `10s` / `20s` / `30s` / `40s` / `50s` / `60plus`
+    pub age_band: String,
+    pub count: u32,
+}
+
+const GUEST_GENDERS: [&str; 2] = ["male", "female"];
+const GUEST_AGE_BANDS: [&str; 7] = ["child", "10s", "20s", "30s", "40s", "50s", "60plus"];
+const MAX_GUESTS: u32 = 99;
+
+fn validate_guest_counts(counts: &[GuestCount]) -> Result<(), ApiError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0;
+    for entry in counts {
+        if !GUEST_GENDERS.contains(&entry.gender.as_str())
+            || !GUEST_AGE_BANDS.contains(&entry.age_band.as_str())
+        {
+            return Err(ApiError::bad_request(
+                "客層の性別か年齢層が正しくありません",
+            ));
+        }
+        if entry.count == 0 || entry.count > MAX_GUESTS {
+            return Err(ApiError::bad_request(
+                "客層の人数は1〜99人で入力してください",
+            ));
+        }
+        if !seen.insert((entry.gender.as_str(), entry.age_band.as_str())) {
+            return Err(ApiError::bad_request("同じ客層が2回入っています"));
+        }
+        total += entry.count;
+    }
+    if total > MAX_GUESTS {
+        return Err(ApiError::bad_request("客層の合計は99人までです"));
+    }
+    Ok(())
 }
 
 fn default_true() -> bool {
@@ -296,6 +341,7 @@ pub async fn place_order(
                     None
                 },
                 coupon_code: voucher_hold.as_ref().map(|(_, _, coupon)| *coupon),
+                guest_counts: &request.guest_counts,
             },
         )
         .await;
@@ -457,6 +503,7 @@ pub async fn advance_order(
 }
 
 fn validate_order(request: &PlaceOrderRequest) -> Result<(), ApiError> {
+    validate_guest_counts(&request.guest_counts)?;
     if request.session_id.trim().is_empty() {
         return Err(ApiError::bad_request("sessionId が空です"));
     }
@@ -632,7 +679,33 @@ mod tests {
             confirmed_reception_id: None,
             apply_meal_voucher: true,
             items,
+            guest_counts: Vec::new(),
         }
+    }
+
+    fn guests(rows: &[(&str, &str, u32)]) -> Vec<GuestCount> {
+        rows.iter()
+            .map(|(gender, age_band, count)| GuestCount {
+                gender: (*gender).to_owned(),
+                age_band: (*age_band).to_owned(),
+                count: *count,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn checks_guest_counts_before_anything_reaches_field() {
+        assert!(validate_guest_counts(&[]).is_ok());
+        assert!(
+            validate_guest_counts(&guests(&[("male", "30s", 1), ("female", "child", 2)])).is_ok()
+        );
+        assert!(validate_guest_counts(&guests(&[("other", "30s", 1)])).is_err());
+        assert!(validate_guest_counts(&guests(&[("male", "70s", 1)])).is_err());
+        assert!(validate_guest_counts(&guests(&[("male", "30s", 0)])).is_err());
+        assert!(validate_guest_counts(&guests(&[("male", "30s", 1), ("male", "30s", 2)])).is_err());
+        assert!(
+            validate_guest_counts(&guests(&[("male", "30s", 60), ("female", "30s", 40)])).is_err()
+        );
     }
 
     fn item(product_id: &str, quantity: u32) -> PlaceOrderItem {
