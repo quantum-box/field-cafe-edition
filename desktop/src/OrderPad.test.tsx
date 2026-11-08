@@ -470,3 +470,29 @@ test('a restored draft is priced with the choices as they are now, not as they w
   await screen.findByRole('status')
   await waitFor(() => expect(screen.getByRole('button', { name: /確認へ/ }).textContent).not.toBe(before))
 })
+
+test('a restored order whose prices cannot be checked says so on the confirmation step, and discarding it unblocks a new order', async () => {
+  let failChoices = false
+  mockPad([
+    [/\/v1\/menu\/selections\/pd_latte$/, () => failChoices ? json({ error: 'field_unavailable', message: 'down' }, 502) : json({ variants: [], optionGroups: [] })],
+    [/\/v1\/orders$/, () => json(PLACED, 201)],
+  ])
+  await renderPad('staff')
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
+
+  failChoices = true
+  cleanup()
+  sessionStorage.clear()
+  render(<OrderPad channel="staff" />)
+  expect(await screen.findByText(/最新の価格を確認できませんでした/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeDisabled()
+
+  failChoices = false
+  fireEvent.click(screen.getByRole('button', { name: '破棄して最初から' }))
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
+  expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeEnabled()
+})

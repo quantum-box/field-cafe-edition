@@ -129,6 +129,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setCustomerName('')
     setFulfillmentMethod('dine_in')
     setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setApplyMealVoucher(true)
+    setSelections({})
+    setSelectionsChecked(true)
     setStep('guest')
     setRestoredNotice(false)
     startNewSession()
@@ -615,6 +617,15 @@ export default function OrderPad({ channel }: OrderPadProps) {
         {stepped && (
           <p className="order-guest-chip">
             {guestSummary} <button type="button" onClick={() => goTo('guest')}>変更</button>
+          </p>
+        )}
+        {/* 戻した下書きの価格を確かめられなかったときも、確認画面で理由と再読み込みを出す。 */}
+        {stepped && menuError && (
+          <p className="step-error" role="alert">
+            {menuError}{' '}
+            <button type="button" className="retry-api" onClick={() => void loadMenu()}>
+              メニューを再読み込み
+            </button>
           </p>
         )}
         {missingLines.length > 0 && <div role="alert"><p>販売が終了した商品があります。削除してから注文してください。</p>
