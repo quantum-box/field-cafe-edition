@@ -56,6 +56,18 @@ const PRE_RECEPTION_CODE_LEN = 6
  * 入力する（ADR-0004）。内容を確かめて「受付する」を押した瞬間に、この端末の
  * サインイン済み資格情報で Field への登録と受付番号の採番が起きる。
  */
+const JST_OFFSET_MS = 9 * 60 * 60 * 1000
+const PRICING_BOUNDARY_HOURS = [0, 15]
+
+/** 次に料金の時間帯が切り替わる（JST の 0:00 か 15:00）までのミリ秒。 */
+export function msUntilNextPricingBoundary(now: Date): number {
+  const jst = new Date(now.getTime() + JST_OFFSET_MS)
+  const dayStart = Date.UTC(jst.getUTCFullYear(), jst.getUTCMonth(), jst.getUTCDate())
+  const elapsed = jst.getTime() - dayStart
+  const next = PRICING_BOUNDARY_HOURS.map((hour) => hour * 3_600_000).find((at) => at > elapsed) ?? 24 * 3_600_000
+  return next - elapsed
+}
+
 export default function Reception({ initialCode = '' }: { initialCode?: string } = {}) {
   const [connection, setConnection] = useState<ConnectionState>('loading')
   const [form, setForm] = useState<ReceptionForm | null>(null)
@@ -128,6 +140,30 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
       setFormError(error instanceof Error ? error.message : '受付フォームを読み込めませんでした')
     }
   }, [])
+
+  // 料金は 15:00 と 0:00（JST）で1日利用・夕方利用が切り替わる（API の pricing.rs）。
+  // 画面を開いたまま境目をまたぐと古い料金を見せたまま新しい料金で受け付けて
+  // しまうので、境目でコースだけ読み直す。入力中の同意や内容は消さない。
+  useEffect(() => {
+    let timer: number | undefined
+    const controller = new AbortController()
+    const schedule = () => {
+      timer = window.setTimeout(async () => {
+        try {
+          const fresh = await fetchReceptionForm(controller.signal)
+          setForm((current) => (current ? { ...current, courses: fresh.courses } : current))
+        } catch {
+          // 読み直せなくても、送信時に API が受付時刻の料金で計算する。
+        }
+        schedule()
+      }, msUntilNextPricingBoundary(new Date()) + 1_000)
+    }
+    schedule()
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [store?.id])
 
   // 起動時だけでなく一定間隔でも確認する。API やデータベースが途中で落ちたまま
   // 受付の送信時に接続状態を判断できるようにする。
@@ -914,7 +950,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
                 <div className="receipt-progress"><span>{codeEntryOpen ? '事前受付の内容' : '受付票を作成中'}</span><strong>{codeEntryOpen ? (preview ? '確認' : 'コード') : `${currentStep + 1} / ${STEPS.length}`}</strong></div>
                 <div className={`receipt-entry ${course ? 'is-filled' : ''}`}>
                   <span className="receipt-entry-number">01</span>
-                  <div><small>ご利用コース</small><strong>{course ? course.title : '選択すると印字されます'}</strong><em>{course ? `${formatYen(totalAmount)} / 飲食利用券込み` : '—'}</em></div>
+                  <div><small>ご利用コース</small><strong>{course ? course.title : '選択すると印字されます'}</strong><em>{course ? `${formatYen(totalAmount)} / 飲食割引券${formatYen(course.mealVoucherAmount)}付き` : '—'}</em></div>
                   {course && currentStep > 0 && !codeEntryOpen && <button type="button" onClick={() => moveToStep(0)}>変更</button>}
                 </div>
                 <div className={`receipt-entry ${ownerComplete ? 'is-filled' : ''}`}>

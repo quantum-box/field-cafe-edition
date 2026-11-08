@@ -42,8 +42,8 @@ export const RECEPTION_FORM: ReceptionForm = {
   ],
   customFieldDefinitions: [],
   courses: [
-    { dogCount: 1, amount: 1_600, title: '愛犬 1頭', note: 'ドッグラン1日利用 + ご飲食利用券' },
-    { dogCount: 2, amount: 2_600, title: '愛犬 2頭', note: 'ドッグラン1日利用 + ご飲食利用券' },
+    { dogCount: 1, amount: 1_600, title: '愛犬 1頭', note: 'ドッグラン1日利用 + 飲食割引券650円', period: 'day', mealVoucherAmount: 650 },
+    { dogCount: 2, amount: 2_600, title: '愛犬 2頭', note: 'ドッグラン1日利用 + 飲食割引券650円', period: 'day', mealVoucherAmount: 650 },
   ],
   rules: [
     { id: 'vaccination', title: '混合ワクチンを確認しました', detail: '接種証明書が有効期間内であること' },

@@ -644,6 +644,12 @@ async fn setup(name: &str) -> Option<TestApp> {
 }
 
 async fn setup_with_plan_guard(name: &str, verified: bool) -> Option<TestApp> {
+    setup_with(name, verified, 10).await
+}
+
+/// ドッグランの料金は受付時刻（JST）の時間帯で変わるので、テストの時計を
+/// `hour` 時に固定する。既定は午前10時（1日利用コース）。
+async fn setup_with(name: &str, verified: bool, hour: u32) -> Option<TestApp> {
     let Ok(base_url) = std::env::var("FIELD_CAFE_TEST_DATABASE_URL") else {
         eprintln!(
             "skipping {name}: FIELD_CAFE_TEST_DATABASE_URL が未設定です（tests/api.rs 冒頭の手順を参照）"
@@ -689,6 +695,13 @@ async fn setup_with_plan_guard(name: &str, verified: bool) -> Option<TestApp> {
     config.field_existing_credential_verified = true;
     config.field_credential_guard_verified = true;
     config.field_credential_update_verified = true;
+    config.fixed_now = Some({
+        use chrono::TimeZone;
+        chrono::FixedOffset::east_opt(9 * 3600)
+            .unwrap()
+            .with_ymd_and_hms(2026, 11, 8, hour, 0, 0)
+            .unwrap()
+    });
     config.meal_voucher_coupon_code = Some("DOGRUN-MEAL".to_owned());
     let state = AppState::new(
         config,
@@ -905,8 +918,10 @@ async fn reception_form_publishes_the_courses_and_rules_the_ui_renders() {
     let (status, body) = app.get("/v1/reception-form").await;
 
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["courses"][0]["period"], "day");
     assert_eq!(body["courses"][0]["dogCount"], 1);
     assert_eq!(body["courses"][0]["amount"], 1_600);
+    assert_eq!(body["courses"][0]["mealVoucherAmount"], 650);
     assert_eq!(body["courses"][1]["dogCount"], 2);
     assert_eq!(body["courses"][1]["amount"], 2_600);
     assert_eq!(body["rules"].as_array().unwrap().len(), 4);
@@ -919,6 +934,23 @@ async fn reception_form_publishes_the_courses_and_rules_the_ui_renders() {
         body["limits"]["phoneDigits"],
         json!({ "min": 10, "max": 11 })
     );
+}
+
+#[tokio::test]
+async fn switches_to_the_evening_course_from_three_pm() {
+    let Some(app) = setup_with("evening_course", true, 15).await else {
+        return;
+    };
+
+    let (_, form) = app.get("/v1/reception-form").await;
+    assert_eq!(form["courses"][0]["period"], "evening");
+    assert_eq!(form["courses"][0]["amount"], 1_400);
+    assert_eq!(form["courses"][1]["amount"], 2_200);
+    assert_eq!(form["courses"][0]["mealVoucherAmount"], 650);
+
+    let (status, body) = app.post_reception(&reception("090-1111-0150", 2)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["totalAmount"], 2_200);
 }
 
 /// 静的な定義しか返さない経路でも、匿名では読めない（ADR-0003）。

@@ -14,7 +14,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use chrono::NaiveDate;
+use chrono::{DateTime, FixedOffset, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -238,7 +238,8 @@ pub async fn create_reception(
             .with_source(anyhow::Error::new(rejection))
     })?;
 
-    let reception = validate_dynamic(request).map_err(ApiError::invalid_reception)?;
+    let reception =
+        validate_dynamic(request, state.config.now()).map_err(ApiError::invalid_reception)?;
     let credentials = resolve_credentials(&state, &headers).await?;
     let customer = register_field_reception(&state, credentials.as_field(), &reception).await?;
     let record =
@@ -350,26 +351,36 @@ pub fn list_limit(requested: Option<u32>) -> Result<u32, ApiError> {
 }
 
 /// 受付内容の検証。エラーはそのまま来場者へ表示できる日本語にする。
-pub fn validate(request: ReceptionRequest) -> Result<ValidReception, String> {
-    validate_inner(request, true, true)
+pub fn validate(
+    request: ReceptionRequest,
+    at: DateTime<FixedOffset>,
+) -> Result<ValidReception, String> {
+    validate_inner(request, true, true, at)
 }
 
 /// The public form can collect kana, but staff can fill it in at confirmation
 /// when the tenant requires it. The public form keeps its phone and dog checks.
-pub fn validate_public(request: ReceptionRequest) -> Result<ValidReception, String> {
-    validate_inner(request, true, false)
+pub fn validate_public(
+    request: ReceptionRequest,
+    at: DateTime<FixedOffset>,
+) -> Result<ValidReception, String> {
+    validate_inner(request, true, false, at)
 }
 
-pub fn validate_dynamic(request: ReceptionRequest) -> Result<ValidReception, String> {
-    validate_inner(request, false, false)
+pub fn validate_dynamic(
+    request: ReceptionRequest,
+    at: DateTime<FixedOffset>,
+) -> Result<ValidReception, String> {
+    validate_inner(request, false, false, at)
 }
 
 fn validate_inner(
     request: ReceptionRequest,
     legacy: bool,
     require_kana: bool,
+    at: DateTime<FixedOffset>,
 ) -> Result<ValidReception, String> {
-    let Some(total_amount) = pricing::amount_for(request.dogs.len()) else {
+    let Some(total_amount) = pricing::amount_for(request.dogs.len(), at) else {
         return Err(format!(
             "ご利用いただけるのは愛犬{}頭です。頭数を選び直してください。",
             pricing::accepted_dog_counts_label()
@@ -1426,7 +1437,7 @@ mod field_reception_tests {
             "confirmedRules": ["vaccination", "health", "supervision", "manners"],
             "fieldConsents": [answer()],
         })).unwrap();
-        validate(request).unwrap()
+        validate(request, crate::clock::now()).unwrap()
     }
 
     #[test]

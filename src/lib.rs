@@ -306,7 +306,7 @@ async fn reception_form(
         .check_supported()
         .map_err(ApiError::invalid_reception)?;
     Ok(Json(ReceptionFormResponse {
-        courses: &pricing::COURSES,
+        courses: pricing::courses_at(state.config.now()),
         rules: &rules::RULES,
         field_consent_items,
         definition,

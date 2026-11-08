@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import MenuAdmin from './MenuAdmin'
 import { json, mockApi } from './test/mockApi'
@@ -48,6 +48,7 @@ test('adds a menu item through the API and lists it', async () => {
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [] }))
   render(<MenuAdmin />)
   await screen.findByText('登録されたメニューがありません。')
+  fireEvent.click(screen.getByRole('button', { name: '＋ メニューを追加' }))
 
   fireEvent.change(screen.getByLabelText(/メニュー名/), { target: { value: '本日のコーヒー' } })
   fireEvent.change(screen.getByLabelText(/価格/), { target: { value: '480' } })
@@ -78,8 +79,10 @@ test('registers sizes and toppings with the item', async () => {
   ])
   render(<MenuAdmin />)
   await screen.findByText('登録されたメニューがありません。')
+  fireEvent.click(screen.getByRole('button', { name: '＋ メニューを追加' }))
 
   fireEvent.change(screen.getByLabelText(/メニュー名/), { target: { value: 'カフェラテ' } })
+  fireEvent.change(screen.getByLabelText(/価格/), { target: { value: '480' } })
   fireEvent.click(screen.getByRole('button', { name: '選択肢のグループを追加' }))
   fireEvent.change(screen.getByLabelText('グループ名'), { target: { value: 'ミルク' } })
   fireEvent.click(screen.getByLabelText('必須'))
@@ -153,10 +156,12 @@ test('ignores a delayed choice response after deleting the edited item', async (
   render(<MenuAdmin />)
   await screen.findByText('カフェラテ')
   fireEvent.click(screen.getByRole('button', { name: '編集' }))
-  fireEvent.click(screen.getByRole('button', { name: '削除' }))
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  fireEvent.click(screen.getByRole('button', { name: 'このメニューを削除' }))
   await screen.findByText('登録されたメニューがありません。')
   await act(async () => resolveChoices(json([{ id: 'opg_old', name: '古い選択肢', selectionType: 'single', minSelect: 0, maxSelect: 1, status: 'ACTIVE', options: [] }])))
   expect(screen.queryByDisplayValue('古い選択肢')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '＋ メニューを追加' }))
   expect(screen.getByRole('button', { name: '選択肢のグループを追加' })).toBeEnabled()
 })
 
@@ -166,7 +171,7 @@ test('takes an item off the menu without deleting it', async () => {
   await screen.findByText('カフェラテ')
 
   fetchMock.mockResolvedValueOnce(json(item({ published: false, orderable: false })))
-  fireEvent.click(screen.getByRole('button', { name: '非公開にする' }))
+  fireEvent.click(screen.getByRole('switch', { name: 'カフェラテを公開' }))
 
   expect(await screen.findByText('非公開')).toBeInTheDocument()
   const [url, request] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
@@ -182,9 +187,56 @@ test('refuses to save a nameless item before calling the API', async () => {
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [] }))
   render(<MenuAdmin />)
   await screen.findByText('登録されたメニューがありません。')
+  fireEvent.click(screen.getByRole('button', { name: '＋ メニューを追加' }))
 
   fireEvent.click(screen.getByRole('button', { name: 'メニューに追加する' }))
 
   expect(await screen.findByRole('alert')).toHaveTextContent('メニュー名を入力してください。')
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+})
+
+test('lets the price be cleared and asks for it before saving', async () => {
+  const fetchMock = mockApi([[/\/v1\/menu\/items$/, () => json({ items: [] })]])
+  render(<MenuAdmin />)
+  await screen.findByText('登録されたメニューがありません。')
+  fireEvent.click(screen.getByRole('button', { name: '＋ メニューを追加' }))
+
+  const price = screen.getByLabelText(/価格/) as HTMLInputElement
+  expect(price.value).toBe('')
+  fireEvent.change(price, { target: { value: '0' } })
+  fireEvent.change(price, { target: { value: '' } })
+  expect(price.value).toBe('')
+
+  fireEvent.change(screen.getByLabelText(/メニュー名/), { target: { value: 'カフェラテ' } })
+  fireEvent.click(screen.getByRole('button', { name: 'メニューに追加する' }))
+  expect(await screen.findByText('価格を0以上の整数で入力してください。')).toBeTruthy()
+  expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+})
+
+test('finds items by name and by category, and keeps the add form closed until asked', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    json({
+      items: [
+        item({ id: 'prod_latte', name: 'カフェラテ', category: 'ドリンク' }),
+        item({ id: 'prod_cake', name: 'チーズケーキ', category: 'フード' }),
+        item({ id: 'prod_dog', name: '犬ごはん', category: 'ドッグメニュー' }),
+      ],
+    }),
+  )
+  render(<MenuAdmin />)
+  await screen.findByText('カフェラテ')
+  expect(screen.queryByLabelText(/メニュー名 /)).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'メニューに追加する' })).not.toBeInTheDocument()
+
+  fireEvent.change(screen.getByLabelText('メニューを検索'), { target: { value: 'ケーキ' } })
+  expect(screen.getByText('チーズケーキ')).toBeInTheDocument()
+  expect(screen.queryByText('カフェラテ')).not.toBeInTheDocument()
+
+  fireEvent.change(screen.getByLabelText('メニューを検索'), { target: { value: '' } })
+  const nav = screen.getByRole('navigation', { name: 'カテゴリへ移動' })
+  fireEvent.click(within(nav).getByRole('button', { name: /ドッグメニュー/ }))
+  expect(within(nav).getByRole('button', { name: /ドッグメニュー/ })).toHaveAttribute('aria-current', 'true')
+
+  fireEvent.click(screen.getByRole('button', { name: '＋ フードに追加' }))
+  expect(screen.getByRole('combobox', { name: /カテゴリ 任意/ })).toHaveValue('フード')
 })
