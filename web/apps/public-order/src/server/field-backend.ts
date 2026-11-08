@@ -1,3 +1,4 @@
+import { onlinePaymentReturn } from './payment-return'
 /**
  * The Field API backend (PLT-3972 / PLT-3994).
  *
@@ -140,6 +141,7 @@ export function fieldOrderingBackend(
           headers: { 'Idempotency-Key': input.idempotencyKey },
           body: JSON.stringify({
             ...(input.customerName ? { customer_name: input.customerName } : {}),
+            ...(input.paymentMethod === 'online' ? { online_payment: onlinePaymentReturn((await context()).stored.publicToken ?? '') } : {}),
             // `PublicOrderLine`: ids and a note, never a price. The three
             // choice fields are `Option` upstream, so they are sent only when
             // chosen and the body stays what it was for a plain line.

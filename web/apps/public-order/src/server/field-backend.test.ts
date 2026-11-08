@@ -66,3 +66,13 @@ it('rejects a malformed or unbounded menu instead of silently marking items unav
   await expect(fieldOrderingBackend().menu()).rejects.toThrow('メニューの全件を確認できません')
   expect(mocks.request).toHaveBeenCalledTimes(21)
 })
+
+it('forwards online checkout with the fixed QR return target and keeps the hosted URL', async () => {
+  const publicToken = 'a'.repeat(32)
+  mocks.read.mockResolvedValue({ token: 'test-token', publicToken, expiresAt: '2999-01-01T00:00:00Z' })
+  mocks.request.mockResolvedValue({ id: 'co_test', status: 'pending', items: [], checkout_url: 'https://checkout.stripe.com/test' })
+  const order = await fieldOrderingBackend().placeOrder({ idempotencyKey: 'payment-test', paymentMethod: 'online', items: [{productId:'coffee',quantity:1}] })
+  const body = JSON.parse(mocks.request.mock.calls[0][1].body)
+  expect(body.online_payment).toEqual({success_url:`https://fieldcafe.txcloud.app/o/${publicToken}/status`,cancel_url:`https://fieldcafe.txcloud.app/o/${publicToken}/status`})
+  expect(order.checkoutUrl).toBe('https://checkout.stripe.com/test')
+})

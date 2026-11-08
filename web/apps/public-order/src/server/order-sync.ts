@@ -1,3 +1,4 @@
+import { onlinePaymentReturn } from './payment-return'
 import { env } from 'cloudflare:workers'
 import type { GroupSnapshot } from '../public-order/use-shared-order'
 import { fieldRequest, prepareFieldSession } from './field-client'
@@ -93,7 +94,7 @@ async function recordResult(context: FieldSessionContext, record: CheckoutRecord
   }
 }
 
-export async function sharedCheckout(context: FieldSessionContext, input: { revision: number; customerName?: string }): Promise<unknown> {
+export async function sharedCheckout(context: FieldSessionContext, input: { revision: number; customerName?: string; paymentMethod?: 'in_store' | 'online' }): Promise<unknown> {
   let record = await syncRequest<CheckoutRecord>(context, 'checkout-record')
   if (record.order) return record.order
   if (!record.pending) {
@@ -105,7 +106,7 @@ export async function sharedCheckout(context: FieldSessionContext, input: { revi
     candidate.stored.sync = context.stored.sync
     const sessionRef = newSessionId()
     await writeSession(sessionRef, candidate.stored, candidate.ttlSecs)
-    record = await syncRequest<CheckoutRecord>(context, 'checkout', { ...input, sessionRef })
+    record = await syncRequest<CheckoutRecord>(context, 'checkout', { ...input, sessionRef, ...(input.paymentMethod === 'online' ? { onlinePayment: onlinePaymentReturn(publicToken) } : {}) })
     if (record.order) return record.order
   }
   if (!record.pending) throw new PublicOrderApiError(502, 'missing_checkout', '注文確定の記録を確認できません。')

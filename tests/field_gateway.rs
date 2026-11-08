@@ -58,6 +58,18 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
         .route("/v1/storekit/carts/{cart_id}/items", post(stub_add_item))
         .route("/v1/storekit/checkout_sessions", post(stub_checkout))
         .route("/v1/storekit/orders", get(stub_orders))
+        .route("/v1/storekit/orders/{id}/counter", get(stub_counter_get))
+        .route("/v1/storekit/orders/{id}/amend", post(stub_counter_post))
+        .route(
+            "/v1/storekit/orders/{id}/counter-payment",
+            post(stub_counter_post),
+        )
+        .route(
+            "/v1/storekit/orders/{id}/counter-refund",
+            post(stub_counter_post),
+        )
+        .route("/v1/storekit/counter-day", get(stub_counter_get))
+        .route("/v1/storekit/counter-day/close", post(stub_counter_post))
         .route("/v1/storekit/orders/{order_id}", get(stub_order))
         .route(
             "/v1/storekit/checkout_sessions/{order_id}/{action}",
@@ -1393,4 +1405,59 @@ async fn a_menu_photo_is_read_by_field_ocr_as_the_staff_member() {
         .await
         .expect("the app should answer");
     assert_eq!(rejected.status(), 400);
+}
+
+async fn stub_counter_get(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+) -> Json<Value> {
+    record(&state, &headers, uri.path(), Value::Null);
+    Json(json!({"version":7}))
+}
+async fn stub_counter_post(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(&state, &headers, uri.path(), body);
+    Json(json!({"version":8,"change":1000000}))
+}
+#[tokio::test]
+async fn counter_operations_forward_staff_identity_and_the_exact_retry_body() {
+    let (field, mut seen) = start_field_stub().await;
+    let input = json!({"requestKey":"fixed-request","expectedVersion":7,"amount":600000000,"method":"cash","reason":"received"});
+    for action in ["amend", "counter-payment", "counter-refund"] {
+        let (status, body) = call(
+            field,
+            "POST",
+            &format!("/v1/orders/co_test/{action}"),
+            Some(input.clone()),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["version"], 8);
+        let upstream = seen.recv().await.unwrap();
+        assert_eq!(upstream.body, input);
+        assert_eq!(
+            upstream.path,
+            format!("/v1/storekit/orders/co_test/{action}")
+        );
+        assert_eq!(
+            upstream.authorization.as_deref(),
+            Some("Bearer staff-token")
+        );
+        assert_eq!(upstream.operator_id.as_deref(), Some(OPERATOR_ID));
+    }
+    let (status, _) = call(
+        field,
+        "GET",
+        "/v1/counter/day?date=2026-11-05&store_id=sto_test",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let upstream = seen.recv().await.unwrap();
+    assert_eq!(upstream.path, "/v1/storekit/counter-day");
 }

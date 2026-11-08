@@ -225,6 +225,36 @@ impl Group {
         self.revision += 1;
         Ok(())
     }
+    pub fn checkout_with_payment(
+        &mut self,
+        revision: u64,
+        customer_name: Option<String>,
+        key: String,
+        session_ref: String,
+        payment: Option<Value>,
+    ) -> Result<PendingOrder, &'static str> {
+        if let Some(pending) = &self.pending {
+            return Ok(pending.clone());
+        }
+        if let Some(payment) = &payment {
+            if !payment["success_url"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("https://"))
+                || !payment["cancel_url"]
+                    .as_str()
+                    .is_some_and(|url| url.starts_with("https://"))
+            {
+                return Err("決済の戻り先が正しくありません。");
+            }
+        }
+        let mut pending = self.checkout(revision, customer_name, key, session_ref)?;
+        if let Some(payment) = payment {
+            pending.body["online_payment"] = payment;
+        }
+        self.pending = Some(pending.clone());
+        Ok(pending)
+    }
+
     pub fn checkout(
         &mut self,
         revision: u64,
@@ -386,5 +416,53 @@ mod tests {
         next_op.revision = g.revision;
         g.apply(next_op).unwrap();
         assert_eq!(g.cart["coffee||"].quantity, 1);
+    }
+
+    #[test]
+    fn online_payment_payload_is_fixed_across_competing_retries() {
+        let mut group = group();
+        group.cart.insert(
+            "line".into(),
+            CartLine {
+                product_id: "coffee".into(),
+                quantity: 1,
+                ..Default::default()
+            },
+        );
+        let payment = json!({"success_url":"https://fieldcafe.txcloud.app/success","cancel_url":"https://fieldcafe.txcloud.app/cancel"});
+        let first = group
+            .checkout_with_payment(
+                group.revision,
+                None,
+                "key-one".into(),
+                "session-one".into(),
+                Some(payment.clone()),
+            )
+            .unwrap();
+        let retry = group
+            .checkout_with_payment(
+                group.revision,
+                None,
+                "key-two".into(),
+                "session-two".into(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(first.key, retry.key);
+        assert_eq!(first.body, retry.body);
+        assert_eq!(retry.body["online_payment"], payment);
+    }
+    #[test]
+    fn invalid_online_payment_does_not_freeze_the_cart() {
+        let mut group = group();
+        let result = group.checkout_with_payment(
+            group.revision,
+            None,
+            "key".into(),
+            "session".into(),
+            Some(json!({"success_url":"javascript:alert(1)","cancel_url":"https://safe.example"})),
+        );
+        assert!(result.is_err());
+        assert!(group.pending.is_none());
     }
 }

@@ -85,6 +85,7 @@ export interface Order {
   orderNumber?: string
   status: string
   paymentStatus: string
+  checkoutUrl?: string | null
   customerName: string | null
   totalAmount: number
   placedAt: string
@@ -101,6 +102,7 @@ export interface PlaceOrderLine {
 
 export interface PlaceOrderInput {
   idempotencyKey: string
+  paymentMethod?: 'in_store' | 'online'
   customerName?: string
   items: PlaceOrderLine[]
 }

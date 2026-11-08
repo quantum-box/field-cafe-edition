@@ -189,6 +189,7 @@ export function normalizeFieldOrder(value: unknown, customerName?: string | null
     orderId: stringValue(object.id),
     ...(nullableString(object.order_number) ? { orderNumber: nullableString(object.order_number) as string } : {}),
     status: stringValue(object.status, 'placed'),
+    ...(typeof object.checkout_url === 'string' && object.checkout_url.startsWith('https://') ? { checkoutUrl: object.checkout_url } : {}),
     paymentStatus: stringValue(object.payment_status, 'unpaid'),
     customerName: nullableString(customerName),
     totalAmount: yenFromNanodollar(object.total_nanodollar),
