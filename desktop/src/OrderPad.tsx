@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   fetchMenu,
+  fetchMenuItems,
   getProductAvailability,
   fetchReceptionPage,
   type ReceptionRecord,
@@ -76,6 +77,12 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [soldOutIds, setSoldOutIds] = useState<Set<string>>(new Set())
   const menuVersion = useRef(0)
   const productNames = useRef<Record<string, string>>({})
+  // Field の注文用カタログはカテゴリを持たないことがある。メニュー管理のカテゴリを
+  // 商品ごとに引いておき、見出しに使う。
+  const [categoryByProduct, setCategoryByProduct] = useState<Record<string, string>>({})
+  const [query, setQuery] = useState('')
+  const [activeGroup, setActiveGroup] = useState<string | null>(null)
+  const summaryRef = useRef<HTMLElement>(null)
 
   const loadMenu = useCallback(async (signal?: AbortSignal) => {
     const version = ++menuVersion.current
@@ -92,6 +99,18 @@ export default function OrderPad({ channel }: OrderPadProps) {
       for (const item of next.items) productNames.current[item.id] = item.name
       setSoldOutIds(new Set(states.filter(item => item.soldOut).map(item => item.id)))
       setMenu(next)
+      try {
+        const admin = await fetchMenuItems(signal)
+        if (signal?.aborted || version !== menuVersion.current) return
+        const byProduct: Record<string, string> = {}
+        for (const entry of admin) {
+          const name = entry.category?.trim()
+          if (entry.storefrontProductId && name) byProduct[entry.storefrontProductId] = name
+        }
+        setCategoryByProduct(byProduct)
+      } catch {
+        // カテゴリが引けなくても注文はできる。見出しが「その他」にまとまるだけ。
+      }
     } catch (error) {
       if (signal?.aborted || version !== menuVersion.current) return
       setMenu(null)
@@ -103,6 +122,16 @@ export default function OrderPad({ channel }: OrderPadProps) {
     const controller = new AbortController()
     void loadMenu(controller.signal)
     return () => { controller.abort(); menuVersion.current++ }
+  }, [loadMenu])
+
+  // 別の画面から戻ったときに読み直す。メニュー管理で公開・売切れを変えても、
+  // 「メニューを更新」を押さずに反映される。
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void loadMenu()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
   }, [loadMenu])
 
   useEffect(() => {
@@ -124,7 +153,31 @@ export default function OrderPad({ channel }: OrderPadProps) {
   }
 
   const items = menu?.items ?? []
-  const grouped = useMemo(() => groupByCategory(menu), [menu])
+  const grouped = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    return groupByCategory(menu, categoryByProduct)
+      .map((group) => ({ ...group, items: needle ? group.items.filter((item) => item.name.toLowerCase().includes(needle)) : group.items }))
+      .filter((group) => group.items.length > 0)
+  }, [menu, categoryByProduct, query])
+
+  // スクロール位置に合わせて、いま見ているカテゴリのチップを光らせる。見出しが
+  // 貼り付いた帯（約130px）の下を越えた最後のカテゴリを「いま見ている」とする。
+  useEffect(() => {
+    const update = () => {
+      const sections = [...document.querySelectorAll<HTMLElement>('[data-order-group]')]
+      const passed = sections.filter((section) => section.getBoundingClientRect().top <= 140)
+      const current = passed.at(-1) ?? sections[0]
+      if (current) setActiveGroup(current.getAttribute('data-order-group'))
+    }
+    update()
+    window.addEventListener('scroll', update, { passive: true })
+    return () => window.removeEventListener('scroll', update)
+  }, [grouped])
+
+  const jumpTo = (id: string) => {
+    setActiveGroup(id)
+    document.querySelector<HTMLElement>(`[data-order-group="${CSS.escape(id)}"]`)?.scrollIntoView?.({ block: 'start' })
+  }
   const lines = useMemo(() => cartLines(cart, items, selections), [cart, items, selections])
   const missingLines = menu ? Object.entries(cart).filter(([, line]) => !items.some(item => item.id === line.productId)) : []
   const selectedReception = receptions.find(reception => reception.receptionId === selectedReceptionId)
@@ -274,7 +327,32 @@ export default function OrderPad({ channel }: OrderPadProps) {
         </p>
       </section>
 
-      <button type="button" className="retry-api" onClick={() => void loadMenu()}>メニューを更新</button>
+      {menu && items.length > 0 && (
+        <div className="order-browse">
+          <input
+            type="search"
+            className="menu-search"
+            placeholder="名前で探す"
+            aria-label="注文するメニューを検索"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {grouped.length > 1 && (
+            <nav className="order-category-nav" aria-label="カテゴリへ移動">
+              {grouped.map((group) => (
+                <button
+                  key={group.id}
+                  type="button"
+                  aria-current={activeGroup === group.id ? 'true' : undefined}
+                  onClick={() => jumpTo(group.id)}
+                >
+                  {group.name} <small>{group.items.length}</small>
+                </button>
+              ))}
+            </nav>
+          )}
+        </div>
+      )}
 
       {menuError && (
         <p className="step-error" role="alert">
@@ -294,7 +372,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
       )}
 
       {grouped.map((group) => (
-        <section className="menu-group" key={group.id} aria-labelledby={`group-${group.id}`}>
+        <section className="menu-group" key={group.id} aria-labelledby={`group-${group.id}`} data-order-group={group.id}>
           <h2 id={`group-${group.id}`}>{group.name}</h2>
           <ul className="menu-list">
             {group.items.map((item) => {
@@ -335,7 +413,22 @@ export default function OrderPad({ channel }: OrderPadProps) {
         </section>
       ))}
 
-      <section className="order-summary" aria-labelledby="order-summary-title">
+      {menu && items.length > 0 && query.trim() !== '' && grouped.length === 0 && (
+        <p className="menu-empty">「{query.trim()}」に合うメニューがありません。</p>
+      )}
+
+      {count > 0 && (
+        <button
+          type="button"
+          className="order-jump-bar"
+          onClick={() => summaryRef.current?.scrollIntoView?.({ block: 'start' })}
+        >
+          <strong>{`${count}点 · ${formatYen(total)}`}</strong>
+          <span>ご注文内容へ ↓</span>
+        </button>
+      )}
+
+      <section className="order-summary" aria-labelledby="order-summary-title" ref={summaryRef}>
         <h2 id="order-summary-title">ご注文内容</h2>
         {missingLines.length > 0 && <div role="alert"><p>販売が終了した商品があります。削除してから注文してください。</p>
           {missingLines.map(([key, line]) => <p key={key}>{productNames.current[line.productId] ?? '販売終了した商品'} × {line.quantity} <button type="button" onClick={() => updateCart(current => { const next = { ...current }; delete next[key]; return next })}>この商品を削除</button></p>)}
@@ -610,7 +703,7 @@ interface MenuGroup {
  * Groups the menu the way Field ordered its categories, with anything
  * uncategorised kept at the end rather than dropped.
  */
-function groupByCategory(menu: Menu | null): MenuGroup[] {
+function groupByCategory(menu: Menu | null, categoryByProduct: Record<string, string> = {}): MenuGroup[] {
   if (!menu) return []
 
   const groups = menu.categories.map((category) => ({
@@ -619,7 +712,16 @@ function groupByCategory(menu: Menu | null): MenuGroup[] {
     items: menu.items.filter((item) => item.categoryId === category.id),
   }))
   const known = new Set(menu.categories.map((category) => category.id))
-  const rest = menu.items.filter((item) => !item.categoryId || !known.has(item.categoryId))
+  const uncategorised = menu.items.filter((item) => !item.categoryId || !known.has(item.categoryId))
+  // Field にカテゴリが無い商品は、メニュー管理のカテゴリ名でまとめる（出てきた順）。
+  const byName = new Map<string, MenuEntry[]>()
+  const rest: MenuEntry[] = []
+  for (const item of uncategorised) {
+    const name = categoryByProduct[item.id]
+    if (name) byName.set(name, [...(byName.get(name) ?? []), item])
+    else rest.push(item)
+  }
+  for (const [name, entries] of byName) groups.push({ id: `admin:${name}`, name, items: entries })
   if (rest.length > 0) groups.push({ id: 'other', name: 'その他', items: rest })
 
   return groups.filter((group) => group.items.length > 0)

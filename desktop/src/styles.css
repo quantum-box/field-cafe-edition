@@ -1631,3 +1631,28 @@ button { border-radius: 0; }
 .counter-editor { background:#fff; padding:20px; border:1px solid #ddd; margin:16px 0; }
 .counter-editor label { display:block; margin:12px 0; }
 .counter-editor input, .counter-editor select { padding:8px; margin-left:12px; }
+
+/* 注文入力: 検索・カテゴリへのジャンプ・合計へのショートカット */
+.order-browse { display: grid; gap: 8px; }
+.order-category-nav { display: flex; flex-wrap: wrap; gap: 6px; }
+.order-category-nav button { min-height: 40px; padding: 6px 14px; font: inherit; font-size: 0.85rem; color: #123047; background: white; border: 1px solid rgb(18 48 71 / 26%); border-radius: 999px; cursor: pointer; }
+.order-category-nav button small { opacity: 0.6; }
+.order-category-nav button[aria-current='true'] { color: #f7f5ef; background: #123047; border-color: #123047; }
+.order-pad .menu-group { scroll-margin-top: 64px; }
+.order-summary { scroll-margin-top: 12px; }
+.order-jump-bar { display: none; }
+
+@media (max-width: 720px) {
+  .order-pad { gap: 10px; padding-top: 12px; }
+  .order-pad .page-intro { padding-bottom: 6px; border-bottom-width: 1px; }
+  .order-pad .page-intro .section-code,
+  .order-pad .page-intro > p { display: none; }
+  .order-pad .page-intro h1 { font-size: 1.6rem; margin: 0; }
+  .order-browse { position: sticky; top: 0; z-index: 5; padding: 8px 0; background: #edf0ed; }
+  .order-category-nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .order-category-nav button { flex: 0 0 auto; white-space: nowrap; }
+  .order-pad .menu-group { scroll-margin-top: 120px; }
+  /* 選んだ数と合計を画面下に出し、60件を超える一覧をスクロールせずに注文内容へ飛べるようにする。 */
+  .order-jump-bar { position: sticky; bottom: 12px; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 52px; padding: 10px 16px; font: inherit; color: #f7f5ef; background: #123047; border: 0; box-shadow: 0 6px 20px rgb(18 48 71 / 25%); cursor: pointer; }
+  .order-jump-bar strong { font-size: 1.05rem; }
+}
