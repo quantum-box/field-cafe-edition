@@ -22,3 +22,8 @@ export function startNewSession(): string {
   sessionStorage.removeItem(SESSION_KEY)
   return currentSessionId()
 }
+
+/** Put back the session a saved draft was started under (see orderDraft.ts). */
+export function restoreSession(sessionId: string): void {
+  sessionStorage.setItem(SESSION_KEY, sessionId)
+}

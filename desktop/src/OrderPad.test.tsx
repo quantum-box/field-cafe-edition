@@ -11,6 +11,7 @@ afterEach(() => {
 
 beforeEach(() => {
   sessionStorage.clear()
+  localStorage.clear()
 })
 
 const MENU = {
@@ -383,4 +384,40 @@ test('staff sees why an item could not be added while still choosing from the me
   fireEvent.click(screen.getByRole('button', { name: /メニューを選ぶ/ }))
   fireEvent.click(await screen.findByRole('button', { name: 'カフェラテ を1つ追加' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('Field に接続できません')
+})
+
+test('an accidental reload brings back the order being keyed in, and placing it clears the draft', async () => {
+  mockPad([[/\/v1\/orders$/, () => json(PLACED, 201)]])
+  await renderPad('staff')
+  fireEvent.change(screen.getByLabelText('テーブル番号 任意'), { target: { value: '9' } })
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await screen.findByRole('button', { name: /確認へ/ })
+  const session = sessionStorage.getItem('field-cafe.order-session')
+
+  // Reload: the component goes away and the tab's session storage with it.
+  cleanup()
+  sessionStorage.clear()
+  render(<OrderPad channel="staff" />)
+
+  expect(await screen.findByRole('status')).toHaveTextContent('前回の入力途中の注文を戻しました')
+  expect(screen.getByText(/店内 · テーブル 9/)).toBeInTheDocument()
+  expect(await screen.findByLabelText('カフェラテ の数量')).toHaveTextContent('1')
+  expect(sessionStorage.getItem('field-cafe.order-session')).toBe(session)
+
+  await toConfirm()
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('SK-1234567890abcdef')
+  expect(Object.keys(localStorage).filter((key) => key.startsWith('field-cafe.order-draft'))).toEqual([])
+})
+
+test('a restored draft can be thrown away', async () => {
+  mockPad([])
+  await renderPad('staff')
+  fireEvent.change(screen.getByLabelText('お名前 任意'), { target: { value: '佐藤' } })
+  cleanup()
+  render(<OrderPad channel="staff" />)
+  fireEvent.click(await screen.findByRole('button', { name: '破棄して最初から' }))
+  expect(screen.getByLabelText('お名前 任意')).toHaveValue('')
+  expect(Object.keys(localStorage).filter((key) => key.startsWith('field-cafe.order-draft'))).toEqual([])
 })
