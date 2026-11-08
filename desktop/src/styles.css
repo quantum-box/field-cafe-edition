@@ -1652,7 +1652,23 @@ button { border-radius: 0; }
   .order-category-nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .order-category-nav button { flex: 0 0 auto; white-space: nowrap; }
   .order-pad .menu-group { scroll-margin-top: 120px; }
+  /* 貼り付いた検索・カテゴリの帯の下に見出しが来るようにする。 */
+  .order-summary { scroll-margin-top: 120px; }
   /* 選んだ数と合計を画面下に出し、60件を超える一覧をスクロールせずに注文内容へ飛べるようにする。 */
   .order-jump-bar { position: sticky; bottom: 12px; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 52px; padding: 10px 16px; font: inherit; color: #f7f5ef; background: #123047; border: 0; box-shadow: 0 6px 20px rgb(18 48 71 / 25%); cursor: pointer; }
   .order-jump-bar strong { font-size: 1.05rem; }
 }
+
+/* 注文入力の3段階（席・お客さま → メニュー → 確認） */
+.order-steps { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.order-steps li { flex: 1 1 0; }
+.order-steps button { width: 100%; min-height: 40px; padding: 6px 8px; font: inherit; font-size: 0.8rem; color: #123047; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
+.order-steps li[aria-current='step'] button { color: #f7f5ef; background: #123047; border-color: #123047; font-weight: 700; }
+.order-steps button:disabled { opacity: 0.45; cursor: default; }
+.order-guest-step { display: grid; gap: 14px; padding: 18px; background: rgb(255 255 255 / 70%); border: 1px solid rgb(18 48 71 / 14%); }
+.order-guest-step h2 { margin: 0; font-size: 1.05rem; }
+.order-guest-step h2 em { font-size: 0.75rem; font-style: normal; font-weight: 400; opacity: 0.6; }
+.order-guest-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 8px 12px; font-size: 0.85rem; color: #123047; background: rgb(18 48 71 / 7%); }
+.order-guest-chip button { min-height: 32px; padding: 4px 10px; font: inherit; font-size: 0.78rem; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
+/* 3段階では、どの幅でも合計バーから確認へ進む。 */
+.order-jump-bar.is-stepped { position: sticky; bottom: 12px; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 52px; padding: 10px 16px; font: inherit; color: #f7f5ef; background: #123047; border: 0; box-shadow: 0 6px 20px rgb(18 48 71 / 25%); cursor: pointer; }
