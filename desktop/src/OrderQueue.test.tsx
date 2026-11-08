@@ -151,3 +151,11 @@ test('keeps payment status separate from fulfillment and never guesses missing s
   expect(await screen.findByText('会計: 状態を確認してください')).toBeInTheDocument()
   expect(screen.queryByText('会計: 支払済み')).not.toBeInTheDocument()
 })
+
+test('keeps online payment pending orders distinct from completed orders', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({orders:[order({status:'pending'})]}))
+  render(<OrderQueue />)
+  expect(await screen.findByText('支払い待ち')).toBeInTheDocument()
+  expect(screen.getByText('支払いの確認待ち')).toBeInTheDocument()
+  expect(screen.queryByText('対応済み')).not.toBeInTheDocument()
+})

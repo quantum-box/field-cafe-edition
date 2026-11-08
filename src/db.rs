@@ -142,6 +142,17 @@ pub async fn migrate(pool: &Db) -> Result<()> {
             return Err(error.into());
         }
     }
+    for statement in [
+        "ALTER TABLE receptions ADD COLUMN meal_voucher_order_id VARCHAR(80) NULL",
+        "ALTER TABLE receptions ADD COLUMN meal_voucher_used_at DATETIME NULL",
+    ] {
+        if let Err(error) = sqlx::query(statement).execute(pool).await {
+            if !matches!(&error, sqlx::Error::Database(db) if db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>().is_some_and(|error| error.number() == 1060))
+            {
+                return Err(error.into());
+            }
+        }
+    }
     if let Err(error) =
         sqlx::query("ALTER TABLE pre_receptions ADD COLUMN confirmation_snapshot JSON NULL")
             .execute(pool)

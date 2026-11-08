@@ -363,7 +363,7 @@ test('staff can enter a new certificate when confirming a pre-reception', async 
   fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
   fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
   fireEvent.click(await screen.findByRole('button', { name: '証明書を新規登録' }))
-  fireEvent.change(screen.getByLabelText('証明書 1 の種類コード'), { target: { value: 'vaccination' } })
+  fireEvent.change(await screen.findByLabelText('証明書 1 の種類コード'), { target: { value: 'vaccination' } })
   fireEvent.change(screen.getByLabelText('証明書 1 の名前'), { target: { value: '混合ワクチン' } })
   fireEvent.change(screen.getByLabelText('証明書 1 の有効期限'), { target: { value: '2027-01-10' } })
   fireEvent.click(screen.getByLabelText('証明書を確認した'))

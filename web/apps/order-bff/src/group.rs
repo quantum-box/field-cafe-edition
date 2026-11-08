@@ -282,11 +282,12 @@ impl OrderGroup {
                 if !opaque_id(session_ref, 32) {
                     return error(400, "注文セッションの参照が正しくありません。");
                 }
-                let pending = match group.checkout(
+                let pending = match group.checkout_with_payment(
                     input["revision"].as_u64().unwrap_or(u64::MAX),
                     input["customerName"].as_str().map(str::to_owned),
                     uuid::Uuid::new_v4().to_string(),
                     session_ref.to_owned(),
+                    input.get("onlinePayment").cloned(),
                 ) {
                     Ok(v) => v,
                     Err(message) => return error(409, message),

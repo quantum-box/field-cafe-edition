@@ -159,6 +159,27 @@ test('staff explicitly selects a reception and is warned if Field does not confi
   expect(screen.getByRole('alert')).toHaveTextContent('再注文せず')
 })
 
+test('staff order applies the reception meal voucher and shows the discount', async () => {
+  let sent: { applyMealVoucher?: boolean } | undefined
+  mockPad([
+    [/\/v1\/receptions\?/, () => json({ receptions: [RECEPTION, { ...RECEPTION, receptionId: 43, receptionNumber: 'RCP-0008', mealVoucherUsed: true }] })],
+    [/\/v1\/orders$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ ...PLACED, totalAmount: 0, discountAmount: 600, mealVoucherStatus: 'applied' }, 201) }],
+  ])
+  await renderPad('staff')
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  fireEvent.click(screen.getByRole('button', { name: '受付済みのお客さまを選ぶ' }))
+  const select = await screen.findByLabelText('受付を確認して選択（任意）')
+  fireEvent.change(select, { target: { value: '43' } })
+  expect(screen.getByText('この受付の飲食割引券は使用済みです。')).toBeInTheDocument()
+  fireEvent.change(select, { target: { value: '42' } })
+  expect(screen.getByLabelText(/飲食割引券を使う/)).toBeChecked()
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('SK-1234567890abcdef')
+  expect(sent?.applyMealVoucher).toBe(true)
+  expect(screen.getByText('飲食割引券')).toBeInTheDocument()
+  expect(screen.getByText('−600円')).toBeInTheDocument()
+})
+
 test('staff searches and loads more receptions without automatically choosing a customer', async () => {
   const next = { ...RECEPTION, receptionId: 41, receptionNumber: 'RCP-0006', receivedAt: '2026-08-25T09:20:00', customer: { ...RECEPTION.customer, name: '別のお客さま' } }
   mockPad([[/\/v1\/receptions\?/, url => {

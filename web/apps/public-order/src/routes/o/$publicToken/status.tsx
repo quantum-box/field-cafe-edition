@@ -67,8 +67,10 @@ function OrderStatusPage() {
           <p className="eyebrow">Order status</p>
           <h1 id="status-title">注文状況</h1>
           <p className="order-number-label">注文番号</p>
-          <strong className="order-number">{order.orderId.slice(-8).toUpperCase()}</strong>
+          <strong className="order-number">{order.orderNumber || order.orderId.slice(-8).toUpperCase()}</strong>
           <p className="status-pill">{statusLabel(order.status)}</p>
+          {order.checkoutUrl && order.paymentStatus !== 'paid' && <a className="button button-primary" href={order.checkoutUrl} rel="noreferrer">オンライン決済に進む</a>}
+          <p>{order.paymentStatus === 'paid' ? '支払済み' : order.paymentStatus === 'refunded' ? '返金済み' : '支払い未確認'}</p>
           <ul className="confirm-list">
             {order.items.map((item, index) => (
               <li key={`${item.productId}-${index}`}>
@@ -97,6 +99,8 @@ function OrderStatusPage() {
 
 function statusLabel(status: string): string {
   switch (status) {
+    case 'pending':
+      return 'お支払い待ち'
     case 'placed':
       return '受付済み'
     case 'confirmed':

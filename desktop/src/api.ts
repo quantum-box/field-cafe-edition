@@ -171,6 +171,8 @@ export interface ReceptionRecord {
   confirmedRules: string[]
   customer: ReceptionGuest
   dogs: DogRecord[]
+  /** 飲食割引券を注文で使い済みか。 */
+  mealVoucherUsed?: boolean
 }
 
 export interface CreateReceptionResponse extends ReceptionRecord {
@@ -249,13 +251,17 @@ export const publicReceptionUrl = (storeId: string) =>
 const configuredBaseUrl = import.meta.env.VITE_FIELD_CAFE_API_BASE_URL?.replace(/\/$/, '')
 const apiBaseUrl = configuredBaseUrl ?? (import.meta.env.DEV ? '/api' : 'http://127.0.0.1:8080')
 
+export class HttpApiError extends Error {
+  constructor(public status: number, message: string) { super(message) }
+}
+
 async function apiError(response: Response): Promise<Error> {
   const fallback = `受付サービスがエラーを返しました (${response.status})`
   try {
     const body = (await response.json()) as { message?: string }
-    return new Error(body.message ?? fallback)
+    return new HttpApiError(response.status, body.message ?? fallback)
   } catch {
-    return new Error(fallback)
+    return new HttpApiError(response.status, fallback)
   }
 }
 
@@ -508,6 +514,8 @@ export interface PlaceOrderInput {
   tableNumber?: string
   customerName?: string
   confirmedReceptionId?: number
+  /** 受付の飲食割引券を使うか。省略時は使う。 */
+  applyMealVoucher?: boolean
   items: PlaceOrderLine[]
 }
 
@@ -535,6 +543,10 @@ export interface Order {
   customerId?: string | null
   customerLinkStatus?: 'confirmed' | 'unconfirmed'
   totalAmount: number
+  /** Field のクーポン値引き額（円）。 */
+  discountAmount?: number
+  /** 飲食割引券: applied=値引き済み, used=使用済み, expired=受付日以外。 */
+  mealVoucherStatus?: 'applied' | 'used' | 'expired'
   placedAt: string
   /** When Field last touched it; the queue polls for anything newer. */
   updatedAt: string
@@ -593,7 +605,7 @@ export interface EditableOptionGroup {
 }
 
 // Field's pickup lifecycle, in the order a cafe walks through it.
-export type OrderTransition = 'confirm' | 'prepare' | 'ready' | 'pickup' | 'cancel'
+export type OrderTransition = 'confirm' | 'prepare' | 'ready' | 'pickup' | 'cancel' | 'refund'
 
 export interface MenuItem {
   id: string
@@ -733,3 +745,38 @@ export interface ReceptionMembershipView {
 export function fetchReceptionMembership(customerId: string, signal?: AbortSignal): Promise<ReceptionMembershipView> {
   return request(`/v1/reception-membership/customers/${encodeURIComponent(customerId)}`, { signal })
 }
+
+/** One menu line read off a photo. Every field is a candidate to confirm. */
+export interface ExtractedMenuItem {
+  name: string
+  price: number | null
+  category: string | null
+  description: string | null
+}
+
+/** Sends the photo as the raw body; Field's OCR reads it as the staff member. */
+export function extractMenuItems(photo: Blob): Promise<ExtractedMenuItem[]> {
+  return request<{ candidates: ExtractedMenuItem[] }>('/v1/menu/extract', {
+    method: 'POST',
+    body: photo,
+    headers: { 'Content-Type': photo.type || 'image/jpeg' },
+  }).then((body) => body.candidates)
+}
+
+export interface CounterOrder {
+  storeId: string; counterMethod?: 'cash' | 'card' | 'other' | null;
+  version: number; total: number; refunded: number; paymentStatus: string; paymentMethod: string | null; status: string
+  items: { itemId: string; productId: string; name: string; quantity: number; unitPrice: number }[]
+  change?: number
+}
+export interface CounterCommand {
+  requestKey: string; expectedVersion: number; reason: string; amount: number; method?: 'cash' | 'card' | 'other'
+  items?: { itemId: string; quantity: number }[]
+}
+export interface CounterDay { date: string; cash: number; other: number; refundCash: number; refundOther: number; netCash: number; netTotal: number; paymentCount: number; closed: boolean; countedCash: number | null }
+export const getCounterOrder = (id: string): Promise<CounterOrder> => request(`/v1/orders/${encodeURIComponent(id)}/counter`)
+export const commandCounterOrder = (id: string, action: 'amend' | 'counter-payment' | 'counter-refund', body: CounterCommand): Promise<CounterOrder> => request(`/v1/orders/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify(body) })
+export const getCounterDay = (date: string, storeId = ''): Promise<CounterDay> => request(`/v1/counter/day?date=${encodeURIComponent(date)}&store_id=${encodeURIComponent(storeId)}`)
+export const closeCounterDay = (body: { date: string; storeId: string; requestKey: string; countedCash: number; reason: string }): Promise<CounterDay> => request('/v1/counter/close', { method: 'POST', body: JSON.stringify(body) })
+
+export const fetchCounterOrders = (): Promise<{ orders: Order[] }> => request('/v1/counter/orders')

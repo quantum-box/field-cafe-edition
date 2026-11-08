@@ -17,6 +17,7 @@
 pub mod auth;
 pub mod clock;
 pub mod config;
+pub mod counter;
 pub mod customers;
 pub mod dashboard;
 pub mod db;
@@ -159,6 +160,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route("/v1/menu/items", get(menu::list_menu_items))
         .route("/v1/menu/items", post(menu::create_menu_item))
         .route(
+            "/v1/menu/extract",
+            post(menu::extract_menu_items).layer(DefaultBodyLimit::max(menu::MENU_PHOTO_MAX_BYTES)),
+        )
+        .route(
             "/v1/menu/products/{product_id}/availability",
             get(menu::get_product_availability).put(menu::put_product_availability),
         )
@@ -174,6 +179,16 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             get(table_qr::get_ordering_settings).put(table_qr::put_ordering_settings),
         )
         .route("/v1/table-qrs", get(table_qr::list).post(table_qr::create))
+        .route("/v1/counter/orders", get(counter::orders))
+        .route("/v1/counter/day", get(counter::day))
+        .route("/v1/counter/close", post(counter::close))
+        .route("/v1/orders/{order_id}/counter", get(counter::inspect))
+        .route("/v1/orders/{order_id}/amend", post(counter::amend))
+        .route("/v1/orders/{order_id}/counter-payment", post(counter::pay))
+        .route(
+            "/v1/orders/{order_id}/counter-refund",
+            post(counter::refund),
+        )
         .route("/v1/orders", get(orders::list_orders))
         .route("/v1/orders", post(orders::place_order))
         .route("/v1/orders/{order_id}", get(orders::get_order))

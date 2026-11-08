@@ -16,6 +16,8 @@ import { GUEST_VIEWS, STAFF_VIEWS, viewPath, VIEW_TITLES, type View } from './ro
 /** タブの名前だけでは分からないことを、1行ずつ添える。 */
 const SUMMARIES: Record<View, string> = {
   home: '',
+  kitchen: '担当カテゴリごとに調理状況と経過時間を確認します。',
+  cashier: '店頭会計・返金と営業日の締めを行います。',
   'staff-order': 'スタッフが、口頭で受けたご注文を入力します。',
   queue: 'お客さまの注文とスタッフ入力の注文が、同じ列に並びます。',
   'table-qrs': '卓上 QR の発行・来店終了と、店舗の注文受付停止・再開を行います。',
