@@ -1546,3 +1546,64 @@ button { border-radius: 0; }
   body:has(.qr-print-sheet) .app-header, body:has(.qr-print-sheet) .table-qr-admin > :not(.qr-print-sheet) { display: none !important; }
   .qr-print-sheet button { display: none; }
 }
+
+/* メニュー管理: 検索・カテゴリ絞り込み・カテゴリごとの見出し */
+.menu-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 20px 0 10px; }
+.menu-search { flex: 1 1 220px; min-height: 44px; padding: 8px 12px; font: inherit; border: 1px solid rgb(18 48 71 / 26%); background: white; }
+.menu-category-filter { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+.menu-category-filter button { min-height: 36px; padding: 6px 12px; font: inherit; font-size: 0.78rem; color: #123047; background: white; border: 1px solid rgb(18 48 71 / 26%); border-radius: 999px; cursor: pointer; }
+.menu-category-filter button small { opacity: 0.6; }
+.menu-admin-group { margin-top: 18px; }
+.menu-admin-group-title { margin: 0 0 8px; font-size: 0.95rem; }
+.menu-admin-group-title small { font-weight: 400; opacity: 0.6; }
+.menu-publish-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; color: #123047; cursor: pointer; }
+.menu-publish-switch input { width: 18px; height: 18px; }
+.menu-form-secondary { display: flex; flex-wrap: wrap; gap: 8px; }
+.menu-form-secondary .danger { padding: 8px 12px; color: #8b2f21; font: inherit; font-size: 0.8rem; background: white; border: 1px solid rgb(139 47 33 / 40%); cursor: pointer; }
+
+/* 狭い画面ではヘッダーを固定せず、ナビは1行の横スクロールにする。 */
+@media (max-width: 720px) {
+  .app-shell > .app-header { position: static; gap: 8px; padding-top: 8px; padding-bottom: 8px; }
+  .app-shell .brand-lockup > div { flex-direction: row; align-items: center; gap: 10px; }
+  .app-shell .store-switch { min-height: 36px; }
+  .view-switch { flex-wrap: nowrap; overflow-x: auto; gap: 6px; scrollbar-width: none; }
+  .view-switch::-webkit-scrollbar { display: none; }
+  .view-group { flex-wrap: nowrap; }
+  .view-group > span { display: none; }
+  .view-group a { white-space: nowrap; }
+}
+
+/* メニュー管理の冒頭。狭い画面では説明を畳み、見出しを小さくする。 */
+.menu-admin-note { margin: 12px 0 0; font-size: 0.85rem; color: #4d5f63; }
+@media (max-width: 720px) {
+  .menu-admin .page-intro { padding-bottom: 10px; border-bottom-width: 1px; }
+  .menu-admin .page-intro .section-code,
+  .menu-admin .page-intro > p { display: none; }
+  .menu-admin .page-intro h1 { font-size: 1.6rem; margin: 0; }
+  .menu-admin-note { font-size: 0.75rem; margin-top: 8px; }
+  .menu-toolbar { margin: 12px 0 8px; flex-wrap: nowrap; }
+  .menu-toolbar .primary-button { flex: 0 0 auto; width: auto; min-height: 44px; padding: 8px 14px; font-size: 0.85rem; }
+  .menu-search { flex: 1 1 auto; min-width: 0; }
+  .menu-category-filter { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .menu-category-filter button { flex: 0 0 auto; white-space: nowrap; }
+}
+
+/* 狭い画面の縦の余白。.menu-admin は flex の gap で間隔を取るので、子の margin は 0 にそろえる。 */
+@media (max-width: 720px) {
+  .menu-admin { gap: 10px; padding-top: 12px; }
+  .menu-admin .page-intro { padding-bottom: 6px; }
+  .menu-admin-note,
+  .menu-toolbar,
+  .menu-category-filter { margin: 0; }
+  .menu-admin-group { margin-top: 6px; }
+}
+
+/* カテゴリへのジャンプ。チップの帯は画面上に貼り付き、見ているカテゴリが光る。 */
+/* 広い画面ではヘッダーが上に貼り付くので、帯を貼り付けるのは狭い画面だけ。 */
+@media (max-width: 720px) {
+  .menu-category-filter { position: sticky; top: 0; z-index: 5; padding: 8px 0; background: #edf0ed; }
+}
+.menu-category-filter button[aria-current='true'] { color: #f7f5ef; background: #123047; border-color: #123047; }
+.menu-admin-group { scroll-margin-top: 60px; }
+.menu-admin-group-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.menu-group-add { min-height: 36px; padding: 6px 10px; font: inherit; font-size: 0.75rem; font-weight: 400; color: #123047; background: white; border: 1px dashed rgb(18 48 71 / 40%); cursor: pointer; }
