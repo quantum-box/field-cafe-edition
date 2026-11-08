@@ -1490,6 +1490,32 @@ pub struct ExtractedMenuItem {
     pub description: Option<String>,
 }
 
+/// Reads a price only when it is plainly one amount in yen (`550`, `¥1,200`,
+/// `５５０円`, `550.00`). Anything else (`550円（税込605円）`, `1.5`) is left
+/// empty for staff to type, rather than guessed into a different number.
+fn yen_from_ocr(price: &str) -> Option<i64> {
+    let normalized: String = price
+        .chars()
+        .filter(|c| !matches!(c, '¥' | '￥' | '円' | ',' | '，') && !c.is_whitespace())
+        .map(|c| match c {
+            '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32).unwrap_or(c),
+            '．' => '.',
+            _ => c,
+        })
+        .collect();
+    let whole = match normalized.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() && fraction.chars().all(|c| c == '0') => {
+            whole
+        }
+        Some(_) => return None,
+        None => normalized.as_str(),
+    };
+    if whole.is_empty() || !whole.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    whole.parse().ok()
+}
+
 fn menu_items_from_draft(draft: OcrDraft) -> Vec<ExtractedMenuItem> {
     let Some(Value::Array(rows)) = draft.fields.get("items") else {
         return Vec::new();
@@ -1504,14 +1530,7 @@ fn menu_items_from_draft(draft: OcrDraft) -> Vec<ExtractedMenuItem> {
     rows.iter()
         .filter_map(|row| {
             let name = cell(row, "name")?;
-            let price = cell(row, "price").and_then(|price| {
-                price
-                    .chars()
-                    .filter(char::is_ascii_digit)
-                    .collect::<String>()
-                    .parse()
-                    .ok()
-            });
+            let price = cell(row, "price").and_then(|price| yen_from_ocr(&price));
             Some(ExtractedMenuItem {
                 name,
                 price,
@@ -1553,6 +1572,17 @@ mod menu_ocr_tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn only_a_single_plain_yen_amount_is_read_as_a_price() {
+        assert_eq!(yen_from_ocr("550"), Some(550));
+        assert_eq!(yen_from_ocr("¥1,200"), Some(1200));
+        assert_eq!(yen_from_ocr("５５０円"), Some(550));
+        assert_eq!(yen_from_ocr("550.00"), Some(550));
+        assert_eq!(yen_from_ocr("550円（税込605円）"), None);
+        assert_eq!(yen_from_ocr("1.5"), None);
+        assert_eq!(yen_from_ocr("時価"), None);
     }
 
     #[test]

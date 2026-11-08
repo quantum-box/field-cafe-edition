@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent } from 'react'
+import { useRef, useState, type ChangeEvent } from 'react'
 import { createMenuItem, extractMenuItems, type ExtractedMenuItem } from './api'
 
 /** Long edge after downscaling; enough for printed prices, small to upload. */
@@ -67,6 +67,8 @@ export default function MenuPhotoImport({ onRegistered }: { onRegistered: () => 
   const [rows, setRows] = useState<Row[]>([])
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  /** Row keys never repeat across photos, so a late save cannot mark a row from the next photo. */
+  const nextKey = useRef(0)
 
   const choose = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
@@ -77,7 +79,7 @@ export default function MenuPhotoImport({ onRegistered }: { onRegistered: () => 
     setNotice(null)
     try {
       const candidates = await extractMenuItems(await downscale(file))
-      setRows(candidates.map(toRow))
+      setRows(candidates.map((candidate) => toRow(candidate, nextKey.current++)))
       if (candidates.length === 0) setError('メニューを読み取れませんでした。明るく正面から撮った写真でもう一度お試しください。')
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : '写真を読み取れませんでした')
@@ -155,7 +157,7 @@ export default function MenuPhotoImport({ onRegistered }: { onRegistered: () => 
           <tbody>
             {rows.map((row, index) => {
               const rowError = row.include && row.status !== 'saved' ? (row.name.trim() === '' ? 'メニュー名を入力してください' : priceError(row)) : null
-              const locked = row.status === 'saved' || registering
+              const locked = row.status === 'saved' || registering || reading
               return (
                 <tr key={row.key} className={row.include ? undefined : 'is-excluded'}>
                   <td>
@@ -179,7 +181,7 @@ export default function MenuPhotoImport({ onRegistered }: { onRegistered: () => 
           閉じる
         </button>
         {rows.length > 0 && (
-          <button type="button" className="primary-button" onClick={register} disabled={registering || pending.length === 0 || invalid}>
+          <button type="button" className="primary-button" onClick={register} disabled={reading || registering || pending.length === 0 || invalid}>
             {registering ? '登録中…' : `選んだ${pending.length}件を登録する`}
           </button>
         )}

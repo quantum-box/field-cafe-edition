@@ -80,3 +80,23 @@ test('says so when nothing could be read', async () => {
   fireEvent.change(input, { target: { files: [new File(['x'], 'x.jpg', { type: 'image/jpeg' })] } })
   expect(await screen.findByRole('alert')).toHaveTextContent('メニューを読み取れませんでした')
 })
+
+test('registration is locked while a replacement photo is being read', async () => {
+  let release: (response: Response) => void = () => {}
+  let extracts = 0
+  mockApi([
+    [/\/v1\/menu\/extract$/, () =>
+      ++extracts === 1
+        ? json({ candidates: [{ name: 'A', price: 100, category: null, description: null }] })
+        : new Promise<Response>((resolve) => { release = resolve })],
+  ])
+  render(<MenuPhotoImport onRegistered={() => {}} />)
+  await readPhoto()
+  const button = screen.getByRole('button', { name: '選んだ1件を登録する' })
+  expect(button).toBeEnabled()
+
+  const input = document.querySelector('input[type="file"]') as HTMLInputElement
+  fireEvent.change(input, { target: { files: [new File(['b'], 'b.jpg', { type: 'image/jpeg' })] } })
+  await waitFor(() => expect(button).toBeDisabled())
+  release(json({ candidates: [] }))
+})
