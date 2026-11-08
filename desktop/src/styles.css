@@ -1652,6 +1652,8 @@ button { border-radius: 0; }
   .order-category-nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .order-category-nav button { flex: 0 0 auto; white-space: nowrap; }
   .order-pad .menu-group { scroll-margin-top: 120px; }
+  /* 貼り付いた検索・カテゴリの帯の下に見出しが来るようにする。 */
+  .order-summary { scroll-margin-top: 120px; }
   /* 選んだ数と合計を画面下に出し、60件を超える一覧をスクロールせずに注文内容へ飛べるようにする。 */
   .order-jump-bar { position: sticky; bottom: 12px; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 52px; padding: 10px 16px; font: inherit; color: #f7f5ef; background: #123047; border: 0; box-shadow: 0 6px 20px rgb(18 48 71 / 25%); cursor: pointer; }
   .order-jump-bar strong { font-size: 1.05rem; }
