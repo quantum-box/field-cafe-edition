@@ -191,8 +191,12 @@ spec:
         - tachyon.yml
       build:
         runnerBackend: kubernetes_kata
-        installCommand: cargo install worker-build --version 0.8.5 --locked
-        command: rustup target add wasm32-unknown-unknown && worker-build --release --locked
+        # worker-build は既定で wasm-bindgen と binaryen（wasm-opt）を GitHub の
+        # リリースから毎回ダウンロードする。そこが 504 を返すとビルドが落ちるので、
+        # wasm-bindgen は crates.io から入れて WASM_BINDGEN_BIN で渡し、wasm-opt は
+        # Cargo.toml で止める。版は Cargo.lock の wasm-bindgen にそろえること。
+        installCommand: cargo install worker-build --version 0.8.5 --locked && cargo install wasm-bindgen-cli --version 0.2.128 --locked
+        command: rustup target add wasm32-unknown-unknown && WASM_BINDGEN_BIN=wasm-bindgen worker-build --release --locked
         outputDirectory: build
       readinessProof:
         path: /healthz
