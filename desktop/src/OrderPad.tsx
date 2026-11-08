@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { matchesSearch } from './searchText'
 import {
   fetchMenu,
   fetchMenuItems,
@@ -162,9 +163,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
   const items = menu?.items ?? []
   const grouped = useMemo(() => {
-    const needle = query.trim().toLowerCase()
     return groupByCategory(menu, categoryByProduct)
-      .map((group) => ({ ...group, items: needle ? group.items.filter((item) => item.name.toLowerCase().includes(needle)) : group.items }))
+      .map((group) => ({ ...group, items: group.items.filter((item) => matchesSearch(query, item.name, item.description)) }))
       .filter((group) => group.items.length > 0)
   }, [menu, categoryByProduct, query])
 
