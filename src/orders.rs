@@ -297,15 +297,25 @@ pub async fn place_order(
         .await;
     let order = match (order, &voucher_hold) {
         (Ok(order), Some((reception_id, hold, _))) => {
-            sqlx::query("UPDATE receptions SET meal_voucher_order_id = ? WHERE tenant_id = ? AND id = ? AND meal_voucher_order_id = ?")
+            // 注文は Field で成立済み。記録に失敗しても確保（pending）が残るので
+            // 再利用はされない。エラーにすると店頭が再注文して二重注文になる。
+            if let Err(error) = sqlx::query("UPDATE receptions SET meal_voucher_order_id = ? WHERE tenant_id = ? AND id = ? AND meal_voucher_order_id = ?")
                 .bind(&order.id).bind(credentials.tenant_id()).bind(reception_id).bind(hold)
-                .execute(&state.pool).await?;
+                .execute(&state.pool).await
+            {
+                tracing::warn!(%error, reception_id, order_id = %order.id, "failed to record meal voucher order");
+            }
             meal_voucher_status = Some("applied");
             order
         }
         (Ok(order), None) => order,
         (Err(error), hold) => {
-            if let Some((reception_id, hold, _)) = hold {
+            // Field が明確に断ったときだけ戻す。Transport（タイムアウト・5xx）は
+            // 注文が成立した可能性があるので確保を残し、二重値引きを防ぐ。
+            if let (Some((reception_id, hold, _)), false) = (
+                hold,
+                matches!(error, crate::field::FieldError::Transport(_)),
+            ) {
                 release_meal_voucher(&state.pool, credentials.tenant_id(), *reception_id, hold)
                     .await;
             }
