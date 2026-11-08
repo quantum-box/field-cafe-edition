@@ -208,6 +208,8 @@ a { color: inherit; }
 
 .rc-course-option input { position: absolute; opacity: 0; pointer-events: none; }
 
+.rc-course-timing { margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+
 .rc-course-option.is-selected { border-color: var(--teal); background: #edf5f0; box-shadow: inset 0 0 0 1px var(--teal); }
 
 .rc-course-option:focus-within { outline: 3px solid #efa55c; outline-offset: 3px; }

@@ -914,7 +914,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
                 <div className="receipt-progress"><span>{codeEntryOpen ? '事前受付の内容' : '受付票を作成中'}</span><strong>{codeEntryOpen ? (preview ? '確認' : 'コード') : `${currentStep + 1} / ${STEPS.length}`}</strong></div>
                 <div className={`receipt-entry ${course ? 'is-filled' : ''}`}>
                   <span className="receipt-entry-number">01</span>
-                  <div><small>ご利用コース</small><strong>{course ? course.title : '選択すると印字されます'}</strong><em>{course ? `${formatYen(totalAmount)} / 飲食利用券込み` : '—'}</em></div>
+                  <div><small>ご利用コース</small><strong>{course ? course.title : '選択すると印字されます'}</strong><em>{course ? `${formatYen(totalAmount)} / 飲食割引券${formatYen(course.mealVoucherAmount)}付き` : '—'}</em></div>
                   {course && currentStep > 0 && !codeEntryOpen && <button type="button" onClick={() => moveToStep(0)}>変更</button>}
                 </div>
                 <div className={`receipt-entry ${ownerComplete ? 'is-filled' : ''}`}>

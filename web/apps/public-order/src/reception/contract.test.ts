@@ -7,7 +7,7 @@ describe('the public reception contract', () => {
     const form = normalizeReceptionForm({
       storeName: 'Bernard Square',
       courses: [
-        { dogCount: 1, amount: 1600, title: '愛犬 1頭', note: 'ドッグラン1日利用' },
+        { dogCount: 1, amount: 1600, title: '愛犬 1頭', note: 'ドッグラン1日利用', period: 'day', mealVoucherAmount: 650 },
         { dogCount: 0, amount: 0, title: 'ignored' },
       ],
       rules: [{ id: 'vaccination', title: '混合ワクチンを確認しました', detail: '' }, { id: '' }],

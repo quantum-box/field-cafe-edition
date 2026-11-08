@@ -174,8 +174,15 @@ impl PreReceptionRow {
         serde_json::from_str(&self.dogs).unwrap_or_default()
     }
 
-    fn into_summary(self) -> PreReceptionSummary {
+    /// 待っている事前受付の金額は、店頭で受付する時刻（`at`）の時間帯で出し直す。
+    /// 作成時の金額は、スマートフォンで入力した時刻の目安でしかない。
+    fn into_summary(self, at: chrono::DateTime<chrono::FixedOffset>) -> PreReceptionSummary {
         let dogs = self.dogs();
+        let total_amount = if self.status == STATUS_PENDING {
+            pricing::amount_for(usize::from(self.dog_count), at).unwrap_or(self.total_amount)
+        } else {
+            self.total_amount
+        };
         PreReceptionSummary {
             code: self.code,
             status: self.status,
@@ -190,7 +197,7 @@ impl PreReceptionRow {
             },
             dogs,
             dog_count: self.dog_count,
-            total_amount: self.total_amount,
+            total_amount,
             confirmed_rules: serde_json::from_str(&self.confirmed_rules).unwrap_or_default(),
         }
     }
@@ -352,7 +359,7 @@ pub async fn public_reception(
 
     Ok(Json(PublicReceptionResponse {
         store_name,
-        courses: &pricing::COURSES,
+        courses: pricing::courses_at(state.config.now()),
         rules: &rules::RULES,
         limits: LIMITS,
     }))
@@ -382,7 +389,8 @@ pub async fn create_pre_reception(
             "会員プランは店頭でスタッフが確認します。",
         ));
     }
-    let reception = receptions::validate_public(request).map_err(ApiError::invalid_reception)?;
+    let reception = receptions::validate_public(request, state.config.now())
+        .map_err(ApiError::invalid_reception)?;
 
     // 店舗の実在確認を先にする。存在しない店舗の予算を消費させない。
     let store_name = state
@@ -422,7 +430,8 @@ pub async fn stage_staff_reception(
     let Json(request) =
         payload.map_err(|_| ApiError::invalid_reception("受付内容を読み取れませんでした。"))?;
     let credentials = resolve_credentials(&state, &headers).await?;
-    let reception = receptions::validate_dynamic(request).map_err(ApiError::invalid_reception)?;
+    let reception = receptions::validate_dynamic(request, state.config.now())
+        .map_err(ApiError::invalid_reception)?;
     let (code, _, _) = insert_pending(&state, credentials.tenant_id(), &reception).await?;
     Ok((StatusCode::CREATED, Json(StaffStagedReception { code })))
 }
@@ -526,11 +535,9 @@ pub async fn list_pre_receptions(
     .fetch_all(&state.pool)
     .await?;
 
+    let now = state.config.now();
     Ok(Json(PreReceptionListResponse {
-        pre_receptions: rows
-            .into_iter()
-            .map(PreReceptionRow::into_summary)
-            .collect(),
+        pre_receptions: rows.into_iter().map(|row| row.into_summary(now)).collect(),
     }))
 }
 
@@ -542,7 +549,7 @@ pub async fn get_pre_reception(
 ) -> Result<Json<PreReceptionSummary>, ApiError> {
     let credentials = resolve_credentials(&state, &headers).await?;
     let row = load_pending(&state, credentials.tenant_id(), &code).await?;
-    Ok(Json(row.into_summary()))
+    Ok(Json(row.into_summary(state.config.now())))
 }
 
 /// Resolve a previously staged operation without sending another Field write.
@@ -641,8 +648,8 @@ pub async fn confirm_pre_reception(
             }
         }
         let request_snapshot = serde_json::to_value(&request).map_err(ApiError::internal)?;
-        let reception =
-            receptions::validate_dynamic(request).map_err(ApiError::invalid_reception)?;
+        let reception = receptions::validate_dynamic(request, state.config.now())
+            .map_err(ApiError::invalid_reception)?;
         let customer = receptions::register_field_reception_for_pre_reception(
             &state,
             credentials.as_field(),
@@ -829,13 +836,17 @@ pub async fn recover_pre_reception(
             "Field の愛犬の重複防止を確認できないため、自動復旧できません。",
         ));
     }
-    let reception =
-        receptions::validate_dynamic(snapshot.request).map_err(ApiError::invalid_reception)?;
-    if reception.total_amount != snapshot.total_amount {
+    let dog_count = snapshot.request.dogs.len();
+    let mut reception = receptions::validate_dynamic(snapshot.request, state.config.now())
+        .map_err(ApiError::invalid_reception)?;
+    // 料金は受付した時刻の時間帯で決まり、復旧する時刻とは帯が違うことがある。
+    // 保存済みの金額がどちらかのコースに載っていれば、その金額のまま復旧する。
+    if !pricing::is_listed_amount(dog_count, snapshot.total_amount) {
         return Err(ApiError::conflict(
             "受付時から料金設定が変わったため自動復旧できません。スタッフに確認してください。",
         ));
     }
+    reception.total_amount = snapshot.total_amount;
     if !snapshot
         .field_input
         .get("requestKey")

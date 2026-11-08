@@ -450,7 +450,7 @@ mod tests {
             "confirmedRules":["vaccination","health","supervision","manners"]
         }))
         .unwrap();
-        let reception = crate::receptions::validate_dynamic(request).unwrap();
+        let reception = crate::receptions::validate_dynamic(request, crate::clock::now()).unwrap();
         let mut definition = ReceptionDefinition {
             reception_fields: vec![ReceptionField {
                 field_key: "subject_name".into(),

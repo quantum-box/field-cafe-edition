@@ -43,7 +43,7 @@ test('renders the courses and prices published by the API', async () => {
 
   expect(screen.getByText('1,600円')).toBeInTheDocument()
   expect(screen.getByText('2,600円')).toBeInTheDocument()
-  expect(screen.getAllByText('ドッグラン1日利用 + ご飲食利用券')).toHaveLength(2)
+  expect(screen.getAllByText('ドッグラン1日利用 + 飲食割引券650円')).toHaveLength(2)
 })
 
 test('will not advance until a course is chosen', async () => {

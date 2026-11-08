@@ -173,7 +173,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
           <dl className="order-total-details">
             <div><dt>お名前</dt><dd>{result.ownerName}</dd></div>
             <div><dt>愛犬</dt><dd>{result.dogCount}頭</dd></div>
-            <div><dt>お会計</dt><dd>{formatYen(result.totalAmount)}</dd></div>
+            <div><dt>お会計（目安）</dt><dd>{formatYen(result.totalAmount)}</dd></div>
           </dl>
           {result.expiresAt && (
             <p className="reception-expiry">有効期限: {formatExpiry(result.expiresAt)} まで</p>
@@ -237,6 +237,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
                   <small>{option.note}</small>
                 </label>
               ))}
+              <p className="rc-course-timing">料金は店頭で受付した時刻で決まります。15時以降は夕方利用コースの料金になります。</p>
             </div>
           )}
 

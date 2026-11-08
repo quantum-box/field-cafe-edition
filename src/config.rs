@@ -50,6 +50,8 @@ pub struct RuntimeConfig {
     pub field_credential_guard_verified: bool,
     pub field_credential_update_verified: bool,
     pub(crate) allowed_origins: Vec<String>,
+    /// Pins the clock used for course pricing. Tests only; `None` reads the wall clock.
+    pub fixed_now: Option<chrono::DateTime<chrono::FixedOffset>>,
 }
 
 impl std::fmt::Debug for RuntimeConfig {
@@ -125,6 +127,7 @@ impl RuntimeConfig {
             .as_deref()
                 == Some("true"),
             allowed_origins: parse_csv_list(non_empty_var("FIELD_CAFE_ALLOWED_ORIGINS")),
+            fixed_now: None,
         })
     }
 
@@ -153,6 +156,11 @@ impl RuntimeConfig {
 
     /// Config pointing at a particular Field and platform. The bind address and
     /// origin list keep their built-in defaults.
+    /// The JST time that decides the dog-run course (day or evening).
+    pub fn now(&self) -> chrono::DateTime<chrono::FixedOffset> {
+        self.fixed_now.unwrap_or_else(crate::clock::now)
+    }
+
     pub fn for_upstreams(field_api_base_url: String, auth_api_base_url: String) -> Self {
         Self {
             field_api_base_url,
@@ -181,6 +189,7 @@ impl Default for RuntimeConfig {
             field_credential_guard_verified: false,
             field_credential_update_verified: false,
             allowed_origins: Vec::new(),
+            fixed_now: None,
         }
     }
 }

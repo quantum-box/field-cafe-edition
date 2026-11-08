@@ -12,6 +12,10 @@ export interface Course {
   amount: number
   title: string
   note: string
+  /** `day` until 15:00 JST, `evening` from then; the API sends only the current one. */
+  period: 'day' | 'evening'
+  /** Meal discount voucher included with the course, in yen. */
+  mealVoucherAmount: number
 }
 
 export interface Rule {
