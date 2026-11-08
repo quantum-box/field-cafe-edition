@@ -495,6 +495,8 @@ export interface MenuEntry {
   description: string | null
   price: number
   categoryId: string | null
+  /** False when Field counts this item's stock and none is left (在庫切れ). Missing means orderable. */
+  orderable?: boolean
 }
 
 export interface Menu {

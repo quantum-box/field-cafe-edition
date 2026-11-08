@@ -50,6 +50,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
         )
         .route("/v1/storekit/products", get(stub_products))
         .route(
+            "/v1/public/storefront/{tenant_id}/products",
+            get(stub_public_products),
+        )
+        .route(
             "/v1/storekit/products/{product_id}/selections",
             get(stub_selections),
         )
@@ -268,6 +272,16 @@ async fn stub_products(State(state): State<StubState>, headers: HeaderMap) -> Js
             "image_ids": [],
             "category_id": "cat_drink"
         }],
+        "limit": 100,
+        "offset": 0,
+        "has_more": false
+    }))
+}
+
+/// Field's public listing: the only one that says whether stock allows an order.
+async fn stub_public_products() -> Json<Value> {
+    Json(json!({
+        "items": [{ "id": "pd_latte", "name": "internal-latte", "orderable": false }],
         "limit": 100,
         "offset": 0,
         "has_more": false
@@ -778,6 +792,8 @@ async fn a_guest_reads_the_menu_field_publishes() {
     assert_eq!(body["items"][0]["name"], "カフェラテ");
     assert_eq!(body["items"][0]["price"], 560);
     assert_eq!(body["items"][0]["categoryId"], "cat_drink");
+    // Field counts this item's stock and has none: the menu says so up front.
+    assert_eq!(body["items"][0]["orderable"], false);
 }
 
 #[tokio::test]

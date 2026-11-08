@@ -136,6 +136,29 @@ impl FieldClient {
         Ok(list.items)
     }
 
+    /// Whether each storefront product can be ordered right now, by id.
+    ///
+    /// Only Field's public storefront listing publishes this: `orderable` is
+    /// false when the product counts stock and has none left. The staff
+    /// listing above carries no stock at all, which is why an empty item used
+    /// to look orderable until checkout refused it.
+    pub async fn storefront_orderability(
+        &self,
+        credentials: FieldCredentials<'_>,
+    ) -> Result<std::collections::HashMap<String, bool>, FieldError> {
+        let path = format!(
+            "/v1/public/storefront/{}/products?limit=100&offset=0",
+            credentials.operator_id
+        );
+        let list: StoreKitList<StorefrontOrderability> =
+            self.request(Method::GET, &path, credentials, None).await?;
+        Ok(list
+            .items
+            .into_iter()
+            .map(|item| (item.id, item.orderable))
+            .collect())
+    }
+
     pub async fn list_categories(
         &self,
         credentials: FieldCredentials<'_>,
@@ -899,6 +922,17 @@ pub struct StorefrontProduct {
     pub list_price: i64,
     pub publication_name: Option<String>,
     pub category_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StorefrontOrderability {
+    pub id: String,
+    #[serde(default = "always_orderable")]
+    pub orderable: bool,
+}
+
+fn always_orderable() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
