@@ -447,3 +447,26 @@ test('a reload keeps the chosen reception and its meal voucher on the restored o
   expect(sent?.confirmedReceptionId).toBe(42)
   expect(sent?.applyMealVoucher).toBe(false)
 })
+
+test('a restored draft is priced with the choices as they are now, not as they were saved', async () => {
+  let surcharge = 80
+  mockPad([
+    [/\/v1\/menu\/selections\/pd_latte$/, () => json({ ...LATTE_CHOICES, variants: LATTE_CHOICES.variants.map((variant: { id: string; priceDelta: number }) => variant.id === 'var_l' ? { ...variant, priceDelta: surcharge } : variant) })],
+  ])
+  await renderPad('staff')
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await screen.findByRole('dialog', { name: 'カフェラテ' })
+  fireEvent.click(screen.getByLabelText(/^L/))
+  fireEvent.click(screen.getByLabelText(/オーツミルク/))
+  fireEvent.click(screen.getByRole('button', { name: /で追加する/ }))
+  await screen.findByRole('button', { name: /確認へ/ })
+  const before = screen.getByRole('button', { name: /確認へ/ }).textContent
+
+  surcharge = 300
+  cleanup()
+  sessionStorage.clear()
+  render(<OrderPad channel="staff" />)
+  await screen.findByRole('status')
+  await waitFor(() => expect(screen.getByRole('button', { name: /確認へ/ }).textContent).not.toBe(before))
+})

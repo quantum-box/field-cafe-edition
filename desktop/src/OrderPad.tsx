@@ -64,6 +64,11 @@ export default function OrderPad({ channel }: OrderPadProps) {
   })
   const [restoredNotice, setRestoredNotice] = useState(restored !== null)
   const [cart, setCart] = useState<Cart>(restored?.cart ?? {})
+  const cartRef = useRef(cart)
+  cartRef.current = cart
+  // 戻した下書きの選択肢（サイズ・トッピングの差額）は表示用の控えでしかない。
+  // メニュー管理で差額が変わっていることがあるので、読み直すまで注文させない。
+  const [selectionsChecked, setSelectionsChecked] = useState(restored === null)
   const [tableNumber, setTableNumber] = useState(restored?.tableNumber ?? '')
   const [fulfillmentMethod, setFulfillmentMethod] = useState<'dine_in' | 'pickup'>(restored?.fulfillmentMethod ?? 'dine_in')
   const [customerName, setCustomerName] = useState(restored?.customerName ?? '')
@@ -148,6 +153,20 @@ export default function OrderPad({ channel }: OrderPadProps) {
       for (const item of next.items) productNames.current[item.id] = item.name
       setSoldOutIds(new Set(states.filter(item => item.soldOut).map(item => item.id)))
       setMenu(next)
+      const inCart = [...new Set(Object.values(cartRef.current).map((line) => line.productId))]
+      if (inCart.length > 0) {
+        try {
+          const fresh = await Promise.all(inCart.map(async (id) => [id, await fetchProductSelections(id)] as const))
+          if (signal?.aborted || version !== menuVersion.current) return
+          setSelections((current) => ({ ...current, ...Object.fromEntries(fresh) }))
+          setSelectionsChecked(true)
+        } catch {
+          if (signal?.aborted || version !== menuVersion.current) return
+          setMenuError('選んだ商品の最新の価格を確認できませんでした。メニューを再読み込みしてから注文してください。')
+        }
+      } else {
+        setSelectionsChecked(true)
+      }
       try {
         const admin = await fetchMenuItems(signal)
         if (signal?.aborted || version !== menuVersion.current) return
@@ -667,7 +686,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
             type="button"
             className="primary-button"
             onClick={() => void submit()}
-            disabled={submitting || lines.length === 0 || missingLines.length > 0}
+            disabled={submitting || !selectionsChecked || lines.length === 0 || missingLines.length > 0}
           >
             {submitting ? '送信中…' : 'この内容で注文する'}
             <span aria-hidden="true">→</span>
