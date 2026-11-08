@@ -32,6 +32,9 @@ const CARTS_PATH: &str = "/v1/storekit/carts";
 const CHECKOUT_PATH: &str = "/v1/storekit/checkout_sessions";
 const ORDERS_PATH: &str = "/v1/storekit/orders";
 const MENU_ITEMS_PATH: &str = "/v1/order/products";
+const MENU_OCR_PATH: &str = "/v1/field/ocr/product/draft";
+/// A vision read of a whole menu board takes far longer than a CRUD call.
+const OCR_TIMEOUT: Duration = Duration::from_secs(120);
 const CUSTOMERS_PATH: &str = "/v1/storekit/customers";
 /// The public storefront profile. Anonymous, keyed by the tenant in the path;
 /// the same shape Field's own public membership registration relies on.
@@ -525,11 +528,55 @@ impl FieldClient {
         credentials: FieldCredentials<'_>,
         body: Option<Value>,
     ) -> Result<T, FieldError> {
+        let mut request = self.authorized(method, path, credentials, UPSTREAM_TIMEOUT);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        Self::send(request).await
+    }
+
+    /// Reads a photographed menu board or paper menu through Field's vision
+    /// OCR. The model and its API key live in Field; this app only forwards
+    /// the staff member's own bearer, so the read is billed and authorised
+    /// as theirs (`order:CreateProduct`).
+    pub async fn extract_menu_items(
+        &self,
+        credentials: FieldCredentials<'_>,
+        photo: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Vec<ExtractedMenuItem>, FieldError> {
+        let extension = match content_type {
+            "image/png" => "png",
+            "image/webp" => "webp",
+            "image/heic" => "heic",
+            _ => "jpg",
+        };
+        let file = reqwest::multipart::Part::bytes(photo)
+            .file_name(format!("menu.{extension}"))
+            .mime_str(content_type)
+            .map_err(|error| FieldError::BadRequest(format!("unsupported image: {error}")))?;
+        let form = reqwest::multipart::Form::new()
+            .part("file", file)
+            .text("schema", menu_ocr_schema().to_string());
+        let request = self
+            .authorized(Method::POST, MENU_OCR_PATH, credentials, OCR_TIMEOUT)
+            .multipart(form);
+        let draft: OcrDraft = Self::send(request).await?;
+        Ok(menu_items_from_draft(draft))
+    }
+
+    fn authorized(
+        &self,
+        method: Method,
+        path: &str,
+        credentials: FieldCredentials<'_>,
+        timeout: Duration,
+    ) -> reqwest::RequestBuilder {
         let url = format!("{}{path}", self.base_url);
         let mut request = self
             .http
             .request(method, &url)
-            .timeout(UPSTREAM_TIMEOUT)
+            .timeout(timeout)
             .header(AUTHORIZATION, credentials.authorization)
             .header("x-operator-id", credentials.operator_id)
             .header(
@@ -539,10 +586,12 @@ impl FieldClient {
         if let Some(platform_id) = credentials.platform_id {
             request = request.header("x-platform-id", platform_id);
         }
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
+        request
+    }
 
+    async fn send<T: for<'de> Deserialize<'de>>(
+        request: reqwest::RequestBuilder,
+    ) -> Result<T, FieldError> {
         let response = request
             .send()
             .await
@@ -1415,5 +1464,138 @@ mod address_tests {
         assert_eq!(body["address"]["address1"], "千代田1-1");
         assert!(body["address"].get("postalCode").is_none());
         assert!(CustomerInput::default().to_body().get("address").is_none());
+    }
+}
+
+/// The columns Field's OCR is asked to read: one row per menu line.
+fn menu_ocr_schema() -> Value {
+    json!([{
+        "key": "items",
+        "label": "メニュー",
+        "fieldType": "items",
+        "itemFields": [
+            { "key": "name", "label": "メニュー名", "fieldType": "text" },
+            { "key": "price", "label": "価格（円）", "fieldType": "number" },
+            { "key": "category", "label": "カテゴリ（見出し）", "fieldType": "text" },
+            { "key": "description", "label": "説明", "fieldType": "textarea" },
+        ],
+    }])
+}
+
+#[derive(Debug, Deserialize)]
+struct OcrDraft {
+    #[serde(default)]
+    fields: std::collections::BTreeMap<String, Value>,
+}
+
+/// One line read off the photo. Every value is a candidate the staff member
+/// confirms before anything is written, so unreadable cells stay `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExtractedMenuItem {
+    pub name: String,
+    pub price: Option<i64>,
+    pub category: Option<String>,
+    pub description: Option<String>,
+}
+
+/// Reads a price only when it is plainly one amount in yen (`550`, `¥1,200`,
+/// `５５０円`, `550.00`). Anything else (`550円（税込605円）`, `1.5`) is left
+/// empty for staff to type, rather than guessed into a different number.
+fn yen_from_ocr(price: &str) -> Option<i64> {
+    let normalized: String = price
+        .chars()
+        .filter(|c| !matches!(c, '¥' | '￥' | '円' | ',' | '，') && !c.is_whitespace())
+        .map(|c| match c {
+            '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32).unwrap_or(c),
+            '．' => '.',
+            _ => c,
+        })
+        .collect();
+    let whole = match normalized.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() && fraction.chars().all(|c| c == '0') => {
+            whole
+        }
+        Some(_) => return None,
+        None => normalized.as_str(),
+    };
+    if whole.is_empty() || !whole.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    whole.parse().ok()
+}
+
+fn menu_items_from_draft(draft: OcrDraft) -> Vec<ExtractedMenuItem> {
+    let Some(Value::Array(rows)) = draft.fields.get("items") else {
+        return Vec::new();
+    };
+    let cell = |row: &Value, key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let name = cell(row, "name")?;
+            let price = cell(row, "price").and_then(|price| yen_from_ocr(&price));
+            Some(ExtractedMenuItem {
+                name,
+                price,
+                category: cell(row, "category"),
+                description: cell(row, "description"),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod menu_ocr_tests {
+    use super::*;
+
+    #[test]
+    fn rows_without_a_name_are_dropped_and_prices_keep_only_digits() {
+        let draft: OcrDraft = serde_json::from_value(json!({
+            "fields": { "items": [
+                { "name": " カフェラテ ", "price": "¥550", "category": "ドリンク", "description": null },
+                { "name": null, "price": "300", "category": null, "description": null },
+                { "name": "ドッグクッキー", "price": "?", "category": "", "description": "国産" }
+            ]}
+        }))
+        .unwrap();
+        assert_eq!(
+            menu_items_from_draft(draft),
+            vec![
+                ExtractedMenuItem {
+                    name: "カフェラテ".into(),
+                    price: Some(550),
+                    category: Some("ドリンク".into()),
+                    description: None,
+                },
+                ExtractedMenuItem {
+                    name: "ドッグクッキー".into(),
+                    price: None,
+                    category: None,
+                    description: Some("国産".into()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_single_plain_yen_amount_is_read_as_a_price() {
+        assert_eq!(yen_from_ocr("550"), Some(550));
+        assert_eq!(yen_from_ocr("¥1,200"), Some(1200));
+        assert_eq!(yen_from_ocr("５５０円"), Some(550));
+        assert_eq!(yen_from_ocr("550.00"), Some(550));
+        assert_eq!(yen_from_ocr("550円（税込605円）"), None);
+        assert_eq!(yen_from_ocr("1.5"), None);
+        assert_eq!(yen_from_ocr("時価"), None);
+    }
+
+    #[test]
+    fn a_draft_without_items_reads_as_nothing() {
+        let draft: OcrDraft = serde_json::from_value(json!({ "fields": {} })).unwrap();
+        assert!(menu_items_from_draft(draft).is_empty());
     }
 }

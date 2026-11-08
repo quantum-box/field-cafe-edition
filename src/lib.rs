@@ -160,6 +160,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route("/v1/menu/items", get(menu::list_menu_items))
         .route("/v1/menu/items", post(menu::create_menu_item))
         .route(
+            "/v1/menu/extract",
+            post(menu::extract_menu_items).layer(DefaultBodyLimit::max(menu::MENU_PHOTO_MAX_BYTES)),
+        )
+        .route(
             "/v1/menu/products/{product_id}/availability",
             get(menu::get_product_availability).put(menu::put_product_availability),
         )

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import MenuPhotoImport from './MenuPhotoImport'
 import ProductAvailabilityControl from './ProductAvailabilityControl'
 import { viewPath } from './routing'
 import {
@@ -244,6 +245,7 @@ export default function MenuAdmin() {
       </section>
 
       <p>店舗全体の注文受付は、<a href={viewPath('table-qrs')}>卓上 QR 管理で店舗を選んで停止・再開</a>できます。</p>
+      <MenuPhotoImport onRegistered={() => void load()} />
       <form className="menu-form" onSubmit={save} noValidate>
         <h2>{editingId ? 'メニューを編集' : 'メニューを追加'}</h2>
         <div className="field-grid">

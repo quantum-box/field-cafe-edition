@@ -1547,6 +1547,21 @@ button { border-radius: 0; }
   .qr-print-sheet button { display: none; }
 }
 
+/* 写真からメニューを追加 */
+.menu-photo-import { margin-bottom: 16px; }
+.menu-photo-hint, .menu-photo-notice { margin: 0; font-size: 0.85rem; }
+.menu-photo-pick { align-self: flex-start; cursor: pointer; }
+.menu-photo-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.menu-photo-table th { text-align: left; font-weight: 600; padding: 4px 6px; }
+.menu-photo-table td { padding: 4px 6px; vertical-align: top; }
+.menu-photo-table input:not([type="checkbox"]) { width: 100%; min-width: 0; padding: 6px 8px; }
+.menu-photo-table tr.is-excluded { opacity: 0.45; }
+.menu-photo-status { color: #8a3b1f; min-width: 8em; }
+@media (max-width: 720px) {
+  .menu-photo-table thead { display: none; }
+  .menu-photo-table tr { display: grid; grid-template-columns: auto 1fr; gap: 4px; padding: 8px 0; border-top: 1px solid rgb(18 48 71 / 14%); }
+}
+
 .kitchen-queue .queue-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); gap:20px; }
 .kitchen-queue .queue-card { font-size:1.15rem; }
 .kitchen-queue .queue-items { font-size:1.3rem; }

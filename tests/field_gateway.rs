@@ -100,6 +100,7 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             get(stub_menu_items).post(stub_create_menu_item),
         )
         .route("/v1/order/products/{product_id}", get(stub_menu_item))
+        .route("/v1/field/ocr/product/draft", post(stub_menu_ocr))
         .route(
             "/v1/order/products/{product_id}/option-groups",
             get(stub_option_groups),
@@ -118,6 +119,32 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
     });
 
     (address, received)
+}
+
+async fn stub_menu_ocr(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Json<Value> {
+    let text = String::from_utf8_lossy(&body).into_owned();
+    record(
+        &state,
+        &headers,
+        "/v1/field/ocr/product/draft",
+        json!({
+            "content_type": headers.get("content-type").and_then(|v| v.to_str().ok()),
+            "has_photo": text.contains("PHOTO-BYTES") && text.contains("name=\"file\""),
+            "has_items_schema": text.contains("name=\"schema\"") && text.contains("\"itemFields\""),
+        }),
+    );
+    Json(json!({
+        "fields": { "items": [
+            { "name": "カフェラテ", "price": "550", "category": "ドリンク", "description": null },
+            { "name": null, "price": "100", "category": null, "description": null }
+        ]},
+        "warnings": [],
+        "manualApprovalRequired": true
+    }))
 }
 
 fn record(state: &StubState, headers: &HeaderMap, path: &str, body: Value) {
@@ -1323,6 +1350,61 @@ async fn staff_reads_active_membership_plans_and_existing_credentials_from_field
     .await;
     assert_eq!(status, 400);
     assert!(seen.try_recv().is_err());
+}
+
+/// A photo goes to Field's OCR as the caller, with the menu schema, and
+/// comes back as candidates; nothing is written to the product master.
+#[tokio::test]
+async fn a_menu_photo_is_read_by_field_ocr_as_the_staff_member() {
+    let (field, mut seen) = start_field_stub().await;
+    let auth_address = start_auth_stub().await;
+    let state = AppState::new(
+        RuntimeConfig::for_upstreams(format!("http://{field}"), format!("http://{auth_address}")),
+        FieldClient::new(format!("http://{field}")).expect("client should build"),
+        TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
+        db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let app_address = listener.local_addr().expect("port");
+    tokio::spawn(async move {
+        axum::serve(listener, app(state)).await.expect("app served");
+    });
+    let client = reqwest::Client::new();
+
+    // Larger than the app-wide 64 KiB limit, so the route's own limit is what admits it.
+    let mut photo = b"PHOTO-BYTES".to_vec();
+    photo.resize(200 * 1024, 0);
+    let response = staff_headers(client.post(format!("http://{app_address}/v1/menu/extract")))
+        .header("content-type", "image/jpeg")
+        .body(photo)
+        .send()
+        .await
+        .expect("the app should answer");
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.expect("json");
+    assert_eq!(
+        body,
+        json!({ "candidates": [
+            { "name": "カフェラテ", "price": 550, "category": "ドリンク", "description": null }
+        ]})
+    );
+    let call = seen.recv().await.expect("an upstream call");
+    assert_eq!(call.path, "/v1/field/ocr/product/draft");
+    assert_eq!(call.authorization.as_deref(), Some("Bearer staff-token"));
+    assert_eq!(call.operator_id.as_deref(), Some(OPERATOR_ID));
+    assert!(call.body["content_type"]
+        .as_str()
+        .is_some_and(|value| value.starts_with("multipart/form-data")));
+    assert_eq!(call.body["has_photo"], true);
+    assert_eq!(call.body["has_items_schema"], true);
+
+    let rejected = staff_headers(client.post(format!("http://{app_address}/v1/menu/extract")))
+        .header("content-type", "application/pdf")
+        .body("x")
+        .send()
+        .await
+        .expect("the app should answer");
+    assert_eq!(rejected.status(), 400);
 }
 
 async fn stub_counter_get(
