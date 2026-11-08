@@ -11,6 +11,7 @@ afterEach(() => {
 
 beforeEach(() => {
   sessionStorage.clear()
+  localStorage.clear()
 })
 
 const MENU = {
@@ -372,4 +373,126 @@ test('staff moves from seat to menu to confirmation, and can go back to change t
 
   fireEvent.click(screen.getByRole('button', { name: '変更' }))
   expect(screen.getByLabelText('テーブル番号 任意')).toHaveValue('7')
+})
+
+test('staff sees why an item could not be added while still choosing from the menu', async () => {
+  mockPad([
+    [/\/v1\/menu\/selections\/pd_latte$/, () => json({ error: 'field_unavailable', message: 'Field に接続できません' }, 502)],
+  ])
+  render(<OrderPad channel="staff" />)
+  await screen.findByRole('heading', { name: /席・お客さま/ })
+  fireEvent.click(screen.getByRole('button', { name: /メニューを選ぶ/ }))
+  fireEvent.click(await screen.findByRole('button', { name: 'カフェラテ を1つ追加' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Field に接続できません')
+})
+
+test('an accidental reload brings back the order being keyed in, and placing it clears the draft', async () => {
+  mockPad([[/\/v1\/orders$/, () => json(PLACED, 201)]])
+  await renderPad('staff')
+  fireEvent.change(screen.getByLabelText('テーブル番号 任意'), { target: { value: '9' } })
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await screen.findByRole('button', { name: /確認へ/ })
+  const session = sessionStorage.getItem('field-cafe.order-session')
+
+  // Reload: the component goes away and the tab's session storage with it.
+  cleanup()
+  sessionStorage.clear()
+  render(<OrderPad channel="staff" />)
+
+  expect(await screen.findByRole('status')).toHaveTextContent('前回の入力途中の注文を戻しました')
+  expect(screen.getByText(/店内 · テーブル 9/)).toBeInTheDocument()
+  expect(await screen.findByLabelText('カフェラテ の数量')).toHaveTextContent('1')
+  expect(sessionStorage.getItem('field-cafe.order-session')).toBe(session)
+
+  await toConfirm()
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('SK-1234567890abcdef')
+  expect(Object.keys(localStorage).filter((key) => key.startsWith('field-cafe.order-draft'))).toEqual([])
+})
+
+test('a restored draft can be thrown away', async () => {
+  mockPad([])
+  await renderPad('staff')
+  fireEvent.change(screen.getByLabelText('お名前 任意'), { target: { value: '佐藤' } })
+  cleanup()
+  render(<OrderPad channel="staff" />)
+  fireEvent.click(await screen.findByRole('button', { name: '破棄して最初から' }))
+  expect(screen.getByLabelText('お名前 任意')).toHaveValue('')
+  expect(Object.keys(localStorage).filter((key) => key.startsWith('field-cafe.order-draft'))).toEqual([])
+})
+
+test('a reload keeps the chosen reception and its meal voucher on the restored order', async () => {
+  let sent: { confirmedReceptionId?: number; applyMealVoucher?: boolean } | undefined
+  mockPad([
+    [/\/v1\/receptions\?/, () => json({ receptions: [RECEPTION] })],
+    [/\/v1\/orders$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json(PLACED, 201) }],
+  ])
+  await renderPad('staff')
+  fireEvent.click(screen.getByRole('button', { name: '受付済みのお客さまを選ぶ' }))
+  fireEvent.change(await screen.findByLabelText('受付を確認して選択（任意）'), { target: { value: '42' } })
+  fireEvent.click(screen.getByLabelText(/飲食割引券を使う/))
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await screen.findByRole('button', { name: /確認へ/ })
+
+  cleanup()
+  sessionStorage.clear()
+  render(<OrderPad channel="staff" />)
+  await screen.findByRole('status')
+  await toConfirm()
+  expect(screen.getByText(/受付 RCP-0007/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('SK-1234567890abcdef')
+  expect(sent?.confirmedReceptionId).toBe(42)
+  expect(sent?.applyMealVoucher).toBe(false)
+})
+
+test('a restored draft is priced with the choices as they are now, not as they were saved', async () => {
+  let surcharge = 80
+  mockPad([
+    [/\/v1\/menu\/selections\/pd_latte$/, () => json({ ...LATTE_CHOICES, variants: LATTE_CHOICES.variants.map((variant: { id: string; priceDelta: number }) => variant.id === 'var_l' ? { ...variant, priceDelta: surcharge } : variant) })],
+  ])
+  await renderPad('staff')
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await screen.findByRole('dialog', { name: 'カフェラテ' })
+  fireEvent.click(screen.getByLabelText(/^L/))
+  fireEvent.click(screen.getByLabelText(/オーツミルク/))
+  fireEvent.click(screen.getByRole('button', { name: /で追加する/ }))
+  await screen.findByRole('button', { name: /確認へ/ })
+  const before = screen.getByRole('button', { name: /確認へ/ }).textContent
+
+  surcharge = 300
+  cleanup()
+  sessionStorage.clear()
+  render(<OrderPad channel="staff" />)
+  await screen.findByRole('status')
+  await waitFor(() => expect(screen.getByRole('button', { name: /確認へ/ }).textContent).not.toBe(before))
+})
+
+test('a restored order whose prices cannot be checked says so on the confirmation step, and discarding it unblocks a new order', async () => {
+  let failChoices = false
+  mockPad([
+    [/\/v1\/menu\/selections\/pd_latte$/, () => failChoices ? json({ error: 'field_unavailable', message: 'down' }, 502) : json({ variants: [], optionGroups: [] })],
+    [/\/v1\/orders$/, () => json(PLACED, 201)],
+  ])
+  await renderPad('staff')
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
+
+  failChoices = true
+  cleanup()
+  sessionStorage.clear()
+  render(<OrderPad channel="staff" />)
+  expect(await screen.findByText(/最新の価格を確認できませんでした/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeDisabled()
+
+  failChoices = false
+  fireEvent.click(screen.getByRole('button', { name: '破棄して最初から' }))
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
+  expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeEnabled()
 })

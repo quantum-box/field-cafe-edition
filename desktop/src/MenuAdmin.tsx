@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import MenuPhotoImport from './MenuPhotoImport'
 import ProductAvailabilityControl from './ProductAvailabilityControl'
 import { viewPath } from './routing'
+import { matchesSearch } from './searchText'
 import {
   createMenuItem,
   deleteMenuItem,
@@ -110,11 +111,10 @@ export default function MenuAdmin() {
   }, [items])
 
   const groups = useMemo(() => {
-    const needle = query.trim().toLowerCase()
     const grouped = new Map<string, MenuItem[]>()
     for (const entry of items) {
       const key = categoryOf(entry)
-      if (needle && !entry.name.toLowerCase().includes(needle)) continue
+      if (!matchesSearch(query, entry.name, entry.description)) continue
       grouped.set(key, [...(grouped.get(key) ?? []), entry])
     }
     return [...grouped.entries()]

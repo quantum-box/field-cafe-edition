@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { matchesSearch } from './searchText'
 import {
   fetchMenu,
   fetchMenuItems,
@@ -31,7 +32,8 @@ import {
   type Cart,
   type SelectionsByProduct,
 } from './cart'
-import { currentSessionId, startNewSession } from './session'
+import { currentSessionId, restoreSession, startNewSession } from './session'
+import { clearOrderDraft, hasDraftContent, loadOrderDraft, saveOrderDraft } from './orderDraft'
 import { useCurrentStore } from './auth/useCurrentStore'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
@@ -52,26 +54,39 @@ interface OrderPadProps {
 export default function OrderPad({ channel }: OrderPadProps) {
   const [menu, setMenu] = useState<Menu | null>(null)
   const [menuError, setMenuError] = useState<string | null>(null)
-  const [cart, setCart] = useState<Cart>({})
-  const [tableNumber, setTableNumber] = useState('')
-  const [fulfillmentMethod, setFulfillmentMethod] = useState<'dine_in' | 'pickup'>('dine_in')
-  const [customerName, setCustomerName] = useState('')
-  const [receptions, setReceptions] = useState<ReceptionRecord[]>([])
-  const [selectedReceptionId, setSelectedReceptionId] = useState<number | null>(null)
-  const [applyMealVoucher, setApplyMealVoucher] = useState(true)
-  const [receptionsLoaded, setReceptionsLoaded] = useState(false)
+  const store = useCurrentStore()
+  // リロードやタブを閉じても入力中の注文が消えないよう、端末に下書きを残す。
+  const [restored] = useState(() => {
+    const draft = loadOrderDraft(store?.id, channel)
+    if (!draft || !hasDraftContent(draft)) return null
+    restoreSession(draft.sessionId)
+    return draft
+  })
+  const [restoredNotice, setRestoredNotice] = useState(restored !== null)
+  const [cart, setCart] = useState<Cart>(restored?.cart ?? {})
+  const cartRef = useRef(cart)
+  cartRef.current = cart
+  // 戻した下書きの選択肢（サイズ・トッピングの差額）は表示用の控えでしかない。
+  // メニュー管理で差額が変わっていることがあるので、読み直すまで注文させない。
+  const [selectionsChecked, setSelectionsChecked] = useState(restored === null)
+  const [tableNumber, setTableNumber] = useState(restored?.tableNumber ?? '')
+  const [fulfillmentMethod, setFulfillmentMethod] = useState<'dine_in' | 'pickup'>(restored?.fulfillmentMethod ?? 'dine_in')
+  const [customerName, setCustomerName] = useState(restored?.customerName ?? '')
+  const [receptions, setReceptions] = useState<ReceptionRecord[]>(restored?.reception ? [restored.reception] : [])
+  const [selectedReceptionId, setSelectedReceptionId] = useState<number | null>(restored?.reception?.receptionId ?? null)
+  const [applyMealVoucher, setApplyMealVoucher] = useState(restored?.applyMealVoucher ?? true)
+  const [receptionsLoaded, setReceptionsLoaded] = useState(restored?.reception != null)
   const [receptionQuery, setReceptionQuery] = useState('')
   const [receptionsHaveMore, setReceptionsHaveMore] = useState(false)
   const [receptionsError, setReceptionsError] = useState<string | null>(null)
   const [receptionsLoading, setReceptionsLoading] = useState(false)
   const receptionVersion = useRef(0)
-  const store = useCurrentStore()
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [placed, setPlaced] = useState<Order | null>(null)
   // Choices are read the first time an item is tapped and kept: the menu is
   // one request, and most items have nothing to ask.
-  const [selections, setSelections] = useState<SelectionsByProduct>({})
+  const [selections, setSelections] = useState<SelectionsByProduct>(restored?.selections ?? {})
   const [choosing, setChoosing] = useState<MenuEntry | null>(null)
   const [loadingChoices, setLoadingChoices] = useState<string | null>(null)
   const [soldOutIds, setSoldOutIds] = useState<Set<string>>(new Set())
@@ -86,7 +101,40 @@ export default function OrderPad({ channel }: OrderPadProps) {
   // スタッフの入力は「席・お客さま → メニュー → 確認」の3段階に分ける。
   // お客さま自身のスマホ（self）は従来どおり1画面。
   const stepped = channel === 'staff'
-  const [step, setStep] = useState<'guest' | 'menu' | 'confirm'>('guest')
+  const [step, setStep] = useState<'guest' | 'menu' | 'confirm'>(restored?.step ?? 'guest')
+
+  useEffect(() => {
+    if (placed) return
+    const draft = {
+      sessionId: currentSessionId(),
+      cart,
+      selections: Object.fromEntries(
+        Object.values(cart).map((line) => [line.productId, selections[line.productId]]),
+      ),
+      step,
+      fulfillmentMethod,
+      tableNumber,
+      customerName,
+      reception: receptions.find((entry) => entry.receptionId === selectedReceptionId) ?? null,
+      applyMealVoucher,
+    }
+    if (hasDraftContent(draft)) saveOrderDraft(store?.id, channel, draft)
+    else clearOrderDraft(store?.id, channel)
+  }, [cart, selections, step, fulfillmentMethod, tableNumber, customerName, receptions, selectedReceptionId, applyMealVoucher, placed, store?.id, channel])
+
+  const discardDraft = () => {
+    clearOrderDraft(store?.id, channel)
+    setCart({})
+    setTableNumber('')
+    setCustomerName('')
+    setFulfillmentMethod('dine_in')
+    setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setApplyMealVoucher(true)
+    setSelections({})
+    setSelectionsChecked(true)
+    setStep('guest')
+    setRestoredNotice(false)
+    startNewSession()
+  }
   const goTo = (next: 'guest' | 'menu' | 'confirm') => {
     setStep(next)
     window.scrollTo?.({ top: 0 })
@@ -107,6 +155,20 @@ export default function OrderPad({ channel }: OrderPadProps) {
       for (const item of next.items) productNames.current[item.id] = item.name
       setSoldOutIds(new Set(states.filter(item => item.soldOut).map(item => item.id)))
       setMenu(next)
+      const inCart = [...new Set(Object.values(cartRef.current).map((line) => line.productId))]
+      if (inCart.length > 0) {
+        try {
+          const fresh = await Promise.all(inCart.map(async (id) => [id, await fetchProductSelections(id)] as const))
+          if (signal?.aborted || version !== menuVersion.current) return
+          setSelections((current) => ({ ...current, ...Object.fromEntries(fresh) }))
+          setSelectionsChecked(true)
+        } catch {
+          if (signal?.aborted || version !== menuVersion.current) return
+          setMenuError('選んだ商品の最新の価格を確認できませんでした。メニューを再読み込みしてから注文してください。')
+        }
+      } else {
+        setSelectionsChecked(true)
+      }
       try {
         const admin = await fetchMenuItems(signal)
         if (signal?.aborted || version !== menuVersion.current) return
@@ -142,7 +204,13 @@ export default function OrderPad({ channel }: OrderPadProps) {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [loadMenu])
 
+  // 店舗や入口が変わったら受付の選択を捨てる。最初の描画では、下書きから
+  // 戻した受付を消さないよう何もしない。
+  const receptionScope = useRef(`${store?.id}:${channel}`)
   useEffect(() => {
+    const scope = `${store?.id}:${channel}`
+    if (scope === receptionScope.current) return
+    receptionScope.current = scope
     receptionVersion.current++
     setReceptions([]); setSelectedReceptionId(null); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionQuery(''); setReceptionsError(null); setReceptionsLoading(false)
   }, [store?.id, channel])
@@ -162,9 +230,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
   const items = menu?.items ?? []
   const grouped = useMemo(() => {
-    const needle = query.trim().toLowerCase()
     return groupByCategory(menu, categoryByProduct)
-      .map((group) => ({ ...group, items: needle ? group.items.filter((item) => item.name.toLowerCase().includes(needle)) : group.items }))
+      .map((group) => ({ ...group, items: group.items.filter((item) => matchesSearch(query, item.name, item.description)) }))
       .filter((group) => group.items.length > 0)
   }, [menu, categoryByProduct, query])
 
@@ -260,6 +327,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
       })
       setPlaced(order)
       setCart({})
+      clearOrderDraft(store?.id, channel)
+      setRestoredNotice(false)
     } catch (error) {
       // The selection stays put so the guest can retry without rebuilding it.
       setSubmitError(error instanceof Error ? error.message : '注文を送信できませんでした')
@@ -392,6 +461,14 @@ export default function OrderPad({ channel }: OrderPadProps) {
       </section>
 
 
+      {restoredNotice && (
+        <p className="order-restored" role="status">
+          前回の入力途中の注文を戻しました。
+          <button type="button" onClick={() => setRestoredNotice(false)}>このまま続ける</button>
+          <button type="button" onClick={discardDraft}>破棄して最初から</button>
+        </p>
+      )}
+
       {stepped && (
         <ol className="order-steps" aria-label="注文の手順">
           {([['guest', '席・お客さま'], ['menu', 'メニュー'], ['confirm', '確認']] as const).map(([key, label], index) => (
@@ -448,6 +525,14 @@ export default function OrderPad({ channel }: OrderPadProps) {
       {stepped && (
         <p className="order-guest-chip">
           {guestSummary} <button type="button" onClick={() => goTo('guest')}>変更</button>
+        </p>
+      )}
+
+      {/* 商品を足すときの失敗（売切れ確認・選択肢の取得）も submitError に入る。
+          確認画面だけに出すと、＋を押しても何も起きないように見える。 */}
+      {stepped && submitError && (
+        <p className="step-error" role="alert">
+          {submitError}
         </p>
       )}
 
@@ -534,6 +619,15 @@ export default function OrderPad({ channel }: OrderPadProps) {
             {guestSummary} <button type="button" onClick={() => goTo('guest')}>変更</button>
           </p>
         )}
+        {/* 戻した下書きの価格を確かめられなかったときも、確認画面で理由と再読み込みを出す。 */}
+        {stepped && menuError && (
+          <p className="step-error" role="alert">
+            {menuError}{' '}
+            <button type="button" className="retry-api" onClick={() => void loadMenu()}>
+              メニューを再読み込み
+            </button>
+          </p>
+        )}
         {missingLines.length > 0 && <div role="alert"><p>販売が終了した商品があります。削除してから注文してください。</p>
           {missingLines.map(([key, line]) => <p key={key}>{productNames.current[line.productId] ?? '販売終了した商品'} × {line.quantity} <button type="button" onClick={() => updateCart(current => { const next = { ...current }; delete next[key]; return next })}>この商品を削除</button></p>)}
         </div>}
@@ -603,7 +697,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
             type="button"
             className="primary-button"
             onClick={() => void submit()}
-            disabled={submitting || lines.length === 0 || missingLines.length > 0}
+            disabled={submitting || !selectionsChecked || lines.length === 0 || missingLines.length > 0}
           >
             {submitting ? '送信中…' : 'この内容で注文する'}
             <span aria-hidden="true">→</span>

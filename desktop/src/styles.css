@@ -1672,3 +1672,18 @@ button { border-radius: 0; }
 .order-guest-chip button { min-height: 32px; padding: 4px 10px; font: inherit; font-size: 0.78rem; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
 /* 3段階では、どの幅でも合計バーから確認へ進む。 */
 .order-jump-bar.is-stepped { position: sticky; bottom: 12px; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 52px; padding: 10px 16px; font: inherit; color: #f7f5ef; background: #123047; border: 0; box-shadow: 0 6px 20px rgb(18 48 71 / 25%); cursor: pointer; }
+
+/* 注文入力のメニューは一目で読めるよう太めにする。 */
+.order-pad .menu-item-body strong {
+  /* 日本語は既定の書体だと 600 と 800 が同じ太さになる。太さの段階が多い書体を先に置く。 */
+  font-family: "Avenir Next", Avenir, "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif;
+  font-size: 1rem;
+  font-weight: 800;
+}
+.order-pad .menu-item-body em { font-weight: 700; }
+.order-pad .menu-group h2 { font-size: 0.95rem; font-weight: 800; }
+.order-category-nav button { font-weight: 600; }
+
+/* 下書きを戻したお知らせ */
+.order-restored { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 10px 12px; font-size: 0.85rem; color: #123047; background: #fdf1d6; border: 1px solid #e6c98a; }
+.order-restored button { min-height: 36px; padding: 4px 10px; font: inherit; font-size: 0.8rem; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
