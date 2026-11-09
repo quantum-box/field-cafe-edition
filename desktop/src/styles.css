@@ -1707,3 +1707,24 @@ button { border-radius: 0; }
 .guest-stepper button { width: 40px; height: 40px; font: inherit; font-size: 1.1rem; color: #123047; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
 .guest-stepper button:disabled { opacity: 0.35; cursor: default; }
 .guest-stepper span { min-width: 1.6em; font-weight: 700; font-variant-numeric: tabular-nums; }
+.choice-select { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+.choice-select > button { flex: 1 1 auto; min-height: 48px; padding: 10px 16px; border: 1px solid #aeb9b7; border-radius: 8px; background: #fff; color: #172b34; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.choice-select > button:hover { border-color: #2a6f97; background: #f0f6f5; }
+.choice-select > button[aria-checked="true"] { border-color: #2a6f97; background: #e4edf0; box-shadow: inset 0 0 0 1px #2a6f97; font-weight: 700; }
+.choice-select > button:focus-visible { outline: 3px solid #efa55c; outline-offset: 2px; }
+
+.date-picker { position: relative; width: 100%; }
+.date-picker-trigger { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 52px; padding: 0 14px; border: 1px solid #aeb9b7; background: white; color: #172b34; font: inherit; cursor: pointer; }
+.date-picker-panel { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: min(320px, 85vw); padding: 14px; border: 1px solid #aeb9b7; border-radius: 12px; background: white; box-shadow: 0 8px 28px #172b3426; }
+.date-picker-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.date-picker-heading label { display: flex; align-items: center; gap: 4px; }
+.date-picker-heading input { width: 84px; min-height: 40px; padding: 6px; }
+.date-picker-panel button { min-height: 36px; border: 1px solid transparent; border-radius: 6px; background: #f2f5f4; color: #172b34; cursor: pointer; }
+.date-picker-heading > button { width: 36px; font-size: 24px; }
+.date-picker-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
+.date-picker-days > span { padding: 6px 0; font-size: 12px; color: #53686d; }
+.date-picker-days > button[aria-pressed="true"] { background: #2a6f97; color: white; }
+.date-picker-clear { margin-top: 12px; width: 100%; }
+.date-picker button:focus-visible, .date-picker-panel button:hover { outline: 2px solid #2a6f97; outline-offset: 2px; }
+
+.choice-select > button:disabled { opacity: .5; cursor: default; }
