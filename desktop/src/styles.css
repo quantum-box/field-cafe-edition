@@ -1874,3 +1874,9 @@ button { border-radius: 0; }
 .reception-admin-detail li { margin-bottom: 12px; line-height: 1.8; }
 .reception-admin-detail li > .refresh-button { display: block; margin-top: 8px; }
 @media (max-width: 900px) { .reception-admin-grid { grid-template-columns: 1fr; } }
+
+.reception-admin .reception-review-filter { display: flex; align-items: center; gap: 10px; padding: 10px 0; }
+.reception-admin .reception-review-filter input { width: 20px; height: 20px; min-height: 20px; accent-color: #123047; }
+.credential-review-badge { justify-self: start; padding: 4px 10px; font-size: 0.8rem; font-weight: 700; border: 1px solid #c8d0cd; background: #edf1ee; color: #425a50; }
+.credential-review-badge.is-pending { border-color: #dec18b; background: #fff8e9; color: #63451d; }
+.credential-review-badge.is-unknown { border-color: #c88787; background: #fff0ed; color: #8a3025; }

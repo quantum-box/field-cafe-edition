@@ -3,6 +3,7 @@ import { fetchPreReceptions, fetchReceptionPage, recoverPreReception, type PreRe
 import { formatDateTime, formatSex, formatYen } from './format'
 import MembershipSummary from './MembershipSummary'
 import Reception from './Reception'
+import { credentialReview, readReceptionReviews, type CredentialReview, type ReviewedReception } from './receptionReview'
 
 function businessDate() {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(new Date())
@@ -12,8 +13,9 @@ export default function ReceptionAdmin() {
   const [date, setDate] = useState(businessDate)
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState('')
+  const [pendingOnly, setPendingOnly] = useState(false)
   const [refresh, setRefresh] = useState(0)
-  const [rows, setRows] = useState<ReceptionRecord[]>([])
+  const [rows, setRows] = useState<ReviewedReception[]>([])
   const [pending, setPending] = useState<PreReceptionSummary[]>([])
   const [selected, setSelected] = useState<ReceptionRecord | null>(null)
   const [code, setCode] = useState('')
@@ -31,19 +33,35 @@ export default function ReceptionAdmin() {
     const controller = new AbortController()
     setLoading(true)
     setError(null)
-    if (!cursor) setRows([])
-    fetchReceptionPage({ date: date || undefined, query: search || undefined, limit: 30, ...cursor }, controller.signal)
-      .then(page => {
-        if (controller.signal.aborted) return
-        setRows(current => cursor ? [...current, ...page.receptions] : page.receptions)
-        setHasMore(page.hasMore)
-      })
-      .catch(cause => {
+    if (!cursor) {
+      setRows([])
+      setHasMore(false)
+    }
+    async function load() {
+      const cache = new Map<string, CredentialReview>()
+      let next = cursor
+      let more = false
+      try {
+        do {
+          const page = await fetchReceptionPage({ date: date || undefined, query: search || undefined, limit: 30, ...next }, controller.signal)
+          const reviewed = await readReceptionReviews(page.receptions, cache, controller.signal)
+          const append = next !== null
+          setRows(current => append ? [...current, ...reviewed] : reviewed)
+          more = page.hasMore
+          const last = page.receptions.at(-1)
+          if (more && !last) throw new Error('受付一覧の続きを取得できませんでした。再読み込みしてください。')
+          next = last ? { beforeReceivedAt: last.receivedAt, beforeId: last.receptionId } : null
+        } while (pendingOnly && more)
+        setHasMore(!pendingOnly && more)
+      } catch (cause) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '受付一覧を読み込めませんでした。')
-      })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
+      }
+    }
+    void load()
     return () => controller.abort()
-  }, [date, search, refresh, cursor])
+  }, [date, search, refresh, cursor, pendingOnly])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -76,6 +94,9 @@ export default function ReceptionAdmin() {
       setRecovering(null)
     }
   }
+
+  const visibleRows = pendingOnly ? rows.filter(row => (row.credentialReview?.pending ?? 0) > 0) : rows
+  const unknownCount = new Set(rows.filter(row => row.credentialReview === null).map(row => row.customer.customerId)).size
 
   if (confirmingCode !== null) return <div className="reception-admin">
     <button type="button" className="refresh-button" onClick={() => { setConfirmingCode(null); reload() }}>受付確認の一覧へ戻る</button>
@@ -111,18 +132,27 @@ export default function ReceptionAdmin() {
         <label>受付を検索<input value={query} placeholder="お名前・電話番号・受付番号" onChange={event => setQuery(event.target.value)} /></label>
         <button type="submit" className="refresh-button">検索</button>
       </form>
+      <label className="reception-review-filter"><input type="checkbox" checked={pendingOnly} onChange={event => {
+        setPendingOnly(event.target.checked)
+        setCursor(null)
+        setSelected(null)
+      }} />スタッフ確認待ちのみ</label>
       <button type="button" className="refresh-button" onClick={reload} disabled={loading}>最新に更新</button>
     </div>
     <div className="reception-admin-grid">
       <section className="record-panel" aria-labelledby="reception-list-title">
         <h2 id="reception-list-title">受付済みのお客さま</h2>
         {error && <p role="alert" className="staff-error">{error}</p>}
-        {loading && <p role="status">受付を読み込んでいます…</p>}
-        {!loading && !error && rows.length === 0 && <p>該当する受付はありません。</p>}
-        <ul className="reception-admin-list">{rows.map(item => <li key={item.receptionId}>
+        {loading && <p role="status">{pendingOnly ? 'スタッフ確認待ちのお客さまを調べています…' : '受付と証明書の確認状況を読み込んでいます…'}</p>}
+        {unknownCount > 0 && <p role="alert" className="staff-error">{unknownCount}名の証明書の確認状況を取得できませんでした。「最新に更新」で再確認してください。</p>}
+        {!loading && !error && unknownCount === 0 && visibleRows.length === 0 && <p>{pendingOnly ? 'スタッフ確認待ちのお客さまはいません。' : '該当する受付はありません。'}</p>}
+        <ul className="reception-admin-list">{visibleRows.map(item => <li key={item.receptionId}>
           <button type="button" aria-pressed={selected?.receptionId === item.receptionId} onClick={() => setSelected(item)}>
             <span>{item.receptionNumber} · {formatDateTime(item.receivedAt)}</span>
             <strong>{item.customer.name}</strong>
+            <span className={`credential-review-badge ${item.credentialReview === null ? 'is-unknown' : item.credentialReview.pending > 0 ? 'is-pending' : 'is-confirmed'}`}>
+              {item.credentialReview === null ? '確認状況を取得できません' : item.credentialReview.pending > 0 ? `スタッフ確認待ち ${item.credentialReview.pending}件` : item.credentialReview.total > 0 ? '証明書確認済み' : '証明書未登録'}
+            </span>
             <span>{item.dogs.map(dog => dog.name).join('・')} · {item.dogCount}頭 · {formatYen(item.totalAmount)}</span>
             <small>受付内容・証明書を確認 →</small>
           </button>
@@ -141,7 +171,11 @@ export default function ReceptionAdmin() {
           <p>{selected.dogCount}頭 · {formatYen(selected.totalAmount)}</p>
           <h3>愛犬</h3>
           <ul>{selected.dogs.map(dog => <li key={dog.dogId}>{dog.name} · {dog.breed} · {dog.ageYears}歳 · {formatSex(dog.sex)}</li>)}</ul>
-          <MembershipSummary key={`${selected.customer.customerId}:${refresh}`} customerId={selected.customer.customerId} initiallyOpen />
+          <MembershipSummary key={`${selected.customer.customerId}:${refresh}`} customerId={selected.customer.customerId} initiallyOpen onChange={view => {
+            const review = credentialReview(view)
+            setRows(current => current.map(row => row.customer.customerId === selected.customer.customerId ? { ...row, credentialReview: review } : row))
+            reload()
+          }} />
         </>}
       </section>
     </div>

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { fetchReceptionMembership, reviewReceptionCredential, type ReceptionMembershipView } from './api'
 
 /** Staff explicitly opens sensitive Field membership information. */
-export default function MembershipSummary({ customerId, initiallyOpen = false }: { customerId: string; initiallyOpen?: boolean }) {
+export default function MembershipSummary({ customerId, initiallyOpen = false, onChange }: { customerId: string; initiallyOpen?: boolean; onChange?: (view: ReceptionMembershipView) => void }) {
   const [editing, setEditing] = useState<{ id: string; expectedUpdatedAt: string; issuedOn: string; expiresOn: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -17,7 +17,7 @@ export default function MembershipSummary({ customerId, initiallyOpen = false }:
       const result = await reviewReceptionCredential(customerId, editing.id, {
         expectedUpdatedAt: editing.expectedUpdatedAt, issuedOn: editing.issuedOn || null, expiresOn: editing.expiresOn,
       }, controller.signal)
-      if (!controller.signal.aborted) { setView(result); setEditing(null) }
+      if (!controller.signal.aborted) { setView(result); setEditing(null); onChange?.(result) }
     } catch (cause) {
       if (!controller.signal.aborted) setSaveError(cause instanceof Error ? cause.message : '証明書を保存できませんでした。')
     } finally {
