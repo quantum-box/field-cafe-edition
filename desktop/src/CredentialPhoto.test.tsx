@@ -5,7 +5,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import CredentialPhoto, { anniversary } from './CredentialPhoto'
 import { json, mockApi } from './test/mockApi'
 
-afterEach(() => { cleanup(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 function Harness() {
   const [dates, setDates] = useState<{ issuedOn?: string | null; expiresOn?: string | null }>({})
@@ -65,4 +65,28 @@ test('anniversaries clamp leap days and reject incomplete dates', () => {
   expect(anniversary('2026-11-09')).toBe('2027-11-09')
   expect(anniversary('2026-02-30')).toBe('')
   expect(anniversary('')).toBe('')
+})
+
+
+test('shrinks a large camera image before uploading it', async () => {
+  const close = vi.fn()
+  vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue({ width: 4000, height: 3000, close }))
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(callback => callback(new Blob(['resized'], { type: 'image/jpeg' })))
+  const fetch = mockApi([[/\/v1\/reception-credentials\/extract$/, () => json({ issuedOn: '2026-11-09', expiresOn: '2027-11-09', expiryAbsent: true })]])
+  render(<Harness />)
+  const largePhoto = new File([new Uint8Array(11 * 1024 * 1024)], 'camera.jpg', { type: 'image/jpeg' })
+  fireEvent.change(screen.getByLabelText('証明書の写真'), { target: { files: [largePhoto] } })
+  await screen.findByRole('button', { name: '証明書の有効期限' })
+  expect((fetch.mock.calls[0][1]?.body as Blob).size).toBe(7)
+  expect(close).toHaveBeenCalledOnce()
+})
+
+test('does not send an oversized image when the browser cannot resize it', async () => {
+  vi.stubGlobal('createImageBitmap', undefined)
+  const fetch = mockApi([])
+  render(<Harness />)
+  fireEvent.change(screen.getByLabelText('証明書の写真'), { target: { files: [new File([new Uint8Array(5 * 1024 * 1024)], 'camera.heic', { type: 'image/heic' })] } })
+  expect(await screen.findByRole('alert')).toHaveTextContent('4MB以下')
+  expect(fetch).not.toHaveBeenCalled()
 })

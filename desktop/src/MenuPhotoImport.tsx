@@ -2,8 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { currentStore } from './auth/session'
 import { createMenuItem, extractMenuItems, type ExtractedMenuItem } from './api'
 
-/** Long edge after downscaling; enough for printed prices, small to upload. */
-const MAX_EDGE = 2000
+import { downscalePhoto } from './photo'
 
 interface Row {
   key: number
@@ -29,25 +28,6 @@ function toRow(candidate: ExtractedMenuItem, key: number): Row {
   }
 }
 
-/** A JPEG no larger than MAX_EDGE, or the original file when the browser cannot decode it here. */
-async function downscale(file: File): Promise<Blob> {
-  if (typeof createImageBitmap !== 'function') return file
-  try {
-    const bitmap = await createImageBitmap(file)
-    const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height))
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.round(bitmap.width * scale)
-    canvas.height = Math.round(bitmap.height * scale)
-    const context = canvas.getContext('2d')
-    if (!context) return file
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-    bitmap.close()
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85))
-    return blob ?? file
-  } catch {
-    return file
-  }
-}
 
 function priceError(row: Row): string | null {
   if (row.price.trim() === '') return '価格を入力してください'
@@ -87,7 +67,7 @@ export default function MenuPhotoImport({ onRegistered }: { onRegistered: () => 
     setError(null)
     setNotice(null)
     try {
-      const candidates = await extractMenuItems(await downscale(file))
+      const candidates = await extractMenuItems(await downscalePhoto(file))
       setRows(candidates.map((candidate) => toRow(candidate, nextKey.current++)))
       if (candidates.length === 0) setError('メニューを読み取れませんでした。明るく正面から撮った写真でもう一度お試しください。')
     } catch (caught) {

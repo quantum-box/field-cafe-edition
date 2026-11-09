@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { extractCredentialDates } from './api'
 import { DatePicker } from './DatePicker'
+import { downscalePhoto } from './photo'
 
 interface Dates {
   issuedOn?: string | null
@@ -50,10 +51,6 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
-    if (file.size > 10 * 1024 * 1024) {
-      setError('写真は10MB以下にしてください。')
-      return
-    }
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
@@ -63,7 +60,11 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
     onBusyChange(true)
     onChange({ issuedOn: null, expiresOn: null, expiryAbsent: false })
     try {
-      const result = await extractCredentialDates(file, controller.signal)
+      const upload = await downscalePhoto(file)
+      if (controller.signal.aborted) return
+      // Leave room for Lambda's base64-encoded request envelope.
+      if (upload.size > 4 * 1024 * 1024) throw new Error('写真を小さくできませんでした。4MB以下の写真を選ぶか、解像度を下げて撮り直してください。')
+      const result = await extractCredentialDates(upload, controller.signal)
       if (controller.signal.aborted) return
       callbacks.current.onChange(result)
       if (!result.expiresOn) setError('有効期限を確定できませんでした。写真を撮り直すか、日付を確認して入力してください。')

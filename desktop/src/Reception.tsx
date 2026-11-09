@@ -239,7 +239,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   const confirmedSubjects = () => confirmedCustomerId ? { confirmedSubjectIds: dogs.map((_, index) => subjectChoices[index] ?? null), ...(confirmedCredentialIds.length ? { confirmedCredentialIds } : {}), ...(credentialUpdates.length ? { credentialUpdates: credentialUpdates.map(({ expiryAbsent: _expiryAbsent, ...update }) => update) } : {}) } : {}
   const credentialSetting = form?.receptionFields.find(field => field.fieldKey === 'credential' && field.enabled)
   const credentialConfirmed = !credentialSetting?.required || confirmedCredentialIds.length > 0 || newCredentials.length > 0
-  const credentialUpdatesValid = credentialUpdates.every(item => item.label.trim().length > 0 && item.expectedUpdatedAt && Boolean(item.expiresOn) && confirmedCredentialIds.includes(item.id))
+  const credentialUpdatesValid = credentialUpdates.every(item => item.label.trim().length > 0 && item.expectedUpdatedAt && Boolean(item.expiresOn) && item.verified === true && confirmedCredentialIds.includes(item.id))
   const newCredentialsValid = readingPhotos.size === 0 && newCredentials.every(item => item.dogIndex < dogs.length && Boolean(item.expiresOn) && item.verified)
 
   const retry = () => {
