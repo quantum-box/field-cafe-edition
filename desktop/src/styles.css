@@ -1852,3 +1852,22 @@ button { border-radius: 0; }
 .credential-review { display: grid; gap: 12px; margin: 16px 0; padding: 16px; border: 1px solid #adbbb8; }
 .credential-review label { display: grid; gap: 6px; }
 .credential-review input { min-height: 44px; padding: 8px 12px; border: 1px solid #adbbb8; background: white; color: #172b34; }
+
+.reception-admin { display: grid; gap: 24px; }
+.reception-admin .record-panel { padding: 24px; }
+.reception-admin h2 { margin: 0 0 20px; font-size: 1.2rem; }
+.reception-admin-code, .reception-admin-toolbar, .reception-admin-toolbar form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.reception-admin-toolbar { justify-content: space-between; }
+.reception-admin label { display: grid; gap: 8px; font-weight: 600; }
+.reception-admin input { min-height: 44px; padding: 10px 12px; border: 1px solid #adbbb8; background: white; color: #172b34; }
+.reception-admin-grid { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(0, 1.5fr); align-items: start; gap: 24px; }
+.reception-admin-list, .reception-admin-pending-list { list-style: none; padding: 0; display: grid; gap: 12px; }
+.reception-admin-list button { width: 100%; display: grid; gap: 8px; padding: 18px; text-align: left; border: 1px solid #adbbb8; background: white; color: #172b34; cursor: pointer; }
+.reception-admin-list button[aria-pressed="true"] { border: 2px solid #28596a; background: #edf4f3; padding: 17px; }
+.reception-admin-list strong { font-size: 1.1rem; }
+.reception-admin-list small { color: #28596a; }
+.reception-admin-pending-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 0; border-top: 1px solid #dde5e3; }
+.reception-admin-pending-list li > div { display: grid; gap: 6px; }
+.reception-admin-detail li { margin-bottom: 12px; line-height: 1.8; }
+.reception-admin-detail li > .secondary-button { display: block; margin-top: 8px; }
+@media (max-width: 900px) { .reception-admin-grid { grid-template-columns: 1fr; } }

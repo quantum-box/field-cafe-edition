@@ -14,7 +14,7 @@ test('lists the staff screens and moves to the one that is picked', () => {
   render(<Home onOpen={onOpen} />)
 
   const staff = group('スタッフの画面')
-  for (const name of ['注文入力', '注文状況', 'メニュー管理', '顧客管理']) {
+  for (const name of ['ドッグラン受付確認', '注文入力', '注文状況', 'メニュー管理', '顧客管理']) {
     expect(staff.getByRole('link', { name: new RegExp(`^${name}`) })).toBeInTheDocument()
   }
   // ホームからホームへのリンクは並べない。

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { fetchReceptionMembership, reviewReceptionCredential, type ReceptionMembershipView } from './api'
 
 /** Staff explicitly opens sensitive Field membership information. */
-export default function MembershipSummary({ customerId }: { customerId: string }) {
+export default function MembershipSummary({ customerId, initiallyOpen = false }: { customerId: string; initiallyOpen?: boolean }) {
   const [editing, setEditing] = useState<{ id: string; expectedUpdatedAt: string; issuedOn: string; expiresOn: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -24,7 +24,7 @@ export default function MembershipSummary({ customerId }: { customerId: string }
       if (!controller.signal.aborted) setSaving(false)
     }
   }
-  const [requested, setRequested] = useState(false)
+  const [requested, setRequested] = useState(initiallyOpen)
   const [retryCount, setRetryCount] = useState(0)
   const [view, setView] = useState<ReceptionMembershipView | null>(null)
   const [error, setError] = useState<string | null>(null)

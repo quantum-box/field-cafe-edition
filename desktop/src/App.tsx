@@ -7,6 +7,7 @@ import OrderQueue from './OrderQueue'
 import Cashier from './Cashier'
 import TableQrAdmin from './TableQrAdmin'
 import Reception from './Reception'
+import ReceptionAdmin from './ReceptionAdmin'
 import { useCurrentStore } from './auth/useCurrentStore'
 import { useChooseStore } from './auth/storeSelection'
 import {
@@ -136,6 +137,7 @@ export default function App() {
         {view === 'cashier' && <Cashier key={store?.id} />}
         {view === 'table-qrs' && <TableQrAdmin />}
         {view === 'menu' && <MenuAdmin />}
+        {view === 'reception-review' && <ReceptionAdmin key={store?.id} />}
         {view === 'customers' && <CustomerAdmin />}
       </main>
     </div>

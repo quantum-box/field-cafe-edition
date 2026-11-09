@@ -46,6 +46,10 @@ test('switches between the staff screens', async () => {
   fireEvent.click(tab('メニュー管理'))
   expect(await screen.findByRole('heading', { name: 'メニュー管理', level: 1 })).toBeInTheDocument()
 
+  fireEvent.click(tab('ドッグラン受付確認'))
+  expect(await screen.findByRole('heading', { name: 'ドッグラン受付確認', level: 1 })).toBeInTheDocument()
+  expect(window.location.pathname).toBe('/reception-review')
+
   fireEvent.click(tab('顧客管理'))
   expect(await screen.findByRole('heading', { name: '顧客管理', level: 1 })).toBeInTheDocument()
 
