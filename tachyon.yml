@@ -72,6 +72,17 @@ spec:
         # target 未指定の環境変数は本番向けに適用される。
         - name: FIELD_CAFE_EXISTING_SUBJECT_VERIFIED
           value: "true"
+        # Field Cafe 検証テナントで再送・重複拒否・所有者確認・版付き更新を確認済み。
+        - name: FIELD_CAFE_MEMBERSHIP_REPLAY_VERIFIED
+          value: "true"
+        - name: FIELD_CAFE_SUBJECT_GUARD_VERIFIED
+          value: "true"
+        - name: FIELD_CAFE_EXISTING_CREDENTIAL_VERIFIED
+          value: "true"
+        - name: FIELD_CAFE_CREDENTIAL_GUARD_VERIFIED
+          value: "true"
+        - name: FIELD_CAFE_CREDENTIAL_UPDATE_VERIFIED
+          value: "true"
         # Lambda Web Adapter は同一コンテナの 8080 を見る。既定の
         # 127.0.0.1 でも届くが、どこを listen しているかは明示しておく。
         - name: FIELD_CAFE_API_ADDR
