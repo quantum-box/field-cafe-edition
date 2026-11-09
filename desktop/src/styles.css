@@ -1853,7 +1853,10 @@ button { border-radius: 0; }
 .credential-review label { display: grid; gap: 6px; }
 .credential-review input { min-height: 44px; padding: 8px 12px; border: 1px solid #adbbb8; background: white; color: #172b34; }
 
-.reception-admin { display: grid; gap: 24px; }
+.reception-admin { display: grid; gap: 24px; width: 100%; max-width: 1280px; margin: 0 auto; padding: 26px clamp(16px, 4vw, 32px) 72px; }
+.reception-admin .page-intro { align-items: center; }
+.reception-admin .page-intro h1 { font-size: clamp(1.5rem, 3vw, 2.2rem); line-height: 1.3; letter-spacing: -0.03em; white-space: normal; }
+.reception-admin .record-panel { min-width: 0; }
 .reception-admin .record-panel { padding: 24px; }
 .reception-admin h2 { margin: 0 0 20px; font-size: 1.2rem; }
 .reception-admin-code, .reception-admin-toolbar, .reception-admin-toolbar form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
@@ -1869,5 +1872,5 @@ button { border-radius: 0; }
 .reception-admin-pending-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 0; border-top: 1px solid #dde5e3; }
 .reception-admin-pending-list li > div { display: grid; gap: 6px; }
 .reception-admin-detail li { margin-bottom: 12px; line-height: 1.8; }
-.reception-admin-detail li > .secondary-button { display: block; margin-top: 8px; }
+.reception-admin-detail li > .refresh-button { display: block; margin-top: 8px; }
 @media (max-width: 900px) { .reception-admin-grid { grid-template-columns: 1fr; } }
