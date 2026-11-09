@@ -222,6 +222,7 @@ export interface PreReceptionDog {
  * 居らず、店頭端末で受付コードを入力したときにはじめて登録される。
  */
 export interface PreReceptionSummary {
+  reception?: CreateReceptionInput
   code: string
   status: string
   createdAt: string

@@ -24,8 +24,11 @@ test('opens the existing confirmation flow from a pending reception', async () =
   mockApi(routes)
   render(<ReceptionAdmin />)
   fireEvent.click(await screen.findByRole('button', { name: '受付内容を確認' }))
-  expect(await screen.findByLabelText(/受付コード 必須/)).toHaveValue('482913')
+  expect(await screen.findByRole('heading', { name: '事前受付内容を確認する' })).toBeInTheDocument()
+  expect(screen.getByText('482913', { selector: 'strong' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: '受付確認の一覧へ戻る' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'やめる' }))
+  expect(screen.getByRole('heading', { name: 'ドッグラン受付確認' })).toBeInTheDocument()
 })
 
 test('filters by date and search and retains earlier rows when loading more', async () => {

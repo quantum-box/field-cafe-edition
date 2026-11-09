@@ -100,7 +100,7 @@ export default function ReceptionAdmin() {
 
   if (confirmingCode !== null) return <div className="reception-admin">
     <button type="button" className="refresh-button" onClick={() => { setConfirmingCode(null); reload() }}>受付確認の一覧へ戻る</button>
-    <Reception key={confirmingCode} initialCode={confirmingCode} />
+    <Reception key={confirmingCode} initialCode={confirmingCode} onCancel={() => { setConfirmingCode(null); reload() }} />
   </div>
 
   return <div className="reception-admin">

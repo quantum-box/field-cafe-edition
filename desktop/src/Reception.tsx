@@ -71,7 +71,7 @@ export function msUntilNextPricingBoundary(now: Date): number {
   return next - elapsed
 }
 
-export default function Reception({ initialCode = '' }: { initialCode?: string } = {}) {
+export default function Reception({ initialCode = '', onCancel }: { initialCode?: string; onCancel?: () => void } = {}) {
   const [connection, setConnection] = useState<ConnectionState>('loading')
   const [form, setForm] = useState<ReceptionForm | null>(null)
   const [planId, setPlanId] = useState('')
@@ -113,6 +113,9 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   // 事前受付コードの入力。開いている間は段階式のカードの代わりに描く。
   const [codeEntryOpen, setCodeEntryOpen] = useState(Boolean(initialCode))
   const [code, setCode] = useState(initialCode)
+  const autoLookupCode = useRef<string | null>(null)
+  const restoredDraftCode = useRef<string | null>(null)
+  const restoredLinksCode = useRef<string | null>(null)
   const [preview, setPreview] = useState<PreReceptionSummary | null>(null)
   const [codeError, setCodeError] = useState<string | null>(null)
   const [codeBusy, setCodeBusy] = useState(false)
@@ -216,13 +219,20 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     const nameKey = owner.name.replace(/\s/gu, '')
     const phoneKey = owner.phone.replace(/\D/gu, '')
     void fetchCustomers({ query: owner.phone, limit: 100 }, controller.signal).then(items => {
-      if (!controller.signal.aborted) setMemberCandidates(items.filter(item => item.name.replace(/\s/gu, '') === nameKey && (item.phone ?? '').replace(/\D/gu, '') === phoneKey))
+      if (!controller.signal.aborted) {
+        const matches = items.filter(item => item.name.replace(/\s/gu, '') === nameKey && (item.phone ?? '').replace(/\D/gu, '') === phoneKey)
+        setMemberCandidates(matches)
+        const savedCustomerId = preview?.reception?.confirmedCustomerId
+        if (savedCustomerId && matches.some(item => item.customerId === savedCustomerId)) setConfirmedCustomerId(savedCustomerId)
+      }
     }).catch(cause => { if (!controller.signal.aborted) setMemberLookupError(cause instanceof Error ? cause.message : '会員候補を確認できません。') }).finally(() => { if (!controller.signal.aborted) setMemberLookupPending(false) })
     return () => controller.abort()
   }, [preview, currentStep, form, owner.name, owner.phone, store?.id])
 
   useEffect(() => {
     const controller = new AbortController()
+    restoredDraftCode.current = null
+    restoredLinksCode.current = null
     setMemberDetails(null); setSubjectChoices([]); setSubjectError(null); setConfirmedCredentialIds([]); setNewCredentials([]); setCredentialUpdates([])
     if (confirmedCustomerId) {
       void fetchReceptionMembership(confirmedCustomerId, controller.signal).then(data => {
@@ -448,6 +458,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   }
 
   const closeCodeEntry = () => {
+    if (onCancel) { onCancel(); return }
     // 覗いた内容を受付票に残さない。次のお客さまの画面に前の人が出ないように。
     setCodeEntryOpen(false)
     setCode('')
@@ -462,8 +473,8 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   }
 
   /** 受付コードの中身を引き、受付票の側にも写す。 */
-  const lookUpCode = async () => {
-    const entered = code.replace(/\D/g, '')
+  const lookUpCode = async (value = code) => {
+    const entered = value.replace(/\D/g, '')
     if (entered.length !== PRE_RECEPTION_CODE_LEN) {
       setCodeError(`受付コードは${PRE_RECEPTION_CODE_LEN}桁の数字です。もう一度ご確認ください。`)
       return
@@ -473,22 +484,18 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     const storeId = store?.id
     try {
       const found = await fetchPreReception(entered)
+      if (currentStoreId.current !== storeId) return
+      const draft = found.reception
       setPreview(found)
+      setConfirmedCustomerId(draft?.confirmedCustomerId ?? '')
       setDogCount(found.dogCount)
       setOwner({
-        name: found.owner.name,
-        nameKana: found.owner.nameKana,
-        phone: found.owner.phone,
-        email: found.owner.email ?? '',
-        address: found.owner.address,
+        ...(draft?.owner ?? found.owner),
+        email: draft?.owner.email ?? found.owner.email ?? '',
+        address: draft?.owner.address ?? found.owner.address,
       })
       setDogs(
-        found.dogs.map((dog) => ({
-          name: dog.name,
-          breed: dog.breed,
-          ageYears: String(dog.ageYears),
-          sex: dog.sex,
-        })),
+        (draft?.dogs ?? found.dogs).map((dog) => ({ ...dog, ageYears: String(dog.ageYears) })),
       )
       setConfirmedRules(found.confirmedRules)
     } catch (error) {
@@ -511,6 +518,37 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
       setCodeBusy(false)
     }
   }
+
+  useEffect(() => {
+    if (initialCode && form && connection === 'connected' && autoLookupCode.current !== initialCode) {
+      autoLookupCode.current = initialCode
+      void lookUpCode(initialCode)
+    }
+  }, [initialCode, form, connection])
+
+  useEffect(() => {
+    const draft = preview?.reception
+    if (!draft) {
+      restoredDraftCode.current = null
+      restoredLinksCode.current = null
+      return
+    }
+    if (confirmedCustomerId !== (draft.confirmedCustomerId ?? '')) return
+    if (restoredDraftCode.current !== preview.code) {
+      restoredDraftCode.current = preview.code
+      setPlanId(draft.planId ?? '')
+      setFieldConsents(Object.fromEntries((draft.fieldConsents ?? [])
+        .filter(answer => fieldConsentItems.some(item => item.consentKey === answer.consentKey && item.termsVersion === answer.termsVersion && item.label === answer.label && (item.body ?? null) === (answer.body ?? null)))
+        .map(answer => [answer.consentKey, answer.accepted])))
+      setNewCredentials((draft.newCredentials ?? []).map(credential => ({ ...credential, draftId: crypto.randomUUID(), manual: !credential.verified })))
+    }
+    if (restoredLinksCode.current !== preview.code && (!draft.confirmedCustomerId || memberDetails?.id === draft.confirmedCustomerId)) {
+      restoredLinksCode.current = preview.code
+      setSubjectChoices(draft.confirmedSubjectIds ?? [])
+      setConfirmedCredentialIds(draft.confirmedCredentialIds ?? [])
+      setCredentialUpdates((draft.credentialUpdates ?? []).map(update => ({ ...update, manual: update.verified !== true })))
+    }
+  }, [preview, confirmedCustomerId, memberDetails?.id])
 
   const confirmCode = async () => {
     if (!preview || !fieldConsentsComplete || !limits) return
@@ -644,8 +682,8 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
       <header className="step-heading">
         <span>Code</span>
         <div>
-          <h2 id="step-heading" ref={stepHeadingRef} tabIndex={-1}>事前受付コードを入力する</h2>
-          <p>スマートフォンの画面に表示された6桁の受付コードを入力してください。</p>
+          <h2 id="step-heading" ref={stepHeadingRef} tabIndex={-1}>{preview ? '事前受付内容を確認する' : '事前受付コードを入力する'}</h2>
+          <p>{preview ? 'お客さまの入力内容を確認し、必要な項目を補ってください。' : 'スマートフォンの画面に表示された6桁の受付コードを入力してください。'}</p>
         </div>
       </header>
       <div className="step-body">

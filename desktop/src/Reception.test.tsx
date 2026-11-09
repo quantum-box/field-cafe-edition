@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, test, vi } from 'vitest'
 import Reception from './Reception'
 import { selectStore } from './auth/session'
-import { CUSTOMER, RECEPTION, RECEPTION_FORM, defaultRoutes, json, mockApi } from './test/mockApi'
+import { CUSTOMER, PRE_RECEPTION, RECEPTION, RECEPTION_FORM, defaultRoutes, json, mockApi } from './test/mockApi'
 
 afterEach(() => {
   cleanup()
@@ -662,4 +662,46 @@ test('manual certificates can be submitted unverified for later staff review', a
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   await screen.findByText('RCP-0007')
   expect(sent?.reception?.newCredentials).toEqual([{ dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', issuedOn: '2026-11-10', expiresOn: '2027-12-01', verified: false }])
+})
+
+
+test('automatically restores a staged certificate when staff opens a saved code', async () => {
+  let sent: { reception?: { newCredentials?: unknown[] } } | undefined
+  const draft = { owner: PRE_RECEPTION.owner, dogs: PRE_RECEPTION.dogs, confirmedRules: PRE_RECEPTION.confirmedRules, newCredentials: [{ dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', issuedOn: '2026-11-10', expiresOn: '2027-11-10', verified: false }] }
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913$/, () => json({ ...PRE_RECEPTION, reception: draft })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes)
+  render(<Reception initialCode="482913" />)
+  expect(await screen.findByRole('heading', { name: '事前受付内容を確認する' })).toBeInTheDocument()
+  expect(await screen.findByLabelText('証明書 1 の有効期限')).toHaveValue('2027-11-10')
+  expect(screen.getByLabelText('証明書 1 の接種日')).toHaveValue('2026-11-10')
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(sent?.reception?.newCredentials).toEqual(draft.newCredentials)
+})
+
+test('restores staged certificates after matching an existing customer', async () => {
+  const draft = { owner: { name: CUSTOMER.name, nameKana: CUSTOMER.nameKana, phone: CUSTOMER.phone }, dogs: PRE_RECEPTION.dogs, confirmedRules: PRE_RECEPTION.confirmedRules, confirmedCustomerId: CUSTOMER.customerId, confirmedSubjectIds: [null], newCredentials: [{ dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', issuedOn: '2026-11-10', expiresOn: '2027-11-10', verified: false }] }
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913$/, () => json({ ...PRE_RECEPTION, owner: draft.owner, reception: draft })])
+  routes.unshift([/\/v1\/reception-membership\/customers\//, () => json({ activePlan: null, subjects: [], credentials: [] })])
+  const fetch = mockApi(routes)
+  render(<Reception initialCode="482913" />)
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining(`/reception-membership/customers/${CUSTOMER.customerId}`), expect.anything()))
+  expect(await screen.findByLabelText('証明書 1 の有効期限')).toHaveValue('2027-11-10')
+})
+
+
+test('does not restore acceptance when the consent terms changed after staging', async () => {
+  const consent = { consentKey: 'terms', termsVersion: 'v2', label: '新しい利用規約', body: '新しい内容', required: true, active: true }
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, fieldConsentItems: [consent] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913$/, () => json({ ...PRE_RECEPTION, reception: { owner: PRE_RECEPTION.owner, dogs: PRE_RECEPTION.dogs, confirmedRules: PRE_RECEPTION.confirmedRules, fieldConsents: [{ ...consent, termsVersion: 'v1', accepted: true }] } })])
+  mockApi(routes)
+  render(<Reception initialCode="482913" />)
+  expect(await screen.findByRole('checkbox', { name: /新しい利用規約/ })).not.toBeChecked()
+  expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeDisabled()
 })
