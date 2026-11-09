@@ -602,7 +602,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
       }} options={[{ value: '', label: '選択してください' }, { value: 'new', label: '新規登録する' }, ...memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => ({ value: `existing:${subject.id}`, label: `${subject.name}（${subject.id}）` }))]} />
     </label>)}
     {credentialSetting && <fieldset className="credential-section" disabled={submitting || codeBusy}><legend>{credentialSetting.label}の確認{credentialSetting.required ? '（必須）' : '（任意）'}</legend>
-      <p>写真で読み取るか、スタッフが日付を手入力できます。有効期限の記載がない場合は接種日から1年間です。</p>
+      <p>写真で読み取るか、日付を手入力してください。手入力した内容はスタッフが後から確認します。有効期限の記載がない場合は接種日から1年間です。</p>
       {memberDetails?.id === confirmedCustomerId && memberDetails.data.credentials.filter(item => !item.archived && (!item.subjectId || subjectChoices.includes(item.subjectId))).map(item => {
         const update = credentialUpdates.find(entry => entry.id === item.id)
         return <div key={item.id}><label><input type="checkbox" checked={confirmedCredentialIds.includes(item.id)} onChange={event => {
