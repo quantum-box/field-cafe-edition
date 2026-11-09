@@ -91,8 +91,8 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     else next.delete(key)
     return next
   })
-  const [newCredentials, setNewCredentials] = useState<(NewReceptionCredential & { draftId: string; expiryAbsent?: boolean })[]>([])
-  const [credentialUpdates, setCredentialUpdates] = useState<(ReceptionCredentialUpdate & { expiryAbsent?: boolean })[]>([])
+  const [newCredentials, setNewCredentials] = useState<(NewReceptionCredential & { draftId: string; expiryAbsent?: boolean; manual?: boolean })[]>([])
+  const [credentialUpdates, setCredentialUpdates] = useState<(ReceptionCredentialUpdate & { expiryAbsent?: boolean; manual?: boolean })[]>([])
   const [pendingStaffCode, setPendingStaffCode] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [currentStep, setCurrentStep] = useState(0)
@@ -236,7 +236,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
   useEffect(() => { setSubjectChoices([]); setConfirmedCredentialIds([]); setNewCredentials([]); setCredentialUpdates([]) }, [dogNames])
 
   const subjectsConfirmed = !confirmedCustomerId || (memberDetails?.id === confirmedCustomerId && !subjectError && dogs.every((_, index) => subjectChoices[index] !== undefined))
-  const confirmedSubjects = () => confirmedCustomerId ? { confirmedSubjectIds: dogs.map((_, index) => subjectChoices[index] ?? null), ...(confirmedCredentialIds.length ? { confirmedCredentialIds } : {}), ...(credentialUpdates.length ? { credentialUpdates: credentialUpdates.map(({ expiryAbsent: _expiryAbsent, ...update }) => update) } : {}) } : {}
+  const confirmedSubjects = () => confirmedCustomerId ? { confirmedSubjectIds: dogs.map((_, index) => subjectChoices[index] ?? null), ...(confirmedCredentialIds.length ? { confirmedCredentialIds } : {}), ...(credentialUpdates.length ? { credentialUpdates: credentialUpdates.map(({ expiryAbsent: _expiryAbsent, manual: _manual, ...update }) => update) } : {}) } : {}
   const credentialSetting = form?.receptionFields.find(field => field.fieldKey === 'credential' && field.enabled)
   const credentialConfirmed = !credentialSetting?.required || confirmedCredentialIds.length > 0 || newCredentials.length > 0
   const credentialUpdatesValid = credentialUpdates.every(item => item.label.trim().length > 0 && item.expectedUpdatedAt && Boolean(item.expiresOn) && item.verified === true && confirmedCredentialIds.includes(item.id))
@@ -366,7 +366,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     if (!limits || dogCount === null) return
     if (readingPhotos.size > 0) { setStepError('写真の読み取りが終わるまでお待ちください。'); return }
     if (!credentialUpdatesValid) { setStepError("更新する証明書の情報を確認してください。"); return }
-    if (!newCredentialsValid) { setStepError('証明書を撮影し、有効期限と確認チェックを確認してください。'); return }
+    if (!newCredentialsValid) { setStepError('証明書の有効期限を入力し、スタッフの確認チェックを完了してください。'); return }
     if (!credentialConfirmed) { setStepError('証明書を確認してください。登録がない場合は Field で登録してください。'); return }
     if (!subjectsConfirmed) { setStepError("愛犬の登録情報を確認し、それぞれ選択してください。"); return }
     if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setStepError('既存会員の候補を確認し、該当するお客さまを選択してください。'); return }
@@ -390,7 +390,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
         ...(confirmedCustomerId ? { confirmedCustomerId } : {}),
         ...confirmedSubjects(),
         ...(planId ? { planId } : {}),
-        ...(newCredentials.length ? { newCredentials: newCredentials.map(({ draftId: _draftId, expiryAbsent: _expiryAbsent, ...credential }) => credential) } : {}),
+        ...(newCredentials.length ? { newCredentials: newCredentials.map(({ draftId: _draftId, expiryAbsent: _expiryAbsent, manual: _manual, ...credential }) => credential) } : {}),
         ...(fieldConsentItems.length ? { fieldConsents: fieldConsentAnswers() } : {}),
       }
       const needsStaging = form?.receptionFields.some(field => field.enabled && (field.fieldKey === 'plan' || field.fieldKey === 'credential'))
@@ -516,7 +516,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     if (!preview || !fieldConsentsComplete || !limits) return
     if (readingPhotos.size > 0) { setCodeError('写真の読み取りが終わるまでお待ちください。'); return }
     if (!credentialUpdatesValid) { setCodeError("更新する証明書の情報を確認してください。"); return }
-    if (!newCredentialsValid) { setCodeError('証明書を撮影し、有効期限と確認チェックを確認してください。'); return }
+    if (!newCredentialsValid) { setCodeError('証明書の有効期限を入力し、スタッフの確認チェックを完了してください。'); return }
     if (!credentialConfirmed) { setCodeError('証明書を確認してください。登録がない場合は Field で登録してください。'); return }
     if (!subjectsConfirmed) { setCodeError("愛犬の登録情報を確認し、それぞれ選択してください。"); return }
     if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setCodeError('既存会員の候補を確認し、該当するお客さまを選択してください。'); return }
@@ -529,7 +529,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     setCodeBusy(true)
     setCodeError(null)
     try {
-      const result = await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(confirmedCustomerId ? { confirmedCustomerId } : {}), ...confirmedSubjects(), ...(newCredentials.length ? { newCredentials: newCredentials.map(({ draftId: _draftId, expiryAbsent: _expiryAbsent, ...credential }) => credential) } : {}) })
+      const result = await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(confirmedCustomerId ? { confirmedCustomerId } : {}), ...confirmedSubjects(), ...(newCredentials.length ? { newCredentials: newCredentials.map(({ draftId: _draftId, expiryAbsent: _expiryAbsent, manual: _manual, ...credential }) => credential) } : {}) })
       if (store?.id && window.localStorage.getItem(`field-cafe.pending-staff.${store.id}`) === preview.code) {
         window.localStorage.removeItem(`field-cafe.pending-staff.${store.id}`); setPendingStaffCode(null)
       }
@@ -602,7 +602,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
       }} options={[{ value: '', label: '選択してください' }, { value: 'new', label: '新規登録する' }, ...memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => ({ value: `existing:${subject.id}`, label: `${subject.name}（${subject.id}）` }))]} />
     </label>)}
     {credentialSetting && <fieldset className="credential-section" disabled={submitting || codeBusy}><legend>{credentialSetting.label}の確認{credentialSetting.required ? '（必須）' : '（任意）'}</legend>
-      <p>証明書を撮影すると、AIが接種日と有効期限を読み取ります。有効期限の記載がない場合は接種日から1年間です。</p>
+      <p>写真で読み取るか、スタッフが日付を手入力できます。有効期限の記載がない場合は接種日から1年間です。</p>
       {memberDetails?.id === confirmedCustomerId && memberDetails.data.credentials.filter(item => !item.archived && (!item.subjectId || subjectChoices.includes(item.subjectId))).map(item => {
         const update = credentialUpdates.find(entry => entry.id === item.id)
         return <div key={item.id}><label><input type="checkbox" checked={confirmedCredentialIds.includes(item.id)} onChange={event => {
@@ -614,22 +614,39 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
           <CredentialPhoto label={`${item.label} の更新`} dates={update} disabled={submitting || codeBusy}
             onBusyChange={busy => photoBusy(item.id, busy)}
             onChange={dates => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, ...dates, verified: null } : entry))} />
-          <label><input type="checkbox" checked={update.verified === true} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, verified: event.target.checked ? true : null } : entry))} />更新した証明書を確認した</label>
+          {!update.manual && <label><input type="checkbox" checked={update.verified === true} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, verified: event.target.checked ? true : null } : entry))} />更新した証明書を確認した</label>}
           <button type="button" className="credential-action credential-action-quiet" onClick={() => setCredentialUpdates(current => current.filter(entry => entry.id !== item.id))}>更新を取り消す</button>
         </fieldset>}</div>
       })}
       {<><button type="button" className="credential-action" onClick={() => setNewCredentials(current => [...current, { draftId: crypto.randomUUID(), dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', verified: false }])} disabled={readingPhotos.size > 0}>証明書を追加する</button>
         {newCredentials.map((item, index) => <div className="credential-card" key={item.draftId}>
-          <label>対象の愛犬<ChoiceSelect label={`証明書 ${index + 1} の愛犬`} value={String(item.dogIndex)} onChange={value => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, dogIndex: Number(value) } : entry))} options={dogs.map((dog, dogIndex) => ({ value: String(dogIndex), label: dog.name }))} /></label>
+          <label>対象の愛犬<ChoiceSelect label={`証明書 ${index + 1} の愛犬`} value={String(item.dogIndex)} onChange={value => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, dogIndex: Number(value), verified: false } : entry))} options={dogs.map((dog, dogIndex) => ({ value: String(dogIndex), label: dog.name }))} /></label>
           <CredentialPhoto label={`証明書 ${index + 1} `} dates={item} disabled={submitting || codeBusy}
             onBusyChange={busy => photoBusy(item.draftId, busy)}
-            onChange={dates => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, expiryAbsent: dates.expiryAbsent ?? entry.expiryAbsent, issuedOn: dates.issuedOn === undefined ? entry.issuedOn : dates.issuedOn ?? undefined, expiresOn: dates.expiresOn === undefined ? entry.expiresOn : dates.expiresOn ?? undefined, verified: false } : entry))} />
-          <label><input type="checkbox" checked={item.verified} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, verified: event.target.checked } : entry))} />証明書を確認した</label>
+            onChange={dates => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, manual: dates.manual ?? entry.manual, expiryAbsent: dates.expiryAbsent ?? entry.expiryAbsent, issuedOn: dates.issuedOn === undefined ? entry.issuedOn : dates.issuedOn ?? undefined, expiresOn: dates.expiresOn === undefined ? entry.expiresOn : dates.expiresOn ?? undefined, verified: false } : entry))} />
+          {!item.manual && <label><input type="checkbox" checked={item.verified} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, verified: event.target.checked } : entry))} />証明書を確認した</label>}
           <button type="button" className="credential-action credential-action-remove" disabled={readingPhotos.size > 0} onClick={() => setNewCredentials(current => current.filter((_, i) => i !== index))}>この証明書を削除</button>
         </div>)}
       </>}
     </fieldset>}
   </>
+
+  const manualCredentials = [...newCredentials, ...credentialUpdates].filter(item => item.manual)
+  const renderManualCredentialReminder = () => manualCredentials.length > 0 && (
+    <section className="credential-manual-reminder" aria-label="スタッフの目視確認">
+      <strong>受付前に、スタッフが証明書の原本を確認してください</strong>
+      <p>手入力した証明書が{manualCredentials.length}件あります。対象の愛犬・接種日・有効期限を原本と照合してください。</p>
+      <label>
+        <input type="checkbox" checked={manualCredentials.every(item => item.verified === true)} disabled={submitting || codeBusy || readingPhotos.size > 0}
+          onChange={event => {
+            const verified = event.target.checked
+            setNewCredentials(current => current.map(item => item.manual ? { ...item, verified } : item))
+            setCredentialUpdates(current => current.map(item => item.manual ? { ...item, verified } : item))
+          }} />
+        手入力したすべての証明書を原本で目視確認しました
+      </label>
+    </section>
+  )
 
   const renderCodeEntry = () => (
     <section className="checkin-card code-entry" aria-labelledby="step-heading">
@@ -713,6 +730,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
               </fieldset>)}
             </>}
             {renderFieldConsents()}
+            {renderManualCredentialReminder()}
             <p className="code-review-note">混合ワクチンの接種証明書をご提示ください。</p>
           </div>
         )}
@@ -861,6 +879,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
         {renderMemberConfirmation()}
         {renderPlanSelection()}
         {renderFieldConsents()}
+        {renderManualCredentialReminder()}
       </>
     )
   }

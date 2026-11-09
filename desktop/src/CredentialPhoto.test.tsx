@@ -90,3 +90,17 @@ test('does not send an oversized image when the browser cannot resize it', async
   expect(await screen.findByRole('alert')).toHaveTextContent('4MB以下')
   expect(fetch).not.toHaveBeenCalled()
 })
+
+test('manual entry works without uploading a photo and calculates an absent expiry', () => {
+  const fetch = mockApi([])
+  render(<Harness />)
+  fireEvent.click(screen.getByRole('button', { name: '手入力する' }))
+  expect(screen.queryByLabelText('証明書の写真')).not.toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('証明書の接種日'), { target: { value: '2024-02-29' } })
+  fireEvent.click(screen.getByRole('checkbox', { name: '証明書に有効期限の記載がない' }))
+  expect(screen.getByLabelText('証明書の有効期限')).toHaveValue('2025-02-28')
+  expect(fetch).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '写真で読み取る' }))
+  expect(screen.getByLabelText('証明書の写真')).toBeInTheDocument()
+  expect(screen.queryByLabelText('証明書の有効期限')).not.toBeInTheDocument()
+})

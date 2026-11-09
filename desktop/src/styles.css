@@ -1793,3 +1793,57 @@ button { border-radius: 0; }
   .credential-card { padding: 12px; }
   .credential-date-fields { grid-template-columns: 1fr; }
 }
+
+.credential-input-method {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #d0dbd7;
+  border-radius: 10px;
+  background: #f1f4f2;
+}
+.credential-input-method button {
+  flex: 1;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 7px;
+  color: #52686d;
+  background: transparent;
+  cursor: pointer;
+}
+.credential-input-method button[aria-pressed="true"] {
+  color: #123047;
+  background: white;
+  box-shadow: 0 1px 4px #172b341a;
+  font-weight: 750;
+}
+.credential-input-method button:disabled { cursor: default; }
+.credential-manual-date {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 10px 12px;
+  border: 1px solid #adbbb8;
+  border-radius: 6px;
+  color: #172b34;
+  background: white;
+}
+.credential-input-method button:focus-visible,
+.credential-manual-date:focus-visible,
+.credential-manual-reminder:focus-within {
+  outline: 3px solid #ff8555;
+  outline-offset: 3px;
+}
+.credential-manual-reminder {
+  margin-top: 24px;
+  padding: 20px;
+  border: 1px solid #dec18b;
+  border-radius: 12px;
+  color: #63451d;
+  background: #fff8e9;
+}
+.credential-manual-reminder > strong { display: block; line-height: 1.6; }
+.credential-manual-reminder > p { margin: 8px 0 16px; line-height: 1.7; }
+.credential-manual-reminder label { display: flex; align-items: flex-start; gap: 10px; line-height: 1.6; font-weight: 700; }
+.credential-manual-reminder input { flex: 0 0 auto; width: 20px; height: 20px; margin: 2px 0 0; accent-color: #73551f; }
