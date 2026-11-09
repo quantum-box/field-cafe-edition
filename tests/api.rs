@@ -2364,3 +2364,40 @@ async fn an_expired_code_is_refused() {
     let (_, listed) = app.get("/v1/pre-receptions").await;
     assert!(listed["preReceptions"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn staged_reception_preserves_certificate_dates_and_additional_input() {
+    let app = test_app!("staged_reception_draft");
+    *app.field.require_credential.lock().unwrap() = true;
+    let mut request = reception("090-7000-0099", 1);
+    request["owner"]["birthDate"] = json!("1990-01-02");
+    request["dogs"][0]["note"] = json!("スタッフ確認用メモ");
+    request["newCredentials"] = json!([{"dogIndex":0,"kind":"vaccination","label":"ワクチン接種証明書","issuedOn":"2026-11-10","expiresOn":"2027-11-10","verified":false}]);
+    let (status, staged) = app.post("/v1/pre-receptions", &request).await;
+    assert_eq!(status, StatusCode::CREATED, "{staged}");
+    let code = staged["code"].as_str().unwrap();
+    let (status, preview) = app.get(&format!("/v1/pre-receptions/{code}")).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(
+        preview["reception"]["newCredentials"],
+        request["newCredentials"]
+    );
+    assert_eq!(preview["reception"]["owner"]["birthDate"], "1990-01-02");
+    assert_eq!(
+        preview["reception"]["dogs"][0]["note"],
+        "スタッフ確認用メモ"
+    );
+    assert_eq!(app.field.count(), 0);
+    let (status, confirmed) = app
+        .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{confirmed}");
+    let registrations = app.field.registrations.lock().unwrap();
+    assert_eq!(registrations[0]["credentials"][0]["issuedOn"], "2026-11-10");
+    assert_eq!(
+        registrations[0]["credentials"][0]["expiresOn"],
+        "2027-11-10"
+    );
+    assert_eq!(registrations[0]["credentials"][0]["verified"], false);
+    assert_eq!(registrations[0]["customer"]["birthDate"], "1990-01-02");
+}

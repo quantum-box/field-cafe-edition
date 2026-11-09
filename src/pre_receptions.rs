@@ -135,6 +135,8 @@ pub struct PreReceptionSummary {
     pub dog_count: u8,
     pub total_amount: u32,
     pub confirmed_rules: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reception: Option<ReceptionRequest>,
 }
 
 #[derive(Debug, Serialize)]
@@ -166,6 +168,7 @@ struct PreReceptionRow {
     total_amount: u32,
     created_at: NaiveDateTime,
     expires_at: NaiveDateTime,
+    draft_request: Option<sqlx::types::Json<ReceptionRequest>>,
 }
 
 impl PreReceptionRow {
@@ -199,11 +202,15 @@ impl PreReceptionRow {
             dog_count: self.dog_count,
             total_amount,
             confirmed_rules: serde_json::from_str(&self.confirmed_rules).unwrap_or_default(),
+            reception: self.draft_request.map(|draft| draft.0),
         }
     }
 
     /// 受付コードで引いた内容を、店頭端末からの受付と同じ入口に通す。
-    fn into_request(self) -> ReceptionRequest {
+    fn into_request(mut self) -> ReceptionRequest {
+        if let Some(draft) = self.draft_request.take() {
+            return draft.0;
+        }
         let dogs = self
             .dogs()
             .into_iter()
@@ -243,7 +250,7 @@ impl PreReceptionRow {
 
 const PRE_RECEPTION_SELECT: &str = r"SELECT
         id, code, status, owner_name, owner_name_kana, owner_phone, owner_email, owner_address,
-        dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at
+        dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at, draft_request
     FROM pre_receptions";
 
 // ── 公開経路の門番 ──────────────────────────────────────────────────────
@@ -399,7 +406,8 @@ pub async fn create_pre_reception(
         .await?;
     state.public_reception.spend(&tenant_id)?;
 
-    let (code, expires_at, dog_count) = insert_pending(&state, &tenant_id, &reception).await?;
+    let (code, expires_at, dog_count) =
+        insert_pending(&state, &tenant_id, &reception, None).await?;
     Ok((
         StatusCode::CREATED,
         Json(PreReceptionCreatedResponse {
@@ -430,9 +438,11 @@ pub async fn stage_staff_reception(
     let Json(request) =
         payload.map_err(|_| ApiError::invalid_reception("受付内容を読み取れませんでした。"))?;
     let credentials = resolve_credentials(&state, &headers).await?;
+    let draft = serde_json::to_value(&request).map_err(ApiError::internal)?;
     let reception = receptions::validate_dynamic(request, state.config.now())
         .map_err(ApiError::invalid_reception)?;
-    let (code, _, _) = insert_pending(&state, credentials.tenant_id(), &reception).await?;
+    let (code, _, _) =
+        insert_pending(&state, credentials.tenant_id(), &reception, Some(&draft)).await?;
     Ok((StatusCode::CREATED, Json(StaffStagedReception { code })))
 }
 
@@ -440,6 +450,7 @@ async fn insert_pending(
     state: &AppState,
     tenant_id: &str,
     reception: &receptions::ValidReception,
+    draft: Option<&serde_json::Value>,
 ) -> Result<(String, NaiveDateTime, u8), ApiError> {
     let now = clock::naive_now();
     let expires_at = now + PRE_RECEPTION_TTL;
@@ -471,8 +482,8 @@ async fn insert_pending(
         let inserted = sqlx::query(
             r"INSERT INTO pre_receptions
                 (tenant_id, code, status, owner_name, owner_name_kana, owner_phone, owner_email, owner_address,
-                 dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at, draft_request)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(tenant_id)
         .bind(&code)
@@ -488,6 +499,7 @@ async fn insert_pending(
         .bind(reception.total_amount)
         .bind(now)
         .bind(expires_at)
+        .bind(draft.map(sqlx::types::Json))
         .execute(&state.pool)
         .await;
 
@@ -598,7 +610,7 @@ pub async fn get_pre_reception_result(
 pub struct ConfirmPreReceptionRequest {
     pub reception: Option<ReceptionRequest>,
     #[serde(default)]
-    pub field_consents: Vec<receptions::FieldConsentAnswer>,
+    pub field_consents: Option<Vec<receptions::FieldConsentAnswer>>,
 }
 
 /// `POST /v1/pre-receptions/{code}/confirm` — 事前受付を受付にする。
@@ -643,8 +655,8 @@ pub async fn confirm_pre_reception(
                     ));
                 }
                 request = updated;
-            } else {
-                request.field_consents = input.field_consents;
+            } else if let Some(consents) = input.field_consents {
+                request.field_consents = consents;
             }
         }
         let request_snapshot = serde_json::to_value(&request).map_err(ApiError::internal)?;
