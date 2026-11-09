@@ -1,3 +1,4 @@
+import { ChoiceSelect } from './ChoiceSelect'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import MenuPhotoImport from './MenuPhotoImport'
 import ProductAvailabilityControl from './ProductAvailabilityControl'
@@ -440,19 +441,16 @@ export default function MenuAdmin() {
                 </label>
                 <label className="field field-compact">
                   <span>選び方</span>
-                  <select
+                  <ChoiceSelect
+                    label="選び方"
                     value={group.selectionType}
-                    onChange={(event) =>
-                      updateGroup(groupIndex, {
-                        selectionType: event.target.value === 'multiple' ? 'multiple' : 'single',
-                        maxSelect: event.target.value === 'multiple' ? undefined : 1,
-                        minSelect: group.required ? 1 : 0,
-                      })
-                    }
-                  >
-                    <option value="single">1つだけ</option>
-                    <option value="multiple">いくつでも</option>
-                  </select>
+                    onChange={(value) => updateGroup(groupIndex, {
+                      selectionType: value === 'multiple' ? 'multiple' : 'single',
+                      maxSelect: value === 'multiple' ? undefined : 1,
+                      minSelect: group.required ? 1 : 0,
+                    })}
+                    options={[{ value: 'single', label: '1つだけ' }, { value: 'multiple', label: 'いくつでも' }]}
+                  />
                 </label>
                 <label className="field field-inline">
                   <input

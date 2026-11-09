@@ -1,3 +1,5 @@
+import { DatePicker } from './DatePicker'
+import { ChoiceSelect } from './ChoiceSelect'
 import { OwnerFields, CustomFields } from './ReceptionFields'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
@@ -561,7 +563,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     <button type="button" onClick={() => { if (store?.id) window.localStorage.removeItem(`field-cafe.pending-staff.${store.id}`); setPendingStaffCode(null) }}>受付状況を確認して解除</button>
   </div>
 
-  const renderPlanSelection = () => form?.receptionFields.some(field => field.fieldKey === 'plan' && field.enabled) && <label className="field"><span>会員プラン（登録済みの場合は選択不要）</span><select value={planId} onChange={event => setPlanId(event.target.value)}><option value="">登録済み、または選択しない</option>{(form.membershipPlans ?? []).map(plan => <option key={plan.id} value={plan.id} disabled={plan.feeJpy !== 0}>{plan.name}{plan.feeJpy !== 0 ? '（Field で料金・登録を確認）' : ''}</option>)}</select></label>
+  const renderPlanSelection = () => form?.receptionFields.some(field => field.fieldKey === 'plan' && field.enabled) && <label className="field"><span>会員プラン（登録済みの場合は選択不要）</span><ChoiceSelect label="会員プラン" value={planId} onChange={setPlanId} options={[{ value: '', label: '登録済み、または選択しない' }, ...(form.membershipPlans ?? []).map(plan => ({ value: plan.id, label: `${plan.name}${plan.feeJpy !== 0 ? '（Field で料金・登録を確認）' : ''}`, disabled: plan.feeJpy !== 0 }))]} /></label>
 
   const renderFieldConsents = () => fieldConsentItems.length > 0 && (
     <fieldset className="rules-list field-consents">
@@ -583,11 +585,10 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
     {subjectError && <p role="alert">{subjectError}</p>}
     {confirmedCustomerId && !memberDetails && !subjectError && <p role="status">愛犬の登録情報を確認しています…</p>}
     {memberDetails?.id === confirmedCustomerId && dogs.map((dog, index) => <label key={index}>愛犬「{dog.name}」の登録確認
-      <select aria-label={`愛犬 ${dog.name} の登録確認`} value={subjectChoices[index] === undefined ? '' : subjectChoices[index] === null ? 'new' : `existing:${subjectChoices[index]}`} onChange={event => {
-        const value = event.target.value
+      <ChoiceSelect label={`愛犬 ${dog.name} の登録確認`} value={subjectChoices[index] === undefined ? '' : subjectChoices[index] === null ? 'new' : `existing:${subjectChoices[index]}`} onChange={value => {
         setConfirmedCredentialIds([]); setNewCredentials([]); setCredentialUpdates([])
         setSubjectChoices(current => { const next = [...current]; next[index] = value === 'new' ? null : value.startsWith('existing:') ? value.slice(9) : undefined; return next })
-      }}><option value="">選択してください</option><option value="new">新規登録する</option>{memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => <option key={subject.id} value={`existing:${subject.id}`}>{subject.name}（{subject.id}）</option>)}</select>
+      }} options={[{ value: '', label: '選択してください' }, { value: 'new', label: '新規登録する' }, ...memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => ({ value: `existing:${subject.id}`, label: `${subject.name}（${subject.id}）` }))]} />
     </label>)}
     {credentialSetting && <fieldset><legend>{credentialSetting.label}の確認{credentialSetting.required ? '（必須）' : '（任意）'}</legend>
       <p>スタッフが証明書と有効期限を確認してください。新しい証明書の登録と、登録済み証明書の更新ができます。</p>
@@ -600,19 +601,19 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
         {confirmedCredentialIds.includes(item.id) && !update && <button type="button" disabled={!item.updatedAt} onClick={() => setCredentialUpdates(current => [...current, { id: item.id, expectedUpdatedAt: item.updatedAt!, label: item.label, issuedOn: item.issuedOn, expiresOn: item.expiresOn, verified: null }])}>この証明書を更新</button>}
         {update && <fieldset><legend>{item.label}の更新</legend>
           <label>証明書名<input aria-label={`${item.label} の更新名`} value={update.label} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, label: event.target.value } : entry))} /></label>
-          <label>発行日<input aria-label={`${item.label} の更新発行日`} type="date" value={update.issuedOn ?? ''} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, issuedOn: event.target.value || null } : entry))} /></label>
-          <label>有効期限<input aria-label={`${item.label} の更新有効期限`} type="date" value={update.expiresOn ?? ''} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, expiresOn: event.target.value || null } : entry))} /></label>
+          <label>発行日<DatePicker label={`${item.label} の更新発行日`} value={update.issuedOn ?? ''} onChange={value => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, issuedOn: value || null } : entry))} /></label>
+          <label>有効期限<DatePicker label={`${item.label} の更新有効期限`} value={update.expiresOn ?? ''} onChange={value => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, expiresOn: value || null } : entry))} /></label>
           <label><input type="checkbox" checked={update.verified === true} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, verified: event.target.checked ? true : null } : entry))} />更新した証明書を確認した</label>
           <button type="button" onClick={() => setCredentialUpdates(current => current.filter(entry => entry.id !== item.id))}>更新を取り消す</button>
         </fieldset>}</div>
       })}
       {<><button type="button" onClick={() => setNewCredentials(current => [...current, { dogIndex: 0, kind: '', label: '', verified: false }])}>証明書を新規登録</button>
         {newCredentials.map((item, index) => <div key={index}>
-          <label>対象の愛犬<select aria-label={`証明書 ${index + 1} の愛犬`} value={item.dogIndex} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, dogIndex: Number(event.target.value) } : entry))}>{dogs.map((dog, dogIndex) => <option key={dogIndex} value={dogIndex}>{dog.name}</option>)}</select></label>
+          <label>対象の愛犬<ChoiceSelect label={`証明書 ${index + 1} の愛犬`} value={String(item.dogIndex)} onChange={value => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, dogIndex: Number(value) } : entry))} options={dogs.map((dog, dogIndex) => ({ value: String(dogIndex), label: dog.name }))} /></label>
           <label>証明書の種類コード<input aria-label={`証明書 ${index + 1} の種類コード`} value={item.kind} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, kind: event.target.value } : entry))} /></label>
           <label>証明書名<input aria-label={`証明書 ${index + 1} の名前`} value={item.label} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, label: event.target.value } : entry))} /></label>
-          <label>発行日<input aria-label={`証明書 ${index + 1} の発行日`} type="date" value={item.issuedOn ?? ''} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, issuedOn: event.target.value || undefined } : entry))} /></label>
-          <label>有効期限<input aria-label={`証明書 ${index + 1} の有効期限`} type="date" value={item.expiresOn ?? ''} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, expiresOn: event.target.value || undefined } : entry))} /></label>
+          <label>発行日<DatePicker label={`証明書 ${index + 1} の発行日`} value={item.issuedOn ?? ''} onChange={value => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, issuedOn: value || undefined } : entry))} /></label>
+          <label>有効期限<DatePicker label={`証明書 ${index + 1} の有効期限`} value={item.expiresOn ?? ''} onChange={value => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, expiresOn: value || undefined } : entry))} /></label>
           <label><input type="checkbox" checked={item.verified} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, verified: event.target.checked } : entry))} />証明書を確認した</label>
           <button type="button" onClick={() => setNewCredentials(current => current.filter((_, i) => i !== index))}>この証明書を削除</button>
         </div>)}
@@ -693,8 +694,8 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
                   {(['birthDate', 'note', 'sex'] as const).map((key) => {
                     const field = fieldSetting(form, key === 'birthDate' ? 'subject_birth_date' : key === 'note' ? 'subject_note' : 'subject_sex', key, key === 'sex')
                     return field.enabled && <label className="field" key={key}><span>{field.label} {field.required ? <b>必須</b> : <em>任意</em>}</span>
-                      {key === 'sex' ? <select value={dog.sex} onChange={(e) => updateDog(index, 'sex', e.target.value as DogForm['sex'])}><option value="">選択してください</option><option value="male">オス</option><option value="female">メス</option></select>
-                        : <input type={key === 'birthDate' ? 'date' : 'text'} value={dog[key] ?? ''} onChange={(e) => updateDog(index, key, e.target.value)} />}
+                      {key === 'sex' ? <ChoiceSelect label="性別" value={dog.sex} onChange={(value) => updateDog(index, 'sex', value as DogForm['sex'])} options={[{ value: '', label: '未選択' }, { value: 'male', label: 'オス' }, { value: 'female', label: 'メス' }]} />
+                        : key === 'birthDate' ? <DatePicker label={field.label} value={dog.birthDate ?? ''} onChange={(value) => updateDog(index, 'birthDate', value)} /> : <input type="text" value={dog[key] ?? ''} onChange={(e) => updateDog(index, key, e.target.value)} />}
                     </label>
                   })}
                   <CustomFields definitions={form.customFieldDefinitions} entity="customer_subject" values={dog.customFields} onChange={(values) => updateDog(index, 'customFields', values)} />
@@ -771,17 +772,14 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
         <p role="status">{postalMessage || '郵便番号を7桁入力すると住所を自動入力します。'}</p>
         {postalCandidates.length > 1 && <label className="field">
           <span>住所の候補</span>
-          <select defaultValue="" onChange={(event) => {
-            const selected = postalCandidates[Number(event.target.value)]
+          <ChoiceSelect label="住所の候補" value="" onChange={(value) => {
+            const selected = postalCandidates[Number(value)]
             if (!selected) return
             addressRevision.current += 1
             setOwner((current) => current.address ? { ...current, address: { ...current.address, ...selected } } : current)
             setPostalCandidates([])
             setPostalMessage('住所を入力しました。番地・建物名を追記してください。')
-          }}>
-            <option value="" disabled>住所を選択してください</option>
-            {postalCandidates.map((candidate, index) => <option key={index} value={index}>{candidate.state}{candidate.city}{candidate.address1}</option>)}
-          </select>
+          }} options={postalCandidates.map((candidate, index) => ({ value: String(index), label: `${candidate.state}${candidate.city}${candidate.address1}` }))} />
         </label>}
         <button type="button" className="retry-api" disabled={!/^\d{7}$/.test(normalizePostalCode(postalCode))} onClick={() => setPostalRetry((value) => value + 1)}>郵便番号から再検索</button>
       </div>
@@ -818,17 +816,13 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
                 </label>
                 {fieldSetting(form, 'subject_sex', '性別', true).enabled && <label className="field field-compact">
                   <span>{fieldSetting(form, 'subject_sex', '性別', true).label} {fieldSetting(form, 'subject_sex', '性別', true).required ? <b>必須</b> : <em>任意</em>}</span>
-                  <select value={dog.sex} onChange={(event) => updateDog(index, 'sex', event.target.value as DogForm['sex'])}>
-                    <option value="">選択してください</option>
-                    <option value="male">オス</option>
-                    <option value="female">メス</option>
-                  </select>
+                  <ChoiceSelect label="性別" value={dog.sex} onChange={(value) => updateDog(index, 'sex', value as DogForm['sex'])} options={[{ value: '', label: '未選択' }, { value: 'male', label: 'オス' }, { value: 'female', label: 'メス' }]} />
                 </label>}
                 {(['birthDate', 'note'] as const).map((key) => {
                   const field = fieldSetting(form, key === 'birthDate' ? 'subject_birth_date' : 'subject_note')
                   return form.receptionFields && field.enabled && <label className="field" key={key}>
                     <span>{field.label} {field.required ? <b>必須</b> : <em>任意</em>}</span>
-                    <input type={key === 'birthDate' ? 'date' : 'text'} value={dog[key] ?? ''} maxLength={key === 'note' ? 2000 : undefined} onChange={(e) => updateDog(index, key, e.target.value)} />
+                    {key === 'birthDate' ? <DatePicker label={field.label} value={dog.birthDate ?? ''} onChange={(value) => updateDog(index, 'birthDate', value)} /> : <input type="text" value={dog.note ?? ''} maxLength={2000} onChange={(e) => updateDog(index, 'note', e.target.value)} />}
                   </label>
                 })}
                 <CustomFields definitions={form.customFieldDefinitions} entity="customer_subject" values={dog.customFields} onChange={(values) => updateDog(index, 'customFields', values)} />

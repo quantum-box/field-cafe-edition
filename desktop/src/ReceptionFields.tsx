@@ -1,3 +1,5 @@
+import { DatePicker } from './DatePicker'
+import { ChoiceSelect } from './ChoiceSelect'
 import type { ReactNode } from 'react'
 import type { CustomFieldDefinition, CustomValues, ReceptionForm, ReceptionOwnerInput } from './api'
 import { fieldSetting } from './receptionForm'
@@ -13,11 +15,10 @@ export function CustomFields({ definitions, entity, values = {}, onChange }: {
     const set = (value: CustomValues[string]) => onChange({ ...values, [field.fieldKey]: value })
     return <label className="field" key={field.fieldKey}>
       <span>{field.label} {field.required ? <b>必須</b> : <em>任意</em>}</span>
-      {field.fieldType === 'boolean' ? <select value={typeof value === 'boolean' ? String(value) : ''} onChange={(e) => set(e.target.value === '' ? null : e.target.value === 'true')}>
-        <option value="">選択してください</option><option value="true">はい</option><option value="false">いいえ</option>
-      </select> : field.fieldType === 'select' ? <select value={String(value ?? '')} onChange={(e) => set(e.target.value)}>
-        <option value="">選択してください</option>{field.options?.map((option) => <option key={option} value={option}>{option}</option>)}
-      </select> : <input type={field.fieldType} step={field.fieldType === 'number' ? 'any' : undefined} maxLength={4000}
+      {field.fieldType === 'boolean' ? <ChoiceSelect label={field.label} value={typeof value === 'boolean' ? String(value) : ''} onChange={(value) => set(value === '' ? null : value === 'true')}
+        options={[{ value: '', label: '未選択' }, { value: 'true', label: 'はい' }, { value: 'false', label: 'いいえ' }]} />
+        : field.fieldType === 'select' ? <ChoiceSelect label={field.label} value={String(value ?? '')} onChange={set}
+          options={[{ value: '', label: '未選択' }, ...(field.options ?? []).map((option) => ({ value: option, label: option }))]} /> : field.fieldType === 'date' ? <DatePicker label={field.label} value={String(value ?? '')} onChange={set} /> : <input type={field.fieldType} step={field.fieldType === 'number' ? 'any' : undefined} maxLength={4000}
         placeholder={field.placeholder ?? undefined} value={String(value ?? '')}
         onChange={(e) => set(field.fieldType === 'number' ? e.target.value === '' ? null : Number(e.target.value) : e.target.value)} />}
     </label>
@@ -38,7 +39,7 @@ export function OwnerFields({ form, owner, onChange, addressAssist }: { form: Re
       if (!form.receptionFields && (key === 'birthDate' || key === 'sex')) return null
       const setting = fieldSetting(form, fieldKey, label, required)
       return setting.enabled && <label className="field" key={key}><span>{setting.label} {setting.required ? <b>必須</b> : <em>任意</em>}</span>
-        <input type={type} value={owner[key] ?? ''} maxLength={key === 'sex' ? 16 : undefined} onChange={(e) => onChange({ ...owner, [key]: e.target.value })} />
+        {key === 'birthDate' ? <DatePicker label={setting.label} value={owner.birthDate ?? ''} onChange={(value) => onChange({ ...owner, birthDate: value })} /> : <input type={type} value={owner[key] ?? ''} maxLength={key === 'sex' ? 16 : undefined} onChange={(e) => onChange({ ...owner, [key]: e.target.value })} />}
       </label>
     })}
     {address.enabled && <>

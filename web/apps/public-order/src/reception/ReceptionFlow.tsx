@@ -1,3 +1,4 @@
+import { ChoiceSelect } from './ChoiceSelect'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 
 import { submitPreReception } from '../server/reception.functions'
@@ -294,11 +295,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
                       </label>
                       <label className="rc-field">
                         <span>性別 <b>必須</b></span>
-                        <select value={dog.sex} onChange={(event) => updateDog(index, 'sex', event.target.value as DogForm['sex'])}>
-                          <option value="">選択してください</option>
-                          <option value="male">オス</option>
-                          <option value="female">メス</option>
-                        </select>
+                        <ChoiceSelect label="性別" value={dog.sex} onChange={(value) => updateDog(index, 'sex', value as DogForm['sex'])} options={[{ value: '', label: '未選択' }, { value: 'male', label: 'オス' }, { value: 'female', label: 'メス' }]} />
                       </label>
                     </div>
                   </div>
