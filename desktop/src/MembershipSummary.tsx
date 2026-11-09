@@ -1,8 +1,29 @@
-import { useEffect, useState } from 'react'
-import { fetchReceptionMembership, type ReceptionMembershipView } from './api'
+import { useEffect, useRef, useState } from 'react'
+import { fetchReceptionMembership, reviewReceptionCredential, type ReceptionMembershipView } from './api'
 
 /** Staff explicitly opens sensitive Field membership information. */
 export default function MembershipSummary({ customerId }: { customerId: string }) {
+  const [editing, setEditing] = useState<{ id: string; expectedUpdatedAt: string; issuedOn: string; expiresOn: string } | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const saveController = useRef<AbortController | null>(null)
+  useEffect(() => () => saveController.current?.abort(), [])
+  async function saveReview() {
+    if (!editing || saving || !editing.expiresOn) return
+    const controller = new AbortController()
+    saveController.current = controller
+    setSaving(true); setSaveError(null)
+    try {
+      const result = await reviewReceptionCredential(customerId, editing.id, {
+        expectedUpdatedAt: editing.expectedUpdatedAt, issuedOn: editing.issuedOn || null, expiresOn: editing.expiresOn,
+      }, controller.signal)
+      if (!controller.signal.aborted) { setView(result); setEditing(null) }
+    } catch (cause) {
+      if (!controller.signal.aborted) setSaveError(cause instanceof Error ? cause.message : '証明書を保存できませんでした。')
+    } finally {
+      if (!controller.signal.aborted) setSaving(false)
+    }
+  }
   const [requested, setRequested] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
   const [view, setView] = useState<ReceptionMembershipView | null>(null)
@@ -29,7 +50,21 @@ export default function MembershipSummary({ customerId }: { customerId: string }
         const subject = view.subjects.find(item => item.id === credential.subjectId)
         return <li key={credential.id}><strong>{credential.label}</strong>{subject && <span> · {subject.name}</span>}
           <span> · 有効期限: {credential.expiresOn ?? '未登録'}</span>
-          <span> · {credential.verifiedAt ? '確認記録あり' : '確認記録なし'}</span></li>
+          <span> · {credential.verifiedAt ? '確認済み' : 'スタッフ確認待ち'}</span>
+          {credential.updatedAt && <button type="button" className="secondary-button" disabled={saving} onClick={() => {
+            setEditing({ id: credential.id, expectedUpdatedAt: credential.updatedAt!, issuedOn: credential.issuedOn ?? '', expiresOn: credential.expiresOn ?? '' })
+            setSaveError(null)
+          }}>確認・修正</button>}
+          {editing?.id === credential.id && <fieldset disabled={saving} className="credential-review">
+            <legend>{credential.label}の確認</legend>
+            <p>原本と日付を照合し、必要に応じて修正してください。</p>
+            <label>接種日<input type="date" value={editing.issuedOn} onChange={event => setEditing({ ...editing, issuedOn: event.target.value })} /></label>
+            <label>有効期限<input type="date" required value={editing.expiresOn} onChange={event => setEditing({ ...editing, expiresOn: event.target.value })} /></label>
+            {saveError && <p role="alert">{saveError}</p>}
+            <button type="button" className="primary-button" disabled={!editing.expiresOn || saving} onClick={() => void saveReview()}>{saving ? '保存しています…' : '原本を確認して保存'}</button>
+            <button type="button" className="secondary-button" onClick={() => { setEditing(null); setSaveError(null); setRetryCount(count => count + 1) }}>閉じて再読み込み</button>
+          </fieldset>}
+        </li>
       })}</ul>
       {view.credentials.every(credential => credential.archived) && <p>証明書の登録はありません。</p>}
     </>}
