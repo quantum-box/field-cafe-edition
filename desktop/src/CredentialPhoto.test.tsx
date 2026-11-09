@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { useState } from 'react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import CredentialPhoto, { anniversary } from './CredentialPhoto'
 import { json, mockApi } from './test/mockApi'
@@ -103,4 +103,17 @@ test('manual entry works without uploading a photo and calculates an absent expi
   fireEvent.click(screen.getByRole('button', { name: '写真で読み取る' }))
   expect(screen.getByLabelText('証明書の写真')).toBeInTheDocument()
   expect(screen.queryByLabelText('証明書の有効期限')).not.toBeInTheDocument()
+})
+
+test('switching to manual cancels reading and ignores a late OCR response', async () => {
+  let finish: (value: Response) => void = () => {}
+  const fetch = mockApi([[/\/v1\/reception-credentials\/extract$/, () => new Promise<Response>(resolve => { finish = resolve })]])
+  render(<Harness />)
+  photograph()
+  await waitFor(() => expect(fetch).toHaveBeenCalled())
+  fireEvent.click(screen.getByRole('button', { name: '手入力する' }))
+  fireEvent.change(screen.getByLabelText('証明書の接種日'), { target: { value: '2026-11-10' } })
+  await act(async () => { finish(json({ issuedOn: '2026-01-01', expiresOn: '2027-01-01', expiryAbsent: true })) })
+  await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+  expect(screen.getByLabelText('証明書の接種日')).toHaveValue('2026-11-10')
 })

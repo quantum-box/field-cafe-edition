@@ -90,9 +90,12 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
           setError('')
           onChange({ manual: false, issuedOn: null, expiresOn: null, expiryAbsent: false })
         }}>写真で読み取る</button>
-      <button type="button" aria-pressed={manual} disabled={reading || disabled}
+      <button type="button" aria-pressed={manual} disabled={disabled}
         onClick={() => {
           if (manual) return
+          request.current?.abort()
+          setReading(false)
+          onBusyChange(false)
           setError('')
           onChange({ manual: true })
         }}>手入力する</button>
