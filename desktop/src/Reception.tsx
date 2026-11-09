@@ -609,23 +609,23 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
           setConfirmedCredentialIds(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))
           if (!event.target.checked) setCredentialUpdates(current => current.filter(entry => entry.id !== item.id))
         }} />{item.label} · {memberDetails.data.subjects.find(subject => subject.id === item.subjectId)?.name ?? '会員本人'} · 有効期限: {item.expiresOn ?? '未登録'} · {item.verifiedAt ? '確認記録あり' : '確認記録なし'}</label>
-        {confirmedCredentialIds.includes(item.id) && !update && <button type="button" disabled={!item.updatedAt} onClick={() => setCredentialUpdates(current => [...current, { id: item.id, expectedUpdatedAt: item.updatedAt!, label: item.label, issuedOn: item.issuedOn, expiresOn: item.expiresOn, verified: null }])}>この証明書を更新</button>}
+        {confirmedCredentialIds.includes(item.id) && !update && <button type="button" className="credential-action" disabled={!item.updatedAt} onClick={() => setCredentialUpdates(current => [...current, { id: item.id, expectedUpdatedAt: item.updatedAt!, label: item.label, issuedOn: item.issuedOn, expiresOn: item.expiresOn, verified: null }])}>この証明書を更新</button>}
         {update && <fieldset><legend>{item.label}の更新</legend>
           <CredentialPhoto label={`${item.label} の更新`} dates={update} disabled={submitting || codeBusy}
             onBusyChange={busy => photoBusy(item.id, busy)}
             onChange={dates => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, ...dates, verified: null } : entry))} />
           <label><input type="checkbox" checked={update.verified === true} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, verified: event.target.checked ? true : null } : entry))} />更新した証明書を確認した</label>
-          <button type="button" onClick={() => setCredentialUpdates(current => current.filter(entry => entry.id !== item.id))}>更新を取り消す</button>
+          <button type="button" className="credential-action credential-action-quiet" onClick={() => setCredentialUpdates(current => current.filter(entry => entry.id !== item.id))}>更新を取り消す</button>
         </fieldset>}</div>
       })}
-      {<><button type="button" onClick={() => setNewCredentials(current => [...current, { draftId: crypto.randomUUID(), dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', verified: false }])} disabled={readingPhotos.size > 0}>証明書を追加する</button>
+      {<><button type="button" className="credential-action" onClick={() => setNewCredentials(current => [...current, { draftId: crypto.randomUUID(), dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', verified: false }])} disabled={readingPhotos.size > 0}>証明書を追加する</button>
         {newCredentials.map((item, index) => <div className="credential-card" key={item.draftId}>
           <label>対象の愛犬<ChoiceSelect label={`証明書 ${index + 1} の愛犬`} value={String(item.dogIndex)} onChange={value => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, dogIndex: Number(value) } : entry))} options={dogs.map((dog, dogIndex) => ({ value: String(dogIndex), label: dog.name }))} /></label>
           <CredentialPhoto label={`証明書 ${index + 1} `} dates={item} disabled={submitting || codeBusy}
             onBusyChange={busy => photoBusy(item.draftId, busy)}
             onChange={dates => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, expiryAbsent: dates.expiryAbsent ?? entry.expiryAbsent, issuedOn: dates.issuedOn === undefined ? entry.issuedOn : dates.issuedOn ?? undefined, expiresOn: dates.expiresOn === undefined ? entry.expiresOn : dates.expiresOn ?? undefined, verified: false } : entry))} />
           <label><input type="checkbox" checked={item.verified} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, verified: event.target.checked } : entry))} />証明書を確認した</label>
-          <button type="button" disabled={readingPhotos.size > 0} onClick={() => setNewCredentials(current => current.filter((_, i) => i !== index))}>この証明書を削除</button>
+          <button type="button" className="credential-action credential-action-remove" disabled={readingPhotos.size > 0} onClick={() => setNewCredentials(current => current.filter((_, i) => i !== index))}>この証明書を削除</button>
         </div>)}
       </>}
     </fieldset>}
