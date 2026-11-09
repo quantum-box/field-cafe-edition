@@ -18,6 +18,7 @@ pub mod auth;
 pub mod clock;
 pub mod config;
 pub mod counter;
+pub mod credential_photo;
 pub mod customers;
 pub mod dashboard;
 pub mod db;
@@ -148,6 +149,11 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route(
             "/v1/pre-receptions/{code}/recover",
             post(pre_receptions::recover_pre_reception),
+        )
+        .route(
+            "/v1/reception-credentials/extract",
+            post(credential_photo::extract)
+                .layer(DefaultBodyLimit::max(menu::MENU_PHOTO_MAX_BYTES)),
         )
         // What a guest sees on their phone, and what a staff member taps.
         .route("/v1/menu", get(menu::get_menu))
