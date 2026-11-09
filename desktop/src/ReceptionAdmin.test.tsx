@@ -13,7 +13,7 @@ test('opens a completed reception and loads its certificates for staff review', 
   mockApi(routes)
   render(<ReceptionAdmin />)
   fireEvent.click(await screen.findByRole('button', { name: /RCP-0007/ }))
-  expect(await screen.findByText(/スタッフ確認待ち/)).toBeInTheDocument()
+  expect(await screen.findByText('スタッフ確認待ち 1件')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: '確認・修正' }))
   expect(screen.getByRole('button', { name: '原本を確認して保存' })).toBeInTheDocument()
 })
@@ -48,4 +48,44 @@ test('filters by date and search and retains earlier rows when loading more', as
   await waitFor(() => expect(requests.at(-1)).toContain('query='))
   expect(requests.at(-1)).toContain('date=2026-11-01')
   expect(requests.at(-1)).not.toContain('beforeId')
+})
+
+
+test('finds pending customers on later pages and removes them after staff confirmation', async () => {
+  let verified = false
+  const first = { ...RECEPTION, customer: { ...RECEPTION.customer, customerId: 'cus_confirmed' } }
+  const second = { ...RECEPTION, receptionId: 8, receptionNumber: 'RCP-0008', customer: { ...RECEPTION.customer, customerId: 'cus_pending' } }
+  const view = (confirmed: boolean) => ({ activePlan: null, subjects: [], credentials: [{ id: 'cred_1', subjectId: null, label: 'ワクチン接種証明書', issuedOn: '2026-11-10', expiresOn: '2027-11-10', verifiedAt: confirmed ? '2026-11-10T00:00:00Z' : null, updatedAt: 'version1', archived: false }] })
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/receptions\?/, url => {
+    const more = new URL(url, 'http://localhost').searchParams.has('beforeId')
+    return json({ receptions: [more ? second : first], hasMore: !more })
+  }])
+  routes.unshift([/\/v1\/reception-membership\/customers\//, (url, init) => {
+    if (init?.method === 'POST') { verified = true; return json(view(true)) }
+    return json(view(url.includes('cus_confirmed') || verified))
+  }])
+  mockApi(routes)
+  render(<ReceptionAdmin />)
+  expect(await screen.findByText('証明書確認済み')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'スタッフ確認待ちのみ' }))
+  fireEvent.click(await screen.findByRole('button', { name: /RCP-0008/ }))
+  expect(screen.queryByRole('button', { name: /RCP-0007/ })).not.toBeInTheDocument()
+  expect(screen.getByText('スタッフ確認待ち 1件')).toBeInTheDocument()
+  fireEvent.click(await screen.findByRole('button', { name: '確認・修正' }))
+  fireEvent.click(screen.getByRole('button', { name: '原本を確認して保存' }))
+  expect(await screen.findByText('スタッフ確認待ちのお客さまはいません。')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /RCP-0008/ })).not.toBeInTheDocument()
+})
+
+test('reports unavailable status instead of calling it confirmed or an empty pending list', async () => {
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/receptions\?/, () => json({ receptions: [RECEPTION], hasMore: false })])
+  routes.unshift([/\/v1\/reception-membership\/customers\//, () => json({ message: 'Field error' }, 503)])
+  mockApi(routes)
+  render(<ReceptionAdmin />)
+  expect(await screen.findByText('確認状況を取得できません')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'スタッフ確認待ちのみ' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('1名の証明書の確認状況を取得できませんでした')
+  expect(screen.queryByText('スタッフ確認待ちのお客さまはいません。')).not.toBeInTheDocument()
 })
