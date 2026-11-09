@@ -17,6 +17,11 @@ async function renderConnected() {
   await screen.findByRole('heading', { name: '利用コースを選ぶ' })
 }
 
+async function readCertificatePhoto() {
+  fireEvent.change(screen.getByLabelText('証明書 1 の写真'), { target: { files: [new File(['jpeg'], 'certificate.jpg', { type: 'image/jpeg' })] } })
+  await screen.findByRole('button', { name: '証明書 1 の有効期限' })
+}
+
 const next = () => fireEvent.click(screen.getByRole('button', { name: /次へ進む/ }))
 
 function chooseCourse(size: 1 | 2) {
@@ -344,7 +349,7 @@ test('requires staff to choose the existing certificate after choosing its dog',
   expect(screen.getByRole('alert')).toHaveTextContent('証明書')
   fireEvent.click(screen.getByRole('checkbox', { name: /混合ワクチン.*2027-01-01/ }))
   fireEvent.click(screen.getByRole('button', { name: 'この証明書を更新' }))
-  fireEvent.click(screen.getByRole('button', { name: '混合ワクチン の更新有効期限' }))
+  fireEvent.click(screen.getByRole('button', { name: '混合ワクチン の更新の有効期限' }))
   fireEvent.change(screen.getByRole('spinbutton', { name: '年' }), { target: { value: '2028' } })
   fireEvent.click(screen.getByRole('button', { name: '2028年1月1日' }))
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
@@ -357,6 +362,7 @@ test('requires staff to choose the existing certificate after choosing its dog',
 test('staff can enter a new certificate when confirming a pre-reception', async () => {
   let body: { reception?: { newCredentials?: { dogIndex: number; kind: string; label: string; expiresOn?: string; verified: boolean }[] } } | undefined
   const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-credentials\/extract$/, () => json({ issuedOn: '2026-01-10', expiresOn: '2027-01-10', expiryAbsent: true })])
   routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
   routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { body = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
   mockApi(routes)
@@ -364,24 +370,22 @@ test('staff can enter a new certificate when confirming a pre-reception', async 
   fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
   fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
   fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
-  fireEvent.click(await screen.findByRole('button', { name: '証明書を新規登録' }))
-  fireEvent.change(await screen.findByLabelText('証明書 1 の種類コード'), { target: { value: 'vaccination' } })
-  fireEvent.change(screen.getByLabelText('証明書 1 の名前'), { target: { value: '混合ワクチン' } })
-  fireEvent.click(screen.getByRole('button', { name: '証明書 1 の有効期限' }))
-  fireEvent.change(screen.getByRole('spinbutton', { name: '年' }), { target: { value: '2027' } })
-  for (let month = new Date().getMonth(); month > 0; month--) fireEvent.click(screen.getByRole('button', { name: '前の月' }))
-  fireEvent.click(screen.getByRole('button', { name: '2027年1月10日' }))
+  fireEvent.click(await screen.findByRole('button', { name: '証明書を追加する' }))
+  expect(screen.queryByLabelText('証明書 1 の種類コード')).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('証明書 1 の名前')).not.toBeInTheDocument()
+  await readCertificatePhoto()
   fireEvent.click(screen.getByLabelText('証明書を確認した'))
   await waitFor(() => expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeEnabled())
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   await screen.findByText('RCP-0007')
-  expect(body?.reception?.newCredentials).toEqual([{ dogIndex: 0, kind: 'vaccination', label: '混合ワクチン', expiresOn: '2027-01-10', verified: true }])
+  expect(body?.reception?.newCredentials).toEqual([{ dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', issuedOn: '2026-01-10', expiresOn: '2027-01-10', verified: true }])
 })
 
 test('stages direct staff certificate registration and retains the code if confirmation fails', async () => {
   let stages = 0
   let codeStoredAtConfirm = false
   const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-credentials\/extract$/, () => json({ issuedOn: '2026-01-10', expiresOn: '2027-01-10', expiryAbsent: true })])
   routes.unshift([/\/v1\/customers\?/, () => json({ customers: [] })])
   routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
   routes.unshift([/\/v1\/pre-receptions$/, (_url, init) => { if (init?.method === 'POST') { stages++; return json({ code: '123456' }, 201) }; return json({ preReceptions: [] }) }])
@@ -390,9 +394,8 @@ test('stages direct staff certificate registration and retains the code if confi
   selectStore({ id: 'tn_test', name: 'テスト店舗' })
   await renderConnected()
   chooseCourse(1); fillOwner(); next(); fillDog(); next()
-  fireEvent.click(await screen.findByRole('button', { name: '証明書を新規登録' }))
-  fireEvent.change(screen.getByLabelText('証明書 1 の種類コード'), { target: { value: 'vaccination' } })
-  fireEvent.change(screen.getByLabelText('証明書 1 の名前'), { target: { value: '混合ワクチン' } })
+  fireEvent.click(await screen.findByRole('button', { name: '証明書を追加する' }))
+  await readCertificatePhoto()
   screen.getAllByRole('checkbox').forEach(checkbox => { if (!(checkbox as HTMLInputElement).checked) fireEvent.click(checkbox) })
   await waitFor(() => expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeEnabled())
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))

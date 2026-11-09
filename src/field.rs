@@ -599,6 +599,31 @@ impl FieldClient {
         Ok(menu_items_from_draft(draft))
     }
 
+    pub async fn extract_credential_dates(
+        &self,
+        credentials: FieldCredentials<'_>,
+        photo: Vec<u8>,
+        content_type: &str,
+    ) -> Result<crate::credential_photo::CredentialDates, FieldError> {
+        let file = reqwest::multipart::Part::bytes(photo)
+            .file_name("certificate.jpg")
+            .mime_str(content_type)
+            .map_err(|error| FieldError::BadRequest(error.to_string()))?;
+        let form = reqwest::multipart::Form::new()
+            .part("file", file)
+            .text("schema", crate::credential_photo::ocr_schema().to_string());
+        let request = self
+            .authorized(
+                Method::POST,
+                "/v1/field/ocr/membership_registration/draft",
+                credentials,
+                OCR_TIMEOUT,
+            )
+            .multipart(form);
+        let draft: OcrDraft = Self::send(request).await?;
+        Ok(crate::credential_photo::from_fields(&draft.fields))
+    }
+
     fn authorized(
         &self,
         method: Method,

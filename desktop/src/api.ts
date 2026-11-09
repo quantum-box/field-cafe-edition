@@ -797,3 +797,18 @@ export const getCounterDay = (date: string, storeId = ''): Promise<CounterDay> =
 export const closeCounterDay = (body: { date: string; storeId: string; requestKey: string; countedCash: number; reason: string }): Promise<CounterDay> => request('/v1/counter/close', { method: 'POST', body: JSON.stringify(body) })
 
 export const fetchCounterOrders = (): Promise<{ orders: Order[] }> => request('/v1/counter/orders')
+
+export interface CredentialDates {
+  issuedOn: string | null
+  expiresOn: string | null
+  expiryAbsent: boolean
+}
+
+export function extractCredentialDates(photo: Blob, signal?: AbortSignal): Promise<CredentialDates> {
+  return request('/v1/reception-credentials/extract', {
+    method: 'POST',
+    body: photo,
+    headers: { 'Content-Type': photo.type || 'image/jpeg' },
+    signal,
+  })
+}
