@@ -618,7 +618,7 @@ export default function Reception({ initialCode = '' }: { initialCode?: string }
           <button type="button" className="credential-action credential-action-quiet" onClick={() => setCredentialUpdates(current => current.filter(entry => entry.id !== item.id))}>更新を取り消す</button>
         </fieldset>}</div>
       })}
-      {<><button type="button" className="credential-action" onClick={() => setNewCredentials(current => [...current, { draftId: crypto.randomUUID(), dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', verified: false }])} disabled={readingPhotos.size > 0}>証明書を追加する</button>
+      {<><button type="button" className="primary-button" onClick={() => setNewCredentials(current => [...current, { draftId: crypto.randomUUID(), dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', verified: false }])} disabled={readingPhotos.size > 0}>証明書を追加する</button>
         {newCredentials.map((item, index) => <div className="credential-card" key={item.draftId}>
           <label>対象の愛犬<ChoiceSelect label={`証明書 ${index + 1} の愛犬`} value={String(item.dogIndex)} onChange={value => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, dogIndex: Number(value), verified: false } : entry))} options={dogs.map((dog, dogIndex) => ({ value: String(dogIndex), label: dog.name }))} /></label>
           <CredentialPhoto label={`証明書 ${index + 1} `} dates={item} disabled={submitting || codeBusy}
