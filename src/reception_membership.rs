@@ -1,4 +1,4 @@
-//! Staff-only reads for membership reception. Field remains the source of truth.
+//! Staff-only operations for membership reception. Field remains the source of truth.
 use crate::gateway::{resolve_credentials, ApiError, AppState};
 use axum::{
     extract::{Path, State},
@@ -93,4 +93,83 @@ pub async fn customer(
         )
         .await?;
     Ok(Json(view))
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewCredentialRequest {
+    pub expected_updated_at: String,
+    pub issued_on: Option<String>,
+    pub expires_on: String,
+}
+
+pub async fn review_credential(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((customer_id, credential_id)): Path<(String, String)>,
+    Json(input): Json<ReviewCredentialRequest>,
+) -> Result<Json<MembershipView>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    if !state.config.field_credential_update_verified {
+        return Err(ApiError::not_configured(
+            "証明書の更新は現在利用できません。",
+        ));
+    }
+    if !customer_id.starts_with("cus_")
+        || [&customer_id, &credential_id].iter().any(|id| {
+            id.is_empty()
+                || id.len() > 64
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+        || input.expected_updated_at.is_empty()
+        || input.expected_updated_at.len() > 64
+        || input.expires_on.trim().is_empty()
+    {
+        return Err(ApiError::bad_request(
+            "証明書の入力内容を確認してください。",
+        ));
+    }
+    crate::reception_definition::validate_date(input.issued_on.as_deref())
+        .map_err(ApiError::bad_request)?;
+    crate::reception_definition::validate_date(Some(&input.expires_on))
+        .map_err(ApiError::bad_request)?;
+    let path = format!("/v1/erp/membership/customers/{customer_id}");
+    let view: MembershipView = state
+        .field
+        .request(Method::GET, &path, credentials.as_field(), None)
+        .await?;
+    let credential = view
+        .credentials
+        .iter()
+        .find(|item| item.id == credential_id && !item.archived)
+        .ok_or_else(|| ApiError::not_found("証明書が見つかりません。"))?;
+    let subjects: Vec<&str> = credential.subject_id.as_deref().into_iter().collect();
+    if subjects.iter().any(|id| {
+        !view
+            .subjects
+            .iter()
+            .any(|subject| subject.id == *id && !subject.archived)
+    }) {
+        return Err(ApiError::conflict(
+            "対象の愛犬の情報が変わりました。再読み込みしてください。",
+        ));
+    }
+    // Reject edits made since this staff member opened the certificate.
+    if credential.updated_at.as_deref() != Some(input.expected_updated_at.as_str()) {
+        return Err(ApiError::conflict(
+            "証明書の内容が変わりました。再読み込みしてください。",
+        ));
+    }
+    let _: serde_json::Value = state.field.request(Method::PUT,
+        &format!("/v1/erp/membership/credentials/{credential_id}"), credentials.as_field(),
+        Some(serde_json::json!({ "issuedOn": input.issued_on, "expiresOn": input.expires_on, "verified": true }))
+    ).await?;
+    Ok(Json(
+        state
+            .field
+            .request(Method::GET, &path, credentials.as_field(), None)
+            .await?,
+    ))
 }

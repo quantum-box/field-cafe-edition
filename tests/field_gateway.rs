@@ -45,6 +45,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
     let router = Router::new()
         .route("/v1/erp/membership/plans", get(stub_membership_plans))
         .route(
+            "/v1/erp/membership/credentials/{id}",
+            axum::routing::put(stub_review_registration),
+        )
+        .route(
             "/v1/erp/membership/customers/{customer_id}",
             get(stub_membership_customer),
         )
@@ -617,12 +621,26 @@ fn staff_headers(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
 }
 
 async fn call(address: SocketAddr, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    call_with_review(address, method, path, body, false).await
+}
+
+async fn call_with_review(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    enabled: bool,
+) -> (u16, Value) {
     let auth_address = start_auth_stub().await;
+    let mut config = RuntimeConfig::for_upstreams(
+        format!("http://{address}"),
+        format!("http://{auth_address}"),
+    );
+    config.field_credential_update_verified = enabled;
+    config.field_existing_credential_verified = enabled;
+    config.field_membership_replay_verified = enabled;
     let state = AppState::new(
-        RuntimeConfig::for_upstreams(
-            format!("http://{address}"),
-            format!("http://{auth_address}"),
-        ),
+        config,
         FieldClient::new(format!("http://{address}")).expect("client should build"),
         TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
         // メニューと注文は Field だけを使うので、データベースへは接続しない。
@@ -1354,7 +1372,7 @@ async fn stub_membership_customer(
     Json(
         json!({"customer":{"id":id}, "activePlan":{"id":"mpl_active", "name":"会員", "description":null, "active":true},
             "subjects":[{"id":"csj_dog", "subjectType":"dog", "name":"ポチ", "archived":false}],
-            "credentials":[{"id":"cred_1", "subjectId":"csj_dog", "kind":"vaccine", "label":"混合ワクチン", "issuedOn":"2026-01-01", "expiresOn":"2027-01-01", "verifiedAt":null, "archived":false, "note":"private"}]
+            "credentials":[{"id":"cred_1", "subjectId":"csj_dog", "kind":"vaccine", "label":"混合ワクチン", "issuedOn":"2026-01-01", "expiresOn":"2027-01-01", "verifiedAt":null, "updatedAt":"2026-11-10T00:00:00Z", "archived":false, "note":"private"}]
         }),
     )
 }
@@ -1504,4 +1522,81 @@ async fn counter_operations_forward_staff_identity_and_the_exact_retry_body() {
     assert_eq!(status, 200);
     let upstream = seen.recv().await.unwrap();
     assert_eq!(upstream.path, "/v1/storekit/counter-day");
+}
+
+async fn stub_review_registration(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        "/v1/erp/membership/credentials/cred_1",
+        body,
+    );
+    Json(json!({"id":"cred_1"}))
+}
+
+#[tokio::test]
+async fn staff_review_checks_version_and_customer_before_updating_only_dates() {
+    let (field, mut seen) = start_field_stub().await;
+    let path = "/v1/reception-membership/customers/cus_test/credentials/cred_1/review";
+    let input = json!({"expectedUpdatedAt":"2026-11-10T00:00:00Z", "issuedOn":"2026-11-10", "expiresOn":"2027-11-10"});
+    assert_eq!(
+        call_with_review(field, "POST", path, Some(input.clone()), false)
+            .await
+            .0,
+        503
+    );
+    assert!(seen.try_recv().is_err());
+    assert_eq!(
+        call_with_review(field, "POST", path, Some(input.clone()), true)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        seen.recv().await.unwrap().path,
+        "/v1/erp/membership/customers/cus_test"
+    );
+    let write = seen.recv().await.unwrap();
+    assert_eq!(write.operator_id.as_deref(), Some(OPERATOR_ID));
+    assert_eq!(write.path, "/v1/erp/membership/credentials/cred_1");
+    assert_eq!(
+        write.body,
+        json!({"issuedOn":"2026-11-10", "expiresOn":"2027-11-10", "verified":true})
+    );
+    assert_eq!(
+        seen.recv().await.unwrap().path,
+        "/v1/erp/membership/customers/cus_test"
+    );
+    let mut invalid = input.clone();
+    invalid["expiresOn"] = json!("2027-02-30");
+    assert_eq!(
+        call_with_review(field, "POST", path, Some(invalid), true)
+            .await
+            .0,
+        400
+    );
+    assert!(seen.try_recv().is_err());
+    let unknown = path.replace("cred_1", "cred_other_customer");
+    assert_eq!(
+        call_with_review(field, "POST", &unknown, Some(input.clone()), true)
+            .await
+            .0,
+        404
+    );
+    seen.recv().await.unwrap();
+    assert!(seen.try_recv().is_err());
+    let mut stale = input;
+    stale["expectedUpdatedAt"] = json!("stale");
+    assert_eq!(
+        call_with_review(field, "POST", path, Some(stale), true)
+            .await
+            .0,
+        409
+    );
+    seen.recv().await.unwrap();
+    assert!(seen.try_recv().is_err());
 }

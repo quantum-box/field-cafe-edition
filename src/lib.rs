@@ -108,6 +108,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             "/v1/reception-membership/customers/{customer_id}",
             get(reception_membership::customer),
         )
+        .route(
+            "/v1/reception-membership/customers/{customer_id}/credentials/{credential_id}/review",
+            post(reception_membership::review_credential),
+        )
         .route("/v1/postal-code-addresses", get(postal_address::search))
         .route(
             "/v1/receptions",

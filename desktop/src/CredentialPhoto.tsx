@@ -110,7 +110,7 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
     {reading && <p role="status">接種日と有効期限を確認しています。</p>}
     {error && <p className="step-error" role="alert">{error}</p>}
     {(manual || photo || dates.issuedOn || dates.expiresOn) && !reading && <div className="credential-photo-review">
-      <p>{manual ? '証明書を見ながら日付を入力してください。受付の最後にスタッフの目視確認が必要です。' : '読み取った日付を確認してください。'}</p>
+      <p>{manual ? '証明書を見ながら日付を入力してください。入力後はそのまま受付を進められます。スタッフが後から確認・修正します。' : '読み取った日付を確認してください。'}</p>
       <div className="credential-date-fields">
         <label>接種日{manual
           ? <input className="credential-manual-date" type="date" aria-label={`${label}の接種日`} disabled={disabled} value={dates.issuedOn ?? ''} onChange={event => onChange({ issuedOn: event.target.value || null, ...(expiryAbsent ? { expiresOn: anniversary(event.target.value) || null } : {}) })} />

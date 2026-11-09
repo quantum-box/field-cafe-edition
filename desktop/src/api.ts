@@ -763,6 +763,16 @@ export function fetchReceptionMembership(customerId: string, signal?: AbortSigna
   return request(`/v1/reception-membership/customers/${encodeURIComponent(customerId)}`, { signal })
 }
 
+export function reviewReceptionCredential(customerId: string, credentialId: string, input: {
+  expectedUpdatedAt: string
+  issuedOn: string | null
+  expiresOn: string
+}, signal?: AbortSignal): Promise<ReceptionMembershipView> {
+  return request(`/v1/reception-membership/customers/${encodeURIComponent(customerId)}/credentials/${encodeURIComponent(credentialId)}/review`, {
+    method: 'POST', body: JSON.stringify(input), signal,
+  })
+}
+
 /** One menu line read off a photo. Every field is a candidate to confirm. */
 export interface ExtractedMenuItem {
   name: string
