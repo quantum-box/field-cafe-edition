@@ -51,7 +51,7 @@ export default function MembershipSummary({ customerId, initiallyOpen = false }:
         return <li key={credential.id}><strong>{credential.label}</strong>{subject && <span> · {subject.name}</span>}
           <span> · 有効期限: {credential.expiresOn ?? '未登録'}</span>
           <span> · {credential.verifiedAt ? '確認済み' : 'スタッフ確認待ち'}</span>
-          {credential.updatedAt && <button type="button" className="secondary-button" disabled={saving} onClick={() => {
+          {credential.updatedAt && <button type="button" className="refresh-button" disabled={saving} onClick={() => {
             setEditing({ id: credential.id, expectedUpdatedAt: credential.updatedAt!, issuedOn: credential.issuedOn ?? '', expiresOn: credential.expiresOn ?? '' })
             setSaveError(null)
           }}>確認・修正</button>}
@@ -62,7 +62,7 @@ export default function MembershipSummary({ customerId, initiallyOpen = false }:
             <label>有効期限<input type="date" required value={editing.expiresOn} onChange={event => setEditing({ ...editing, expiresOn: event.target.value })} /></label>
             {saveError && <p role="alert">{saveError}</p>}
             <button type="button" className="primary-button" disabled={!editing.expiresOn || saving} onClick={() => void saveReview()}>{saving ? '保存しています…' : '原本を確認して保存'}</button>
-            <button type="button" className="secondary-button" onClick={() => { setEditing(null); setSaveError(null); setRetryCount(count => count + 1) }}>閉じて再読み込み</button>
+            <button type="button" className="refresh-button" onClick={() => { setEditing(null); setSaveError(null); setRetryCount(count => count + 1) }}>閉じて再読み込み</button>
           </fieldset>}
         </li>
       })}</ul>

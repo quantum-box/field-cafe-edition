@@ -78,7 +78,7 @@ export default function ReceptionAdmin() {
   }
 
   if (confirmingCode !== null) return <div className="reception-admin">
-    <button type="button" className="secondary-button" onClick={() => { setConfirmingCode(null); reload() }}>受付確認の一覧へ戻る</button>
+    <button type="button" className="refresh-button" onClick={() => { setConfirmingCode(null); reload() }}>受付確認の一覧へ戻る</button>
     <Reception key={confirmingCode} initialCode={confirmingCode} />
   </div>
 
@@ -100,18 +100,18 @@ export default function ReceptionAdmin() {
       <ul className="reception-admin-pending-list">{pending.map(item => <li key={item.code}>
         <div><strong>{item.owner.name}</strong><span>受付コード {item.code} · {item.dogs.map(dog => dog.name).join('・')} · {formatYen(item.totalAmount)}</span></div>
         {item.status === 'pending'
-          ? <button type="button" className="secondary-button" onClick={() => setConfirmingCode(item.code)}>受付内容を確認</button>
+          ? <button type="button" className="refresh-button" onClick={() => setConfirmingCode(item.code)}>受付内容を確認</button>
           : <span>受付結果を確認中</span>}
-        {item.status === 'uncertain' && <button type="button" className="secondary-button" disabled={recovering !== null} onClick={() => void recover(item.code)}>{recovering === item.code ? '復旧中…' : '受付結果を復旧'}</button>}
+        {item.status === 'uncertain' && <button type="button" className="refresh-button" disabled={recovering !== null} onClick={() => void recover(item.code)}>{recovering === item.code ? '復旧中…' : '受付結果を復旧'}</button>}
       </li>)}</ul>
     </section>
     <div className="reception-admin-toolbar">
       <form onSubmit={event => { event.preventDefault(); setSearch(query.trim()); setCursor(null); setSelected(null) }}>
         <label>受付日<input type="date" value={date} onChange={event => { setDate(event.target.value); setCursor(null); setSelected(null) }} /></label>
         <label>受付を検索<input value={query} placeholder="お名前・電話番号・受付番号" onChange={event => setQuery(event.target.value)} /></label>
-        <button type="submit" className="secondary-button">検索</button>
+        <button type="submit" className="refresh-button">検索</button>
       </form>
-      <button type="button" className="secondary-button" onClick={reload} disabled={loading}>最新に更新</button>
+      <button type="button" className="refresh-button" onClick={reload} disabled={loading}>最新に更新</button>
     </div>
     <div className="reception-admin-grid">
       <section className="record-panel" aria-labelledby="reception-list-title">
@@ -127,7 +127,7 @@ export default function ReceptionAdmin() {
             <small>受付内容・証明書を確認 →</small>
           </button>
         </li>)}</ul>
-        {hasMore && <button type="button" className="secondary-button" disabled={loading} onClick={() => {
+        {hasMore && <button type="button" className="refresh-button" disabled={loading} onClick={() => {
           const last = rows.at(-1)
           if (last) setCursor({ beforeReceivedAt: last.receivedAt, beforeId: last.receptionId })
         }}>さらに読み込む</button>}
