@@ -1,31 +1,35 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, expect, test } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, test, vi } from 'vitest'
 import OrderAppearanceSettings from './OrderAppearanceSettings'
-import { readOrderAppearance } from '../../shared/order-design'
+import { fetchOrderAppearance, putOrderAppearance } from './api'
 
-afterEach(() => { cleanup(); localStorage.clear() })
+vi.mock('./api', () => ({ fetchOrderAppearance: vi.fn(), putOrderAppearance: vi.fn() }))
+vi.mock('./auth/useCurrentStore', () => ({ useCurrentStore: () => ({ id: 'tenant-a' }) }))
+afterEach(() => { cleanup(); vi.resetAllMocks(); localStorage.clear() })
 
-test('staff can save each design from menu management', () => {
+test('loads server settings and saves the selected design with its revision', async () => {
+  localStorage.setItem('field-cafe.order-appearance.v1', JSON.stringify({ layout: 'large', palette: 'blue' }))
+  vi.mocked(fetchOrderAppearance).mockResolvedValue({ layout: 'cards', palette: 'forest', revision: 4 })
+  vi.mocked(putOrderAppearance).mockResolvedValue({ layout: 'list', palette: 'standard', revision: 5 })
   render(<OrderAppearanceSettings />)
-  expect(screen.getByText('モバイルオーダーの表示設定')).toBeInTheDocument()
-  for (const [name, layout, palette] of [
-    ['A 写真カード', 'cards', 'forest'], ['B コンパクト一覧', 'list', 'standard'],
-    ['C カテゴリ重視', 'categories', 'warm'], ['D 大きな文字', 'large', 'blue'],
-  ]) {
-    fireEvent.click(screen.getByRole('radio', { name: new RegExp(name), hidden: true }))
-    expect(readOrderAppearance()).toEqual({ layout, palette })
-  }
-  cleanup()
-  render(<OrderAppearanceSettings />)
-  expect(screen.getByLabelText('メニューの並び方')).toHaveValue('large')
-  expect(screen.getByLabelText('メニューの配色')).toHaveValue('blue')
+  await waitFor(() => expect(screen.getByRole('button', { name: '表示設定を保存' })).toBeEnabled())
+  expect(screen.getByLabelText('メニューの並び方')).toHaveValue('cards')
+  fireEvent.click(screen.getByRole('radio', { name: /B コンパクト一覧/, hidden: true }))
+  expect(putOrderAppearance).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '表示設定を保存' }))
+  await screen.findByText('表示設定を保存しました。')
+  expect(putOrderAppearance).toHaveBeenCalledWith({ layout: 'list', palette: 'standard', expectedRevision: 4 })
 })
 
-test('invalid saved settings use defaults and staff can adjust individual fields', () => {
-  localStorage.setItem('field-cafe.order-appearance.v1', '{broken')
+test('failed save is visible and keeps the draft for retry', async () => {
+  vi.mocked(fetchOrderAppearance).mockResolvedValue({ layout: 'cards', palette: 'forest', revision: 1 })
+  vi.mocked(putOrderAppearance).mockRejectedValue(new Error('conflict'))
   render(<OrderAppearanceSettings />)
-  expect(screen.getByLabelText('メニューの並び方')).toHaveValue('cards')
+  await waitFor(() => expect(screen.getByRole('button', { name: '表示設定を保存' })).toBeEnabled())
   fireEvent.change(screen.getByLabelText('メニューの配色'), { target: { value: 'warm' } })
-  expect(readOrderAppearance()).toEqual({ layout: 'cards', palette: 'warm' })
+  fireEvent.click(screen.getByRole('button', { name: '表示設定を保存' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('保存できませんでした')
+  expect(screen.getByLabelText('メニューの配色')).toHaveValue('warm')
+  expect(screen.queryByText('表示設定を保存しました。')).not.toBeInTheDocument()
 })

@@ -113,7 +113,7 @@ export function fieldOrderingBackend(
         const normalized = normalizeFieldMenu(response)
         for (const item of normalized.items) items.set(item.id, item)
         for (const category of normalized.categories) categories.set(category.id, category)
-        if (!envelope.products.has_more) return { categories: [...categories.values()], items: [...items.values()] }
+        if (!envelope.products.has_more) return { categories: [...categories.values()], items: [...items.values()], appearance: normalized.appearance }
       }
       throw new PublicOrderApiError(502, 'menu_too_large', 'メニューの全件を確認できませんでした。スタッフにお声がけください。')
     },

@@ -4,10 +4,11 @@ import '../../shared/order-design-picker.css'
 
 /** Staff-only display controls. Guest order screens only read these settings. */
 export default function OrderAppearanceSettings() {
-  const [appearance, setAppearance] = useOrderAppearance()
+  const [appearance, setAppearance, status] = useOrderAppearance(true)
   return (
     <details className="order-appearance">
       <summary>モバイルオーダーの表示設定</summary>
+      <fieldset disabled={status.loading || status.saving}>
       <div className="order-design-picker" role="radiogroup" aria-label="メニューのデザイン">
         {ORDER_DESIGN_PRESETS.map(preset => (
           <label key={preset.id} data-preset={preset.id} className={selectedOrderDesign(appearance) === preset.id ? 'is-selected' : undefined}>
@@ -29,8 +30,12 @@ export default function OrderAppearanceSettings() {
             <option value="standard">標準</option><option value="warm">ウォーム</option><option value="forest">フォレスト</option><option value="blue">ブルー</option>
           </select>
         </label>
-        <p>この端末に保存されます。</p>
+        <p>保存すると、すべての公開注文画面に同じデザインが反映されます。</p>
       </div>
+      </fieldset>
+      {status.error && <p role="alert">{status.error}</p>}
+      {status.saved && <p role="status">表示設定を保存しました。</p>}
+      <button type="button" disabled={status.loading || status.saving} onClick={() => void status.save()}>{status.saving ? '保存中…' : '表示設定を保存'}</button>
     </details>
   )
 }

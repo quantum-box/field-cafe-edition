@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { productQuantity, type Cart } from '@field-cafe/ordering'
 import { formatYen, type Menu, type MenuItem } from './api-contract'
 import {
-  DEFAULT_ORDER_APPEARANCE, readOrderAppearance, selectedOrderDesign,
+  normalizeOrderAppearance, selectedOrderDesign,
 } from '../../../../../shared/order-design'
 
 interface MenuStepProps {
+  appearance?: Menu['appearance']
   groups: Array<{ id: string; name: string; items: Menu['items'] }>
   cart: Cart
   error: string | null
@@ -16,9 +17,8 @@ interface MenuStepProps {
   onRemove: (item: MenuItem) => void
 }
 
-export function MenuStep({ groups, cart, error, loadingChoices, disabled, onAdd, onRemove, onEditCart }: MenuStepProps) {
-  const [appearance, setAppearance] = useState(DEFAULT_ORDER_APPEARANCE)
-  useEffect(() => { setAppearance(readOrderAppearance()) }, [])
+export function MenuStep({ appearance: configuredAppearance, groups, cart, error, loadingChoices, disabled, onAdd, onRemove, onEditCart }: MenuStepProps) {
+  const appearance = normalizeOrderAppearance(configuredAppearance)
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<string | null>(null)
   const normalize = (text: string) => text.normalize('NFKC').toLocaleLowerCase('ja')

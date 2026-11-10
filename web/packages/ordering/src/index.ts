@@ -27,6 +27,7 @@ export interface MenuItem {
 }
 
 export interface Menu {
+  appearance?: { layout: 'cards' | 'list' | 'categories' | 'large'; palette: 'standard' | 'warm' | 'forest' | 'blue' }
   categories: MenuCategory[]
   items: MenuItem[]
 }

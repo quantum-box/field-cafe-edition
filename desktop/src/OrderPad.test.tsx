@@ -600,11 +600,11 @@ test('starts the next guest order with no previous search filters', async () => 
 
 
 
-test('keeps earlier individually saved appearance settings', async () => {
+test('ignores device-specific appearance settings on the public screen', async () => {
   localStorage.setItem('field-cafe.order-appearance.v1', JSON.stringify({ layout: 'cards', palette: 'warm' }))
   mockPad()
   await renderPad()
-  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-design', 'custom')
+  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-design', 'a')
   expect(screen.queryByText('表示・文字サイズ')).not.toBeInTheDocument()
   expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
 })

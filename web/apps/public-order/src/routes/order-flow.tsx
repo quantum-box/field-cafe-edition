@@ -155,6 +155,27 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
     }
   }, [isKiosk, loadMenu, realtime])
 
+  useEffect(() => {
+    if (!sessionActive || !menu) return
+    let cancelled = false
+    let refreshing = false
+    const refreshAppearance = async () => {
+      if (refreshing) return
+      refreshing = true
+      try {
+        const latest = await getPublicMenu()
+        if (!cancelled) setMenu(current => current ? { ...current, appearance: latest.appearance } : current)
+      } catch {
+        // Keep the last server settings while temporarily offline.
+      } finally {
+        refreshing = false
+      }
+    }
+    window.addEventListener('focus', refreshAppearance)
+    const timer = window.setInterval(refreshAppearance, 30_000)
+    return () => { cancelled = true; window.removeEventListener('focus', refreshAppearance); window.clearInterval(timer) }
+  }, [sessionActive, !!menu])
+
   const clearLocalSession = useCallback((step: 'idle' | 'menu' = 'idle') => {
     setMenu(null)
     setState(resetOrderFlow(step))
@@ -377,6 +398,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
 
         {state.step === 'menu' && menu && (
           <MenuStep
+            appearance={menu?.appearance}
             groups={groups}
             cart={state.cart}
             error={state.error}

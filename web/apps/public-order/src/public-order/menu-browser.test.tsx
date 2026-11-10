@@ -57,10 +57,12 @@ it('matches hiragana queries and clears filters without changing the cart', () =
   expect(screen.getByRole('heading', { name: 'チーズケーキ' })).toBeInTheDocument()
 })
 
-it('uses saved appearance without exposing guest controls', () => {
+it('applies server appearance changes and ignores old device preferences', () => {
   localStorage.setItem('field-cafe.order-appearance.v1', JSON.stringify({ layout: 'large', palette: 'blue' }))
-  const { container } = render(<MenuStep {...props} />)
-  expect(container.querySelector('.menu-browser')).toHaveAttribute('data-design', 'd')
+  const { container, rerender } = render(<MenuStep {...props} appearance={{ layout: 'cards', palette: 'forest' }} />)
+  expect(container.querySelector('.menu-browser')).toHaveAttribute('data-design', 'a')
+  rerender(<MenuStep {...props} appearance={{ layout: 'list', palette: 'standard' }} />)
+  expect(container.querySelector('.menu-browser')).toHaveAttribute('data-design', 'b')
   expect(screen.queryByText('デザイン')).not.toBeInTheDocument()
   expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
   localStorage.clear()

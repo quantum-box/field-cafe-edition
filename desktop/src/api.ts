@@ -856,3 +856,15 @@ export function extractCredentialDates(photo: Blob, signal?: AbortSignal): Promi
     signal,
   })
 }
+
+export interface OrderAppearanceSettings {
+  layout: 'cards' | 'list' | 'categories' | 'large'
+  palette: 'standard' | 'warm' | 'forest' | 'blue'
+  revision: number
+}
+export function fetchOrderAppearance(signal?: AbortSignal): Promise<OrderAppearanceSettings> {
+  return request('/v1/order-appearance', { signal, cache: 'no-store' })
+}
+export function putOrderAppearance(settings: Omit<OrderAppearanceSettings, 'revision'> & { expectedRevision: number }): Promise<OrderAppearanceSettings> {
+  return request('/v1/order-appearance', { method: 'PUT', body: JSON.stringify(settings) })
+}
