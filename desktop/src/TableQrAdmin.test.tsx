@@ -12,7 +12,7 @@ vi.mock('./auth/useCurrentStore', () => ({ useCurrentStore: () => mocks.store })
 const entry = { id: `poe_${'1'.repeat(26)}`, storeId: 'bst_test', storeName: 'テスト店舗', tableName: '窓際', tableNumber: '5', mode: 'qr', enabled: true, requireStoreOrderingSettings: true }
 const visit = { active: true, visitId: 'b'.repeat(32), members: 2, pending: false, storeName: 'テスト店舗', tableName: '窓際' }
 beforeEach(() => { vi.resetAllMocks(); mocks.store = { id: 'tn_test', name: 'テスト店舗' }; mocks.list.mockResolvedValue([entry]); mocks.stores.mockResolvedValue([{ id: 'bst_test', name: '本店' }]); mocks.getSettings.mockResolvedValue(null); mocks.create.mockResolvedValue({ ...entry, publicToken: 'q'.repeat(32) }); mocks.inspect.mockResolvedValue(visit); mocks.end.mockResolvedValue({ ok: true }) })
-afterEach(cleanup)
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
 it('creates a printable QR without keeping the token in the list', async () => {
   render(<TableQrAdmin />)
   await screen.findByText('テスト店舗 · 窓際')
@@ -20,9 +20,9 @@ it('creates a printable QR without keeping the token in the list', async () => {
   fireEvent.change(screen.getByLabelText('卓名'), { target: { value: 'テラス' } })
   fireEvent.change(screen.getByLabelText('卓番号'), { target: { value: '8' } })
   fireEvent.click(screen.getByRole('button', { name: 'QRを発行' }))
-  expect(await screen.findByRole('button', { name: '印刷する' })).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: '印刷・PDF保存' })).toBeInTheDocument()
   expect(mocks.create).toHaveBeenCalledWith({ storeId: 'bst_test', tableName: 'テラス', tableNumber: '8' })
-  expect(screen.getByText(/この QR は今だけ表示/)).toBeInTheDocument()
+  expect(screen.getByText(/このQRは発行時だけ表示/)).toBeInTheDocument()
 })
 it('uses the selected entry ID and visit ID after explicit confirmation', async () => {
   render(<TableQrAdmin />)
@@ -60,7 +60,7 @@ it('requires confirmation before reissuing and displays the new QR', async () =>
   fireEvent.click(screen.getByRole('button', { name: '確認して再発行' }))
   expect(await screen.findByText(/古い QR は使えません/)).toBeInTheDocument()
   expect(mocks.maintain).toHaveBeenCalledWith(entry.id, 'reissue')
-  expect(screen.getByText(`https://cafe.test/o/${'z'.repeat(32)}`)).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: '注文画面を開く ↗' })).toHaveAttribute('href', `https://cafe.test/o/${'z'.repeat(32)}`)
 })
 it('requires confirmation before recovering a held QR', async () => {
   mocks.maintain.mockResolvedValue({ publicToken: 'r'.repeat(32) })
@@ -68,7 +68,7 @@ it('requires confirmation before recovering a held QR', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'QRの復旧' }))
   expect(mocks.maintain).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: '確認して復旧して再発行' }))
-  expect(await screen.findByRole('button', { name: '印刷する' })).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: '印刷・PDF保存' })).toBeInTheDocument()
   expect(mocks.maintain).toHaveBeenCalledWith(entry.id, 'recover')
 })
 
@@ -86,4 +86,24 @@ it('warns if an existing QR has no physical store association', async () => {
   mocks.list.mockResolvedValue([{ ...entry, storeId: null }])
   render(<TableQrAdmin />)
   expect(await screen.findByText(/物理店舗に紐付いていません/)).toBeInTheDocument()
+})
+
+it('downloads the issued table QR as a PNG without reissuing it', async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(callback => callback(new Blob(['qr'], { type: 'image/png' })))
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:table-qr')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  let downloaded: HTMLAnchorElement | undefined
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { downloaded = this })
+  render(<TableQrAdmin />)
+  await screen.findByRole('option', { name: '本店' })
+  fireEvent.change(screen.getByLabelText('店舗'), { target: { value: 'bst_test' } })
+  fireEvent.change(screen.getByLabelText('卓名'), { target: { value: '窓際' } })
+  fireEvent.change(screen.getByLabelText('卓番号'), { target: { value: '5' } })
+  fireEvent.click(screen.getByRole('button', { name: 'QRを発行' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'QR画像を保存' }))
+  expect(downloaded?.download).toBe('卓上QR-5.png')
+  expect(downloaded?.href).toBe('blob:table-qr')
+  expect(mocks.create).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('link', { name: '注文画面を開く ↗' })).toHaveAttribute('href', `https://cafe.test/o/${'q'.repeat(32)}`)
 })

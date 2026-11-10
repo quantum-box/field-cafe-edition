@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { QRCodeSVG } from 'qrcode.react'
+import { QRCodeCanvas } from 'qrcode.react'
 import { createTableQr, endTableVisitById, inspectTableVisitById, listPhysicalOrderStores, listTableQrs, maintainTableQr, tableQrUrl, type CreatedTableQr, type PhysicalOrderStore, type TableQr, type TableVisit } from './api'
 import { useCurrentStore } from './auth/useCurrentStore'
 import StoreOrderingSettingsEditor from './StoreOrderingSettingsEditor'
@@ -7,6 +7,7 @@ import StoreOrderingSettingsEditor from './StoreOrderingSettingsEditor'
 export default function TableQrAdmin() {
   const store = useCurrentStore()
   const generation = useRef(0)
+  const qrCanvas = useRef<HTMLCanvasElement>(null)
   const [entries, setEntries] = useState<TableQr[]>([])
   const [physicalStores, setPhysicalStores] = useState<PhysicalOrderStore[]>([])
   const [physicalStoreId, setPhysicalStoreId] = useState('')
@@ -41,6 +42,20 @@ export default function TableQrAdmin() {
       setCreated(entry); setEntries(items => [safeEntry, ...items]); setName(''); setNumber('')
     } catch (cause) { if (current === generation.current) setError(`発行結果を確認できませんでした。再操作の前に一覧を確認してください。${cause instanceof Error ? ` ${cause.message}` : ''}`) }
     finally { if (current === generation.current) setBusy(false) }
+  }
+  const saveQrImage = () => {
+    if (!created || !qrCanvas.current) return
+    const filename = `卓上QR-${created.tableNumber ?? created.tableName ?? 'テーブル'}.png`
+      .replace(/[\\/:*?"<>|]/g, '-')
+    qrCanvas.current.toBlob(blob => {
+      if (!blob) { setError('QR画像を保存できませんでした。もう一度お試しください。'); return }
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }, 'image/png')
   }
   const inspect = async (entry: TableQr) => {
     const current = generation.current
@@ -92,10 +107,25 @@ export default function TableQrAdmin() {
     </form>
     {physicalStoreId && <StoreOrderingSettingsEditor key={physicalStoreId} storeId={physicalStoreId} />}
     {error && <p role="alert" className="step-error">{error}</p>}{message && <p role="status">{message}</p>}
-    {created && <div className="qr-print-sheet"><h2>{created.storeName} · {created.tableName}</h2>
-      <QRCodeSVG value={tableQrUrl(created.publicToken)} size={256} level="M" title={`${created.tableName}の卓上QR`} />
-      <p>この QR は今だけ表示されます。印刷して卓に掲示してください。</p><p>{tableQrUrl(created.publicToken)}</p>
-      <button type="button" onClick={() => window.print()}>印刷する</button></div>}
+    {created && <section className="qr-export" aria-label="発行した卓上QR">
+      <div className="qr-export-actions">
+        <p>QRを保存して卓に掲示してください。このQRからの注文には卓番号が自動で設定されます。</p>
+        <div>
+          <button type="button" onClick={saveQrImage}>QR画像を保存</button>
+          <button type="button" onClick={() => window.print()}>印刷・PDF保存</button>
+          <a href={tableQrUrl(created.publicToken)} target="_blank" rel="noopener noreferrer">注文画面を開く ↗</a>
+        </div>
+        <small>このQRは発行時だけ表示されます。画面を閉じる前に保存してください。</small>
+      </div>
+      <div className="qr-print-sheet">
+        <p className="qr-store-name">{created.storeName}</p>
+        <h2>{created.tableName}</h2>
+        <p className="qr-table-number">テーブル {created.tableNumber}</p>
+        <QRCodeCanvas ref={qrCanvas} value={tableQrUrl(created.publicToken)} size={1024} marginSize={4} level="M" role="img" aria-label={`${created.tableName}の注文用QRコード`} />
+        <p className="qr-order-prompt">スマートフォンで読み取ってご注文ください</p>
+        <p className="qr-table-help">テーブル番号は自動で設定されます</p>
+      </div>
+    </section>}
     <h2>卓の一覧</h2><ul>{entries.map(entry => <li key={entry.id}>
       <strong>{entry.storeName} · {entry.tableName ?? entry.tableNumber ?? '卓'}</strong> {entry.enabled ? '有効' : '停止中'}
       {!entry.storeId && <p role="status">この QR は物理店舗に紐付いていません。利用を終了して停止し、店舗を選んで新しい QR を発行してください。</p>}
