@@ -96,7 +96,10 @@ pub async fn resolve_credentials(
     Ok(CallerCredentials {
         authorization: claim.authorization,
         operator_id: tenant.as_str().to_owned(),
-        platform_id: state.config.platform_id.clone(),
+        platform_id: tenant
+            .platform_id()
+            .map(str::to_owned)
+            .or_else(|| state.config.platform_id.clone()),
     })
 }
 
@@ -465,5 +468,46 @@ mod stock_tests {
     #[test]
     fn leaves_other_rejections_alone() {
         assert!(stock_shortage(&FieldError::BadRequest("Invalid coupon".to_owned())).is_none());
+    }
+}
+
+#[cfg(test)]
+mod platform_scope_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn uses_the_verified_tenants_platform_instead_of_the_deployment_default() {
+        use axum::{routing::get, Json, Router};
+        let tenant = "tn_01m71nq0zj85m6gjgefbfj46se";
+        let platform = "tn_01hjryxysgey07h5jz5wagqj0m";
+        let router = Router::new().route(
+            "/v1/auth/operators/by-user",
+            get(move || async move {
+                Json(serde_json::json!([{"id":tenant,"name":"Demo","platformId":platform}]))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let config = crate::config::RuntimeConfig {
+            platform_id: Some("tn_01hjjn348rn3t49zz6hvmfq67p".into()),
+            ..Default::default()
+        };
+        let state = AppState::new(
+            config,
+            crate::field::FieldClient::new("http://127.0.0.1:1".into()).unwrap(),
+            crate::auth::TachyonAuth::new(format!("http://{address}")).unwrap(),
+            crate::db::lazy("mysql://root@127.0.0.1:1/field_cafe").unwrap(),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer test-user".parse().unwrap());
+        headers.insert("x-operator-id", tenant.parse().unwrap());
+        for _ in 0..2 {
+            let credentials = resolve_credentials(&state, &headers).await.unwrap();
+            assert_eq!(credentials.as_field().operator_id, tenant);
+            assert_eq!(credentials.as_field().platform_id, Some(platform));
+            assert_eq!(credentials.as_field().authorization, "Bearer test-user");
+        }
+        server.abort();
     }
 }
