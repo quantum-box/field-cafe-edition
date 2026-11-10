@@ -749,6 +749,18 @@ export default function OrderPad({ channel }: OrderPadProps) {
             {lines.map((line) => {
               const choices = describeChoices(line)
               const label = choices ? `${line.item.name}（${choices}）` : line.item.name
+              const noteField = (
+                  <input
+                    className="order-line-note"
+                    aria-label={`${label} の備考`}
+                    maxLength={MAX_NOTE_LENGTH}
+                    value={line.line.note}
+                    placeholder="備考（例: 氷少なめ）"
+                    onChange={(event) =>
+                      updateCart((current) => setLineNote(current, line.key, event.target.value))
+                    }
+                  />
+              )
               return (
                 <li key={line.key}>
                   {!stepped && <MenuProductImage src={line.item.imageUrls?.[0] ?? imageUrlsByProduct[line.item.id]?.[0]} name={line.item.name} />}
@@ -776,16 +788,12 @@ export default function OrderPad({ channel }: OrderPadProps) {
                     </button>
                   </span>
                   <strong>{formatYen(line.amount)}</strong>
-                  <input
-                    className="order-line-note"
-                    aria-label={`${label} の備考`}
-                    maxLength={MAX_NOTE_LENGTH}
-                    value={line.line.note}
-                    placeholder="備考（例: 氷少なめ）"
-                    onChange={(event) =>
-                      updateCart((current) => setLineNote(current, line.key, event.target.value))
-                    }
-                  />
+                  {stepped ? noteField : (
+                    <details className="order-line-note-details">
+                      <summary>{line.line.note ? `備考：${line.line.note}` : '備考を追加（任意）'}</summary>
+                      {noteField}
+                    </details>
+                  )}
                 </li>
               )
             })}

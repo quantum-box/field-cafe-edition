@@ -196,3 +196,14 @@
   .mobile-order .order-actions { padding: 16px; }
   .mobile-order .confirmation-details .order-fields { grid-template-columns: 1fr; }
 }
+
+.mobile-order .order-line-note-details { grid-column: 2 / -1; min-width: 0; }
+.mobile-order .order-line-note-details summary { min-height: 44px; padding: 10px 0; color: var(--order-muted); font-size: .8125rem; cursor: pointer; overflow-wrap: anywhere; }
+.mobile-order .order-line-note-details .order-line-note { display: block; }
+@media (max-width: 600px) {
+  .mobile-order.is-confirming { padding-bottom: calc(180px + env(safe-area-inset-bottom)); }
+  .mobile-order .order-actions { position: fixed; z-index: 6; bottom: 0; left: 0; width: 100%; gap: 12px; padding: 14px 16px calc(14px + env(safe-area-inset-bottom)); border-top: 1px solid var(--order-border); border-radius: 0; background: var(--order-surface); box-shadow: 0 -4px 16px #172b340a; }
+  .mobile-order .order-total strong { font-size: 1.5rem; }
+  .mobile-order .order-line-note-details { grid-column: 1 / -1; }
+}
+.mobile-order .order-actions .primary-button:hover:not(:disabled) { background: var(--order-accent); filter: brightness(.94); }
