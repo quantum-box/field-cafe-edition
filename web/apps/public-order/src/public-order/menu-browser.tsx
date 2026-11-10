@@ -31,7 +31,7 @@ export function MenuStep({ groups, cart, error, loadingChoices, disabled, onAdd,
         <div>
           <h1 id="menu-title">メニューを選ぶ</h1>
         </div>
-        <p className="step-hint">お好きな一品を、ゆっくりどうぞ</p>
+        <p className="step-hint">商品を追加して、カートをご確認ください。</p>
       </div>
       {groups.length > 0 && <div className="menu-tools">
         <label className="menu-search"><span className="sr-only">商品を検索</span><input type="search" placeholder="商品名・キーワードで検索" value={query} onChange={event => setQuery(event.currentTarget.value)} />{query && <button type="button" onClick={() => setQuery('')} aria-label="検索をクリア">×</button>}</label>
@@ -39,7 +39,7 @@ export function MenuStep({ groups, cart, error, loadingChoices, disabled, onAdd,
           <button type="button" aria-pressed={category === null} onClick={() => setCategory(null)}>すべて</button>
           {groups.map(group => <button type="button" key={group.id} aria-pressed={category === group.id} onClick={() => setCategory(group.id)}>{group.name}</button>)}
         </nav>}
-        <p className="menu-result-count" role="status">{resultCount}品{query && `・「${query}」の検索結果`}{(category || query) && <button type="button" onClick={() => { setQuery(''); setCategory(null) }}>条件をクリア</button>}</p>
+        {(query || category) && <p className="menu-result-count" role="status">{resultCount}品{query && `・「${query}」の検索結果`}{(category || query) && <button type="button" onClick={() => { setQuery(''); setCategory(null) }}>条件をクリア</button>}</p>}
       </div>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {groups.length === 0 ? (

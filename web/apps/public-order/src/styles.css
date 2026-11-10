@@ -360,14 +360,14 @@ a { color: inherit; }
 .shared-order-panel input { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: white; }
 
 /* A compact café menu: the product and its price lead; controls stay reachable. */
-.order-page .order-header { margin-bottom: 32px; }
+.order-page .order-header { margin-bottom: 12px; padding-bottom: 10px; }
 .order-page .step-heading h1 { font-size: clamp(1.8rem, 6vw, 2.5rem); line-height: 1.2; }
-.order-page .step-heading { margin-bottom: 20px; }
-.menu-tools { position: sticky; top: 0; z-index: 3; padding: 12px 0 8px; background: #f4f0e8; }
+.order-page .step-heading { margin-bottom: 8px; gap: 6px; }
+.menu-tools { position: sticky; top: 0; z-index: 3; padding: 4px 0 6px; background: #f4f0e8; }
 .menu-search { display: flex; align-items: center; min-height: 48px; padding: 0 12px; border: 1px solid #a9bdb9; border-radius: 12px; background: white; }
 .menu-search input { min-width: 0; flex: 1; width: 100%; min-height: 48px; border: 0; background: transparent; color: var(--ink); font-size: 1rem; }
 .menu-search button { min-width: 44px; min-height: 44px; border: 0; background: transparent; color: var(--teal); font-size: 1.4rem; }
-.menu-categories { display: flex; gap: 8px; overflow-x: auto; padding: 12px 3px 6px; scrollbar-width: thin; }
+.menu-categories { display: flex; gap: 8px; overflow-x: auto; padding: 8px 3px 4px; scrollbar-width: thin; }
 .menu-categories button { flex-shrink: 0; min-height: 44px; padding: 8px 16px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-weight: 650; }
 .menu-categories button[aria-pressed="true"] { border-color: var(--teal); background: var(--teal); color: white; }
 .menu-result-count { margin: 6px 0; color: var(--muted); font-size: .8rem; }
@@ -432,3 +432,7 @@ textarea:focus-visible { outline: 3px solid #efa55c; outline-offset: 3px; }
 .menu-result-count button { margin-left: auto; padding: 4px 8px; border: 0; background: transparent; color: var(--teal); font-size: .875rem; text-decoration: underline; }
 @media (min-width: 800px) { .order-page .menu-list { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 359px) { .order-page .menu-list { grid-template-columns: 1fr; } }
+
+.order-page { padding-top: 12px; }
+.order-page #menu-title { font-size: 1.5rem; }
+.order-page .step-heading .step-hint { margin: 4px 0 0; }

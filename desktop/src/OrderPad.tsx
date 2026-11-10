@@ -529,7 +529,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         <p>
           {channel === 'staff'
             ? 'お客さまから伺った内容を入力します。お会計はカウンターです。'
-            : 'メニューを選んで注文すると、カウンターでお会計いただけます。'}
+            : 'お会計はカウンターでお願いします。'}
         </p>
           {!stepped && <details className="order-appearance">
             <summary>表示・文字サイズ</summary>
@@ -649,7 +649,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         </p>
       )}
 
-      {!stepped && <p className="order-result-count" role="status">{resultCount}品{query.trim() && ` · 「${query.trim()}」の検索結果`}{category && <button type="button" onClick={clearFilters}>条件をクリア</button>}</p>}
+      {!stepped && (query.trim() || category) && <p className="order-result-count" role="status">{resultCount}品{query.trim() && ` · 「${query.trim()}」の検索結果`}{category && <button type="button" onClick={clearFilters}>条件をクリア</button>}</p>}
       {visibleGroups.map((group) => (
         <section className="menu-group" key={group.id} aria-labelledby={`group-${group.id}`} data-order-group={group.id}>
           <h2 id={`group-${group.id}`}>{group.name}</h2>
