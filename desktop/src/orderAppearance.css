@@ -89,3 +89,55 @@
 .mobile-order .order-appearance[open] { grid-column: 1 / -1; grid-row: 3; width: 100%; }
 .mobile-order .order-feedback { position: fixed; z-index: 7; bottom: calc(86px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); width: calc(100% - 24px); max-width: 1000px; margin: 0; padding: 12px 48px 12px 16px; border-radius: 6px; }
 .order-feedback button { position: absolute; right: 4px; top: 4px; width: 40px; min-height: 40px; background: transparent; border: 0; font-size: 1.25rem; color: inherit; }
+
+/* A–D are complete layout presets, including navigation and touch controls. */
+.order-catalog, .order-products { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+.order-catalog:empty { display: none; }
+.mobile-order .order-catalog, .mobile-order .order-products { gap: 12px; }
+.mobile-order[data-palette='blue'] { --order-accent: #123cb9; --order-tint: #edf1ff; --order-surface: #fff; --order-border: #ccd3e5; }
+.mobile-order[data-design='a'] { --order-accent: #185137; }
+.mobile-order[data-design='b'] { --order-accent: #142b49; }
+.mobile-order[data-layout='list'] .menu-list { gap: 0; }
+.mobile-order[data-layout='list'] .menu-list > li { grid-template-columns: 72px minmax(0, 1fr) 120px; align-items: center; gap: 12px; padding: 14px 0; border-width: 0 0 1px; border-radius: 0; box-shadow: none; }
+.mobile-order[data-layout='list'] .menu-product-visual { grid-row: 1; border-radius: 6px; }
+.mobile-order[data-layout='list'] .menu-item-body { padding: 0; }
+.mobile-order[data-layout='list'] .menu-item-actions { grid-column: 3; grid-row: 1; width: 120px; }
+.mobile-order[data-layout='list'] .menu-item-actions.is-empty button { background: var(--order-surface); color: var(--order-accent); border-color: var(--order-accent); }
+.mobile-order[data-layout='list'] .order-category-nav button { border: 0; border-radius: 0; border-bottom: 2px solid transparent; }
+.mobile-order[data-layout='list'] .order-category-nav button[aria-pressed='true'] { background: var(--order-surface); color: var(--order-accent); border-bottom-color: var(--order-accent); }
+.mobile-order[data-layout='categories'] .order-catalog { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 10px; align-items: start; }
+.mobile-order[data-layout='categories'] .order-browse { display: contents; }
+.mobile-order[data-layout='categories'] .order-search-field { grid-column: 1 / -1; position: sticky; top: 0; z-index: 5; padding: 4px 0; background: var(--order-surface); }
+.mobile-order[data-layout='categories'] .order-search-field > svg { top: 19px; }
+.mobile-order[data-layout='categories'] .order-search-clear { top: 7px; }
+.mobile-order[data-layout='categories'] .order-category-nav { grid-column: 1; grid-row: 2; position: sticky; top: 68px; flex-direction: column; gap: 0; max-height: calc(100dvh - 160px); overflow-y: auto; padding: 0; }
+.mobile-order[data-layout='categories'] .order-category-nav button { display: flex; flex-direction: column; justify-content: center; gap: 3px; min-height: 60px; padding: 10px 4px; border: 0; border-left: 3px solid transparent; border-radius: 0; white-space: normal; font-size: .8125rem; background: transparent; }
+.mobile-order[data-layout='categories'] .order-category-nav button[aria-pressed='true'] { color: var(--order-accent); background: var(--order-tint); border-left-color: var(--order-accent); }
+.mobile-order[data-layout='categories'] .order-products { grid-column: 2; grid-row: 2; }
+.mobile-order[data-layout='categories'] .order-catalog:not(:has(.order-category-nav)) .order-products { grid-column: 1 / -1; }
+.mobile-order[data-layout='categories'] .menu-list > li { display: grid; grid-template-columns: minmax(76px, .8fr) minmax(0, 1fr); gap: 10px; padding: 10px; }
+.mobile-order[data-layout='categories'] .menu-product-visual { grid-row: span 2; height: 100%; aspect-ratio: auto; min-height: 110px; border-radius: 6px; }
+.mobile-order[data-layout='categories'] .menu-item-body { padding: 0; }
+.mobile-order[data-layout='categories'] .menu-item-body strong { font-size: .9375rem; }
+.mobile-order[data-layout='categories'] .menu-item-actions { grid-column: 2; margin: 0; width: 100%; align-self: end; }
+.mobile-order[data-layout='categories'] .menu-item-actions > span:not(.sr-only) { min-width: 20px; }
+.mobile-order[data-layout='categories'] .order-result-count { margin: 0; flex-wrap: wrap; }
+.mobile-order[data-layout='large'] .menu-list > li { grid-template-columns: 120px minmax(0, 1fr); padding: 16px 0; border-width: 0 0 1px; border-radius: 0; box-shadow: none; }
+.mobile-order[data-layout='large'] .menu-product-visual { min-height: 120px; }
+.mobile-order[data-layout='large'] .menu-item-body strong, .mobile-order[data-layout='large'] .menu-item-body em { font-size: 1.25rem; }
+.mobile-order[data-layout='large'] .menu-item-body small { font-size: 1rem; }
+.mobile-order[data-layout='large'] .menu-item-actions { width: 100%; }
+.mobile-order[data-layout='large'] .menu-item-actions button { width: 48px; height: 48px; font-size: 1.25rem; }
+.mobile-order[data-layout='large'] .menu-item-actions.is-empty button { width: 100%; font-size: 1.125rem; }
+.mobile-order[data-layout='large'] .order-category-nav button { border-radius: 6px; font-size: 1rem; }
+.mobile-order[data-layout='large'] .order-jump-bar { min-height: 68px; font-size: 1.125rem; }
+@media (max-width: 380px) {
+  .mobile-order[data-layout='list'] .menu-list > li { grid-template-columns: 64px minmax(0, 1fr); }
+  .mobile-order[data-layout='list'] .menu-product-visual { grid-row: span 2; }
+  .mobile-order[data-layout='list'] .menu-item-actions { grid-column: 2; grid-row: 2; }
+  .mobile-order[data-layout='categories'] .order-catalog { grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
+  .mobile-order[data-layout='categories'] .menu-item-actions { grid-column: 1 / -1; }
+  .mobile-order[data-layout='categories'] .menu-product-visual { grid-row: 1; min-height: 88px; }
+  .mobile-order[data-layout='large'] .menu-list > li { grid-template-columns: 104px minmax(0, 1fr); gap: 10px; }
+}
+.order-custom-design-note { color: var(--order-muted); font-size: .75rem; margin: 0 0 8px; }

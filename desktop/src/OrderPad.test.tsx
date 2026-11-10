@@ -622,3 +622,36 @@ test('starts the next guest order with no previous search filters', async () => 
   expect(await screen.findByRole('searchbox')).toHaveValue('')
   expect(screen.getByRole('button', { name: 'トースト を1つ追加' })).toBeInTheDocument()
 })
+
+test('switches all four designs without losing cart contents or search and persists the selected preset', async () => {
+  mockPad()
+  await renderPad()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await waitFor(() => expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1'))
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'らて' } })
+  for (const [name, design, layout, palette] of [
+    ['A 写真カード', 'a', 'cards', 'forest'],
+    ['B コンパクト一覧', 'b', 'list', 'standard'],
+    ['C カテゴリ重視', 'c', 'categories', 'warm'],
+    ['D 大きな文字', 'd', 'large', 'blue'],
+  ]) {
+    fireEvent.click(screen.getByRole('radio', { name: new RegExp(name), hidden: true }))
+    expect(document.querySelector('.mobile-order')).toHaveAttribute('data-design', design)
+    expect(document.querySelector('.mobile-order')).toHaveAttribute('data-layout', layout)
+    expect(document.querySelector('.mobile-order')).toHaveAttribute('data-palette', palette)
+    expect(screen.getByRole('searchbox')).toHaveValue('らて')
+    expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1')
+  }
+  cleanup()
+  render(<OrderPad channel="self" />)
+  await screen.findByRole('button', { name: 'カフェラテ を1つ追加' })
+  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-design', 'd')
+})
+
+test('keeps earlier individually saved appearance settings', async () => {
+  localStorage.setItem('field-cafe.order-appearance.v1', JSON.stringify({ layout: 'cards', palette: 'warm' }))
+  mockPad()
+  await renderPad()
+  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-design', 'custom')
+  expect(screen.getByLabelText('メニューの配色')).toHaveValue('warm')
+})

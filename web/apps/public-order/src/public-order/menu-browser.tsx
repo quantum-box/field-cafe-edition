@@ -1,6 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { productQuantity, type Cart } from '@field-cafe/ordering'
 import { formatYen, type Menu, type MenuItem } from './api-contract'
+import {
+  DEFAULT_ORDER_APPEARANCE, ORDER_DESIGN_PRESETS, readOrderAppearance,
+  saveOrderAppearance, selectedOrderDesign, type OrderAppearance,
+} from '../../../../../shared/order-design'
+import '../../../../../shared/order-design-picker.css'
 
 interface MenuStepProps {
   groups: Array<{ id: string; name: string; items: Menu['items'] }>
@@ -14,6 +19,12 @@ interface MenuStepProps {
 }
 
 export function MenuStep({ groups, cart, error, loadingChoices, disabled, onAdd, onRemove, onEditCart }: MenuStepProps) {
+  const [appearance, setAppearance] = useState(DEFAULT_ORDER_APPEARANCE)
+  useEffect(() => { setAppearance(readOrderAppearance()) }, [])
+  const changeAppearance = (next: OrderAppearance) => {
+    setAppearance(next)
+    saveOrderAppearance(next)
+  }
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<string | null>(null)
   const normalize = (text: string) => text.normalize('NFKC').toLocaleLowerCase('ja')
@@ -26,21 +37,37 @@ export function MenuStep({ groups, cart, error, loadingChoices, disabled, onAdd,
   }, [groups, query, category])
   const resultCount = filtered.reduce((sum, group) => sum + group.items.length, 0)
   return (
-    <section aria-labelledby="menu-title">
+    <section className="menu-browser" aria-labelledby="menu-title" data-layout={appearance.layout} data-palette={appearance.palette} data-design={selectedOrderDesign(appearance) ?? 'custom'}>
       <div className="step-heading">
         <div>
           <h1 id="menu-title">メニューを選ぶ</h1>
         </div>
         <p className="step-hint">商品を追加して、カートをご確認ください。</p>
+        <details className="menu-appearance">
+          <summary>デザイン</summary>
+          <div className="order-design-picker" role="radiogroup" aria-label="メニューのデザイン">
+            {ORDER_DESIGN_PRESETS.map(preset => (
+              <label key={preset.id} data-preset={preset.id} className={selectedOrderDesign(appearance) === preset.id ? 'is-selected' : undefined}>
+                  <input type="radio" name="order-design" checked={selectedOrderDesign(appearance) === preset.id}
+                    onChange={() => changeAppearance({ layout: preset.layout, palette: preset.palette })} />
+                  <strong>{preset.name}</strong><span>{preset.description}</span>
+                </label>
+            ))}
+          </div>
+          <p>この端末に保存されます。</p>
+        </details>
       </div>
+      <div className="menu-browser-catalog">
       {groups.length > 0 && <div className="menu-tools">
         <label className="menu-search"><span className="sr-only">商品を検索</span><input type="search" placeholder="商品名・キーワードで検索" value={query} onChange={event => setQuery(event.currentTarget.value)} />{query && <button type="button" onClick={() => setQuery('')} aria-label="検索をクリア">×</button>}</label>
         {groups.length > 1 && <nav className="menu-categories" aria-label="メニューのカテゴリ">
           <button type="button" aria-pressed={category === null} onClick={() => setCategory(null)}>すべて</button>
           {groups.map(group => <button type="button" key={group.id} aria-pressed={category === group.id} onClick={() => setCategory(group.id)}>{group.name}</button>)}
         </nav>}
-        {(query || category) && <p className="menu-result-count" role="status">{resultCount}品{query && `・「${query}」の検索結果`}{(category || query) && <button type="button" onClick={() => { setQuery(''); setCategory(null) }}>条件をクリア</button>}</p>}
+
       </div>}
+      <div className="menu-browser-products">
+        {(query || category) && <p className="menu-result-count" role="status">{resultCount}品{query && `・「${query}」の検索結果`}{(category || query) && <button type="button" onClick={() => { setQuery(''); setCategory(null) }}>条件をクリア</button>}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {groups.length === 0 ? (
         <div className="message-card"><p>現在、注文できるメニューがありません。</p></div>
@@ -91,6 +118,8 @@ export function MenuStep({ groups, cart, error, loadingChoices, disabled, onAdd,
           ))}
         </div>
       )}
+      </div>
+      </div>
     </section>
   )
 }

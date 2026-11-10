@@ -56,3 +56,17 @@ it('matches hiragana queries and clears filters without changing the cart', () =
   fireEvent.click(screen.getByRole('button', { name: '条件をクリア' }))
   expect(screen.getByRole('heading', { name: 'チーズケーキ' })).toBeInTheDocument()
 })
+
+it('switches the four design presets and restores the selected design on remount', () => {
+  localStorage.clear()
+  const { container, unmount } = render(<MenuStep {...props} cart={changeLineQuantity({}, 'coffee', 2)} />)
+  for (const [name, design] of [['A 写真カード', 'a'], ['B コンパクト一覧', 'b'], ['C カテゴリ重視', 'c'], ['D 大きな文字', 'd']]) {
+    fireEvent.click(screen.getByRole('radio', { name: new RegExp(name), hidden: true }))
+    expect(container.querySelector('.menu-browser')).toHaveAttribute('data-design', design)
+    expect(screen.getByRole('button', { name: 'カフェラテを1つ減らす' })).toBeEnabled()
+  }
+  unmount()
+  const next = render(<MenuStep {...props} />)
+  expect(next.container.querySelector('.menu-browser')).toHaveAttribute('data-design', 'd')
+  localStorage.clear()
+})
