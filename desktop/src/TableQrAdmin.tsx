@@ -121,7 +121,7 @@ export default function TableQrAdmin() {
         <p className="qr-store-name">{created.storeName}</p>
         <h2>{created.tableName}</h2>
         <p className="qr-table-number">テーブル {created.tableNumber}</p>
-        <QRCodeCanvas ref={qrCanvas} value={tableQrUrl(created.publicToken)} size={1024} marginSize={4} level="M" role="img" aria-label={`${created.tableName}の注文用QRコード`} />
+        <QRCodeCanvas ref={qrCanvas} value={tableQrUrl(created.publicToken)} size={1024} style={{ width: '100%', maxWidth: 256, height: 'auto' }} marginSize={4} level="M" role="img" aria-label={`${created.tableName}の注文用QRコード`} />
         <p className="qr-order-prompt">スマートフォンで読み取ってご注文ください</p>
         <p className="qr-table-help">テーブル番号は自動で設定されます</p>
       </div>
