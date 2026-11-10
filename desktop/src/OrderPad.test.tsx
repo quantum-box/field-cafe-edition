@@ -608,3 +608,11 @@ test('ignores device-specific appearance settings on the public screen', async (
   expect(screen.queryByText('表示・文字サイズ')).not.toBeInTheDocument()
   expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
 })
+
+
+test('uses the registered product photo when the storefront omits image URLs', async () => {
+  mockPad([[/\/v1\/menu\/items$/, () => json({ items: [{ id: 'prod_latte', storefrontProductId: 'pd_latte', name: 'カフェラテ', price: 560, category: 'ドリンク', imageUrls: ['https://images.example/latte.png'] }] })]])
+  await renderPad()
+  const image = await screen.findByRole('img', { name: 'カフェラテ' })
+  expect(image).toHaveAttribute('src', 'https://images.example/latte.png')
+})

@@ -101,6 +101,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const productNames = useRef<Record<string, string>>({})
   // Field の注文用カタログはカテゴリを持たないことがある。メニュー管理のカテゴリを
   // 商品ごとに引いておき、見出しに使う。
+  const [imageUrlsByProduct, setImageUrlsByProduct] = useState<Record<string, string[]>>({})
   const [categoryByProduct, setCategoryByProduct] = useState<Record<string, string>>({})
   const [query, setQuery] = useState('')
   const [appearance] = useOrderAppearance()
@@ -188,11 +189,14 @@ export default function OrderPad({ channel }: OrderPadProps) {
         const admin = await fetchMenuItems(signal)
         if (signal?.aborted || version !== menuVersion.current) return
         const byProduct: Record<string, string> = {}
+        const images: Record<string, string[]> = {}
         for (const entry of admin) {
+          if (entry.storefrontProductId && entry.imageUrls?.length) images[entry.storefrontProductId] = entry.imageUrls
           const name = entry.category?.trim()
           if (entry.storefrontProductId && name) byProduct[entry.storefrontProductId] = name
         }
         setCategoryByProduct(byProduct)
+        setImageUrlsByProduct(images)
       } catch {
         // カテゴリが引けなくても注文はできる。見出しが「その他」にまとまるだけ。
       }
@@ -646,7 +650,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
                 <li key={item.id} className={[quantity > 0 ? 'is-chosen' : '', soldOutIds.has(item.id) ? 'is-unavailable' : ''].join(' ').trim()}>
                   {stepped
                     ? item.imageUrls?.[0] && <img className="menu-product-image" src={item.imageUrls[0]} alt={item.name} loading="lazy" />
-                    : <MenuProductImage src={item.imageUrls?.[0]} name={item.name} />}
+                    : <MenuProductImage src={item.imageUrls?.[0] ?? imageUrlsByProduct[item.id]?.[0]} name={item.name} />}
 
                   <div className="menu-item-body">
                     <strong>{item.name}</strong>
