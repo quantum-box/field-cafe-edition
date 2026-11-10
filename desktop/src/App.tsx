@@ -1,4 +1,5 @@
 import type { MouseEvent } from 'react'
+import { ChevronDown, Home as HomeIcon, QrCode, Store } from 'lucide-react'
 import CustomerAdmin from './CustomerAdmin'
 import Home from './Home'
 import MenuAdmin from './MenuAdmin'
@@ -13,7 +14,6 @@ import { useChooseStore } from './auth/storeSelection'
 import {
   GUEST_VIEWS,
   isGuestView,
-  STAFF_VIEWS,
   useView,
   viewPath,
   VIEW_TITLES,
@@ -69,6 +69,7 @@ export default function App() {
     if (event.button !== 0) return
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
+    event.currentTarget.closest('details')?.removeAttribute('open')
     go(next)
   }
 
@@ -102,33 +103,86 @@ export default function App() {
     </a>
   )
 
+  const navGroup = (label: string, entries: View[]) => (
+    <details className="admin-nav-group" name="admin-navigation">
+      <summary className={entries.includes(view) ? 'is-selected' : ''}>
+        {label}
+        <ChevronDown size={15} aria-hidden="true" />
+      </summary>
+      <div className="admin-nav-menu">{entries.map(staffTab)}</div>
+    </details>
+  )
+
   return (
-    <div className="app-shell">
+    <div className="app-shell admin-shell">
       <header className="app-header">
-        <div className="brand-lockup">
+        <a
+          className="admin-brand"
+          href={viewPath('home')}
+          onClick={follow('home')}
+        >
           <span className="brand-mark" aria-hidden="true">
             F
           </span>
-          <div>
-            <strong>Field Cafe Edition</strong>
-            <span>{store?.name}</span>
-            <button type="button" className="store-switch" onClick={chooseStore}>
-              店舗を切り替え
-            </button>
-          </div>
-        </div>
+          <strong>Field Cafe Edition</strong>
+        </a>
+        <button
+          type="button"
+          className="admin-store"
+          aria-label="店舗を切り替え"
+          onClick={chooseStore}
+        >
+          <Store size={17} aria-hidden="true" />
+          <span>{store?.name ?? '店舗を選択'}</span>
+          <ChevronDown size={14} aria-hidden="true" />
+        </button>
         <nav className="view-switch" aria-label="画面の切り替え">
-          <p className="view-group">
-            <span>スタッフ</span>
-            {STAFF_VIEWS.map(staffTab)}
-          </p>
-          <p className="view-group">
-            <span>お客さまへ渡す</span>
-            {GUEST_VIEWS.map(guestTab)}
-          </p>
+          <a
+            className={`admin-home-link${view === 'home' ? ' is-selected' : ''}`}
+            href={viewPath('home')}
+            onClick={follow('home')}
+            aria-label="ホーム"
+          >
+            <HomeIcon size={18} aria-hidden="true" />
+          </a>
+          {navGroup('注文', ['staff-order', 'queue', 'kitchen'])}
+          {staffTab('cashier')}
+          {staffTab('menu')}
+          {staffTab('table-qrs')}
+          {staffTab('customers')}
+          {navGroup('受付', ['reception-review'])}
+          <details
+            className="admin-nav-group admin-guest-nav"
+            name="admin-navigation"
+          >
+            <summary>
+              お客さま用
+              <ChevronDown size={15} aria-hidden="true" />
+            </summary>
+            <div className="admin-nav-menu">{GUEST_VIEWS.map(guestTab)}</div>
+          </details>
         </nav>
       </header>
-
+      <div className="admin-breadcrumb" aria-label="パンくず">
+        <a href={viewPath('home')} onClick={follow('home')}>
+          ホーム
+        </a>
+        {view !== 'home' && (
+          <>
+            <span aria-hidden="true">/</span>
+            <span>
+              {view === 'table-qrs' ? (
+                <>
+                  <QrCode size={14} aria-hidden="true" />
+                  卓上QR
+                </>
+              ) : (
+                VIEW_TITLES[view]
+              )}
+            </span>
+          </>
+        )}
+      </div>
       <main className="app-main">
         {view === 'home' && <Home onOpen={go} />}
         {view === 'staff-order' && <OrderPad channel="staff" />}
