@@ -109,9 +109,11 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [activeGroup, setActiveGroup] = useState<string | null>(null)
   const summaryRef = useRef<HTMLElement>(null)
   // スタッフの入力は「席・お客さま → メニュー → 確認」の3段階に分ける。
-  // お客さま自身のスマホ（self）は従来どおり1画面。
+  // お客さまの画面は「メニュー → 確認」の2段階。
   const stepped = channel === 'staff'
-  const [step, setStep] = useState<'guest' | 'menu' | 'confirm'>(restored?.step ?? 'guest')
+  const [step, setStep] = useState<'guest' | 'menu' | 'confirm'>(() =>
+    channel === 'staff' ? restored?.step ?? 'guest' : restored?.step === 'confirm' ? 'confirm' : 'menu',
+  )
 
   useEffect(() => {
     if (placed) return
@@ -143,7 +145,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setApplyMealVoucher(true)
     setSelections({})
     setSelectionsChecked(true)
-    setStep('guest')
+    setStep(channel === 'staff' ? 'guest' : 'menu')
     setRestoredNotice(false)
     startNewSession()
   }
@@ -151,6 +153,10 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setStep(next)
     window.scrollTo?.({ top: 0 })
   }
+
+  useEffect(() => {
+    if (step === 'confirm') summaryRef.current?.focus({ preventScroll: true })
+  }, [step])
 
   const loadMenu = useCallback(async (signal?: AbortSignal) => {
     const version = ++menuVersion.current
@@ -377,7 +383,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     clearFilters()
     startNewSession()
     setPlaced(null)
-    setStep('guest')
+    setStep(channel === 'staff' ? 'guest' : 'menu')
     setTableNumber('')
     setCustomerName('')
     setGuests({})
@@ -528,7 +534,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
       <section className="page-intro">
         <div>
           <p className="section-code">{channel === 'staff' ? 'Staff order entry' : 'Mobile order'}</p>
-          <h1>{channel === 'staff' ? '注文を入力する' : 'ご注文'}</h1>
+          <h1>{channel === 'staff' ? '注文を入力する' : step === 'confirm' ? '注文内容の確認' : 'ご注文'}</h1>
         </div>
         <p>
           {channel === 'staff'
@@ -574,7 +580,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
       )}
 
       <div className="order-catalog">
-      {menu && items.length > 0 && (!stepped || step === 'menu') && (
+      {menu && items.length > 0 && step === 'menu' && (
         <div className="order-browse">
           <div className="order-search-field">
           {!stepped && <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>}
@@ -606,7 +612,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
           )}
         </div>
       )}
-      {(!stepped || step === 'menu') && (<div className="order-products">
+      {step === 'menu' && (<div className="order-products">
       {stepped && (
         <p className="order-guest-chip">
           {guestSummary} <button type="button" onClick={() => goTo('guest')}>変更</button>
@@ -698,7 +704,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         <button
           type="button"
           className={`order-jump-bar${stepped ? ' is-stepped' : ''}`}
-          onClick={() => (stepped ? goTo('confirm') : (() => { summaryRef.current?.scrollIntoView?.({ block: 'start' }); summaryRef.current?.focus({ preventScroll: true }) })())}
+          onClick={() => goTo('confirm')}
         >
           <strong>{`${count}点 · ${formatYen(total)}`}</strong>
           <span>{stepped ? '確認へ →' : 'カートを確認 →'}</span>
@@ -707,7 +713,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
       </div>)}
       </div>
 
-      {(!stepped || step === 'confirm') && (
+      {step === 'confirm' && (
       <section className="order-summary" aria-labelledby="order-summary-title" ref={summaryRef} tabIndex={-1}>
         <h2 id="order-summary-title">ご注文内容</h2>
         {stepped && (
@@ -716,7 +722,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
           </p>
         )}
         {/* 戻した下書きの価格を確かめられなかったときも、確認画面で理由と再読み込みを出す。 */}
-        {stepped && menuError && (
+        {menuError && (
           <p className="step-error" role="alert">
             {menuError}{' '}
             <button type="button" className="retry-api" onClick={() => void loadMenu()}>
@@ -783,7 +789,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         {!stepped && guestFields}
 
 
-        {stepped && submitError && (
+        {submitError && (
           <p className="step-error" role="alert">
             {submitError}
           </p>
@@ -804,11 +810,9 @@ export default function OrderPad({ channel }: OrderPadProps) {
             <span aria-hidden="true">→</span>
           </button>
         </footer>
-        {stepped && (
-          <button type="button" className="back-button" onClick={() => goTo('menu')}>
-            ← メニューに戻る
-          </button>
-        )}
+        <button type="button" className="back-button" onClick={() => goTo('menu')} disabled={submitting}>
+          ← メニューに戻る
+        </button>
       </section>
       )}
 
