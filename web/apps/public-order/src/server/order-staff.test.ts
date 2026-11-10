@@ -28,7 +28,7 @@ it('requires Field to verify staff access and QR ownership before inspecting a v
   const [, init] = mocks.resolve.mock.calls[0]
   expect(init.headers.get('Authorization')).toBe('Bearer staff-user-token')
   expect(init.headers.get('x-operator-id')).toBe('tn_store')
-  expect(init.headers.get('x-platform-id')).toBe('tn_platform')
+  expect(init.headers.has('x-platform-id')).toBe(false)
   expect(mocks.control).toHaveBeenCalledWith(expect.stringMatching(/^[a-f0-9]{64}$/u), 'inspect')
   const result = await response.json() as { members: number }
   expect(result.members).toBe(2)
