@@ -2,10 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { productQuantity, type Cart } from '@field-cafe/ordering'
 import { formatYen, type Menu, type MenuItem } from './api-contract'
 import {
-  DEFAULT_ORDER_APPEARANCE, ORDER_DESIGN_PRESETS, readOrderAppearance,
-  saveOrderAppearance, selectedOrderDesign, type OrderAppearance,
+  DEFAULT_ORDER_APPEARANCE, readOrderAppearance, selectedOrderDesign,
 } from '../../../../../shared/order-design'
-import '../../../../../shared/order-design-picker.css'
 
 interface MenuStepProps {
   groups: Array<{ id: string; name: string; items: Menu['items'] }>
@@ -21,10 +19,6 @@ interface MenuStepProps {
 export function MenuStep({ groups, cart, error, loadingChoices, disabled, onAdd, onRemove, onEditCart }: MenuStepProps) {
   const [appearance, setAppearance] = useState(DEFAULT_ORDER_APPEARANCE)
   useEffect(() => { setAppearance(readOrderAppearance()) }, [])
-  const changeAppearance = (next: OrderAppearance) => {
-    setAppearance(next)
-    saveOrderAppearance(next)
-  }
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<string | null>(null)
   const normalize = (text: string) => text.normalize('NFKC').toLocaleLowerCase('ja')
@@ -43,19 +37,7 @@ export function MenuStep({ groups, cart, error, loadingChoices, disabled, onAdd,
           <h1 id="menu-title">メニューを選ぶ</h1>
         </div>
         <p className="step-hint">商品を追加して、カートをご確認ください。</p>
-        <details className="menu-appearance">
-          <summary>デザイン</summary>
-          <div className="order-design-picker" role="radiogroup" aria-label="メニューのデザイン">
-            {ORDER_DESIGN_PRESETS.map(preset => (
-              <label key={preset.id} data-preset={preset.id} className={selectedOrderDesign(appearance) === preset.id ? 'is-selected' : undefined}>
-                  <input type="radio" name="order-design" checked={selectedOrderDesign(appearance) === preset.id}
-                    onChange={() => changeAppearance({ layout: preset.layout, palette: preset.palette })} />
-                  <strong>{preset.name}</strong><span>{preset.description}</span>
-                </label>
-            ))}
-          </div>
-          <p>この端末に保存されます。</p>
-        </details>
+
       </div>
       <div className="menu-browser-catalog">
       {groups.length > 0 && <div className="menu-tools">
