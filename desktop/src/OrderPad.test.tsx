@@ -110,6 +110,7 @@ test('a product removed from the refreshed menu remains visible and blocks check
   menu = { ...MENU, items: MENU.items.filter(item => item.id !== 'pd_latte') }
   // 別の画面から戻ると読み直す。
   document.dispatchEvent(new Event('visibilitychange'))
+  await toGuestConfirm()
   const warning = await screen.findByRole('alert')
   expect(warning).toHaveTextContent('販売が終了した商品があります')
   expect(warning).toHaveTextContent('カフェラテ')
@@ -123,6 +124,7 @@ test('an item sold out after being added cannot be submitted', async () => {
   const fetchMock = mockPad([[/\/v1\/menu\/products\/pd_latte\/availability$/, () => json({ soldOut: ++calls > 2 })]])
   await renderPad()
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toGuestConfirm()
   await waitFor(() => expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeEnabled())
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
   await waitFor(() => expect(screen.getAllByRole('alert').map((alert) => alert.textContent).join('')).toContain('売切れになった商品'))
@@ -146,6 +148,11 @@ async function renderPad(channel: 'self' | 'staff' = 'self') {
   // スタッフは「席・お客さま」から始まる。
   if (channel === 'staff') await screen.findByRole('heading', { name: /席・お客さま/ })
   else await screen.findByText('カフェラテ')
+}
+
+async function toGuestConfirm() {
+  fireEvent.click(await screen.findByRole('button', { name: /カートを確認/ }))
+  await screen.findByRole('heading', { name: '注文内容の確認' })
 }
 
 /** スタッフの手順: 席・お客さま → メニュー。 */
@@ -237,7 +244,7 @@ test('groups the menu the way Field ordered it and keeps loose items visible', a
   await renderPad()
 
   const headings = screen.getAllByRole('heading', { level: 2 }).map((node) => node.textContent)
-  expect(headings).toEqual(['ドリンク', 'フード', 'その他', 'ご注文内容'])
+  expect(headings).toEqual(['ドリンク', 'フード', 'その他'])
   expect(screen.getByText('本日のスープ')).toBeInTheDocument()
 })
 
@@ -248,11 +255,10 @@ test('keeps a running total as items are added and removed', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
   fireEvent.click(await screen.findByRole('button', { name: 'カフェラテ を1つ追加' }))
   fireEvent.click(screen.getByRole('button', { name: 'トースト を1つ追加' }))
-  expect(await screen.findByText('1,540円')).toBeInTheDocument()
-  expect(screen.getByText('3点')).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: /カートを確認/ })).toHaveTextContent('3点 · 1,540円')
 
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ減らす' }))
-  expect(screen.getByText('980円')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /カートを確認/ })).toHaveTextContent('980円')
 })
 
 test('sends the selection to the API and shows the issued order number', async () => {
@@ -261,6 +267,7 @@ test('sends the selection to the API and shows the issued order number', async (
 
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
   await screen.findByText('560円')
+  await toGuestConfirm()
   fireEvent.change(screen.getByLabelText(/テーブル番号/), { target: { value: '12' } })
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
 
@@ -592,6 +599,7 @@ test('starts the next guest order with no previous search filters', async () => 
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'らて' } })
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
   await waitFor(() => expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1'))
+  await toGuestConfirm()
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
   fireEvent.click(await screen.findByRole('button', { name: 'はじめの画面へ戻る' }))
   expect(await screen.findByRole('searchbox')).toHaveValue('')
@@ -615,4 +623,20 @@ test('uses the registered product photo when the storefront omits image URLs', a
   await renderPad()
   const image = await screen.findByRole('img', { name: 'カフェラテ' })
   expect(image).toHaveAttribute('src', 'https://images.example/latte.png')
+})
+
+
+test('guest confirmation is a separate screen and returning preserves search and cart', async () => {
+  mockPad()
+  await renderPad()
+  expect(screen.queryByRole('heading', { name: 'ご注文内容' })).not.toBeInTheDocument()
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'ラテ' } })
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toGuestConfirm()
+  expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'カフェラテ を1つ追加' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /この内容で注文する/ })).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: /メニューに戻る/ }))
+  expect(screen.getByRole('searchbox')).toHaveValue('ラテ')
+  expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1')
 })
