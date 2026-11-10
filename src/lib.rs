@@ -26,6 +26,7 @@ pub mod field;
 pub mod gateway;
 pub mod limits;
 pub mod menu;
+pub mod order_appearance;
 pub mod order_customers;
 pub mod orders;
 pub mod postal_address;
@@ -96,6 +97,10 @@ pub fn app(state: AppState) -> Router {
 pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -> Router {
     Router::new()
         .route("/healthz", get(health))
+        .route(
+            "/v1/order-appearance",
+            get(order_appearance::get).put(order_appearance::put),
+        )
         // Tachyon の配備は既定で `/health` を疎通確認に叩く（ADR-0002 追記）。中身は同じ。
         .route("/health", get(health))
         // Field consent definitions require the same staff credentials as registration.

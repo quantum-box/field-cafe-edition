@@ -57,16 +57,13 @@ it('matches hiragana queries and clears filters without changing the cart', () =
   expect(screen.getByRole('heading', { name: 'チーズケーキ' })).toBeInTheDocument()
 })
 
-it('switches the four design presets and restores the selected design on remount', () => {
-  localStorage.clear()
-  const { container, unmount } = render(<MenuStep {...props} cart={changeLineQuantity({}, 'coffee', 2)} />)
-  for (const [name, design] of [['A 写真カード', 'a'], ['B コンパクト一覧', 'b'], ['C カテゴリ重視', 'c'], ['D 大きな文字', 'd']]) {
-    fireEvent.click(screen.getByRole('radio', { name: new RegExp(name), hidden: true }))
-    expect(container.querySelector('.menu-browser')).toHaveAttribute('data-design', design)
-    expect(screen.getByRole('button', { name: 'カフェラテを1つ減らす' })).toBeEnabled()
-  }
-  unmount()
-  const next = render(<MenuStep {...props} />)
-  expect(next.container.querySelector('.menu-browser')).toHaveAttribute('data-design', 'd')
+it('applies server appearance changes and ignores old device preferences', () => {
+  localStorage.setItem('field-cafe.order-appearance.v1', JSON.stringify({ layout: 'large', palette: 'blue' }))
+  const { container, rerender } = render(<MenuStep {...props} appearance={{ layout: 'cards', palette: 'forest' }} />)
+  expect(container.querySelector('.menu-browser')).toHaveAttribute('data-design', 'a')
+  rerender(<MenuStep {...props} appearance={{ layout: 'list', palette: 'standard' }} />)
+  expect(container.querySelector('.menu-browser')).toHaveAttribute('data-design', 'b')
+  expect(screen.queryByText('デザイン')).not.toBeInTheDocument()
+  expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
   localStorage.clear()
 })

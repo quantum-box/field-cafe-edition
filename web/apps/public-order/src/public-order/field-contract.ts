@@ -1,3 +1,4 @@
+import { normalizeOrderAppearance } from '../../../../../shared/order-design'
 /**
  * The Field API's own public ordering shapes, read into the types the order
  * flow already renders.
@@ -97,7 +98,7 @@ export function normalizeFieldMenu(value: unknown): Menu {
     })
     .filter((item) => item.id !== '' && item.name !== '')
 
-  return { categories, items }
+  return { categories, items, ...(object.appearance ? { appearance: normalizeOrderAppearance(object.appearance) } : {}) }
 }
 
 /**

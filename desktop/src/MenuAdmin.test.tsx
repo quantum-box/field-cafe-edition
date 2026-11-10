@@ -4,6 +4,8 @@ import { afterEach, expect, test, vi } from 'vitest'
 import MenuAdmin from './MenuAdmin'
 import { json, mockApi } from './test/mockApi'
 
+vi.mock('./OrderAppearanceSettings', () => ({ default: () => null }))
+
 vi.mock('./ProductAvailabilityControl', () => ({ default: () => null }))
 
 afterEach(() => {

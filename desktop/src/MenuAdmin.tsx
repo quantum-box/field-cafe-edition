@@ -1,6 +1,7 @@
 import { ChoiceSelect } from './ChoiceSelect'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import MenuPhotoImport from './MenuPhotoImport'
+import OrderAppearanceSettings from './OrderAppearanceSettings'
 import MenuProductPhoto from './MenuProductPhoto'
 import ProductAvailabilityControl from './ProductAvailabilityControl'
 import { navigatePath, usePathname, viewPath } from './routing'
@@ -344,6 +345,7 @@ export default function MenuAdmin() {
       {!isEditor && <>
       <p className="menu-admin-note">店舗全体の注文受付は、<a href={viewPath('table-qrs')}>卓上 QR 管理で店舗を選んで停止・再開</a>できます。</p>
 
+      <OrderAppearanceSettings />
       <MenuPhotoImport onRegistered={() => void load()} />
 
       <div className="menu-toolbar">

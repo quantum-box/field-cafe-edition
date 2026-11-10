@@ -544,22 +544,7 @@ test('an order without guest counts sends none', async () => {
   expect(sent?.guestCounts).toBeUndefined()
 })
 
-test('lets guests choose layout and palette, preserving their cart across display changes', async () => {
-  mockPad()
-  await renderPad()
-  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
-  await waitFor(() => expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1'))
-  fireEvent.change(screen.getByLabelText('メニューの並び方'), { target: { value: 'large' } })
-  fireEvent.change(screen.getByLabelText('メニューの配色'), { target: { value: 'forest' } })
-  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-layout', 'large')
-  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-palette', 'forest')
-  expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1')
-  cleanup()
-  render(<OrderPad channel="self" />)
-  await screen.findByRole('button', { name: 'カフェラテ を1つ追加' })
-  expect(screen.getByLabelText('メニューの並び方')).toHaveValue('large')
-  expect(screen.getByLabelText('メニューの配色')).toHaveValue('forest')
-})
+
 
 test('filters a guest category and keeps the cart available when its product is hidden', async () => {
   mockPad()
@@ -574,17 +559,7 @@ test('filters a guest category and keeps the cart available when its product is 
   expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1')
 })
 
-test('invalid or unavailable appearance storage falls back to readable defaults', async () => {
-  localStorage.setItem('field-cafe.order-appearance.v1', '{broken')
-  mockPad()
-  await renderPad()
-  expect(screen.getByLabelText('メニューの並び方')).toHaveValue('cards')
-  cleanup()
-  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('disabled') })
-  await renderPad()
-  fireEvent.change(screen.getByLabelText('メニューの配色'), { target: { value: 'warm' } })
-  expect(screen.getByLabelText('メニューの配色')).toHaveValue('warm')
-})
+
 
 test('combines category and kana search while keeping categories and a clear way back', async () => {
   mockPad()
@@ -623,35 +598,13 @@ test('starts the next guest order with no previous search filters', async () => 
   expect(screen.getByRole('button', { name: 'トースト を1つ追加' })).toBeInTheDocument()
 })
 
-test('switches all four designs without losing cart contents or search and persists the selected preset', async () => {
-  mockPad()
-  await renderPad()
-  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
-  await waitFor(() => expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1'))
-  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'らて' } })
-  for (const [name, design, layout, palette] of [
-    ['A 写真カード', 'a', 'cards', 'forest'],
-    ['B コンパクト一覧', 'b', 'list', 'standard'],
-    ['C カテゴリ重視', 'c', 'categories', 'warm'],
-    ['D 大きな文字', 'd', 'large', 'blue'],
-  ]) {
-    fireEvent.click(screen.getByRole('radio', { name: new RegExp(name), hidden: true }))
-    expect(document.querySelector('.mobile-order')).toHaveAttribute('data-design', design)
-    expect(document.querySelector('.mobile-order')).toHaveAttribute('data-layout', layout)
-    expect(document.querySelector('.mobile-order')).toHaveAttribute('data-palette', palette)
-    expect(screen.getByRole('searchbox')).toHaveValue('らて')
-    expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1')
-  }
-  cleanup()
-  render(<OrderPad channel="self" />)
-  await screen.findByRole('button', { name: 'カフェラテ を1つ追加' })
-  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-design', 'd')
-})
 
-test('keeps earlier individually saved appearance settings', async () => {
+
+test('ignores device-specific appearance settings on the public screen', async () => {
   localStorage.setItem('field-cafe.order-appearance.v1', JSON.stringify({ layout: 'cards', palette: 'warm' }))
   mockPad()
   await renderPad()
-  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-design', 'custom')
-  expect(screen.getByLabelText('メニューの配色')).toHaveValue('warm')
+  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-design', 'a')
+  expect(screen.queryByText('表示・文字サイズ')).not.toBeInTheDocument()
+  expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
 })

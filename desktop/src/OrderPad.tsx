@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { matchesSearch } from './searchText'
 import MenuProductImage from './MenuProductImage'
-import { ORDER_DESIGN_PRESETS, selectedOrderDesign, useOrderAppearance, type OrderAppearance } from './orderAppearance'
+import { selectedOrderDesign, useOrderAppearance } from './orderAppearance'
 import './orderAppearance.css'
-import '../../shared/order-design-picker.css'
 import { describeOrderError } from './orderErrors'
 import { GUEST_AGE_BANDS, GUEST_GENDERS, changeGuest, describeGuests, guestTotal, tallyKey, toGuestCounts, type GuestTally } from './guestCounts'
 import {
@@ -104,7 +103,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   // 商品ごとに引いておき、見出しに使う。
   const [categoryByProduct, setCategoryByProduct] = useState<Record<string, string>>({})
   const [query, setQuery] = useState('')
-  const [appearance, setAppearance] = useOrderAppearance()
+  const [appearance] = useOrderAppearance()
   const [category, setCategory] = useState<string | null>(null)
   const [activeGroup, setActiveGroup] = useState<string | null>(null)
   const summaryRef = useRef<HTMLElement>(null)
@@ -532,32 +531,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
             ? 'お客さまから伺った内容を入力します。お会計はカウンターです。'
             : 'お会計はカウンターでお願いします。'}
         </p>
-          {!stepped && <details className="order-appearance">
-            <summary>表示・文字サイズ</summary>
-            <div className="order-design-picker" role="radiogroup" aria-label="メニューのデザイン">
-              {ORDER_DESIGN_PRESETS.map(preset => (
-                <label key={preset.id} data-preset={preset.id} className={selectedOrderDesign(appearance) === preset.id ? 'is-selected' : undefined}>
-                  <input type="radio" name="order-design" checked={selectedOrderDesign(appearance) === preset.id}
-                    onChange={() => setAppearance({ layout: preset.layout, palette: preset.palette })} />
-                  <strong>{preset.name}</strong><span>{preset.description}</span>
-                </label>
-              ))}
-            </div>
-            {!selectedOrderDesign(appearance) && <p className="order-custom-design-note">現在は個別に調整した表示です。</p>}
-            <div className="order-appearance-fields">
-              <label>並び方
-                <select aria-label="メニューの並び方" value={appearance.layout} onChange={event => setAppearance({ ...appearance, layout: event.target.value as OrderAppearance['layout'] })}>
-                  <option value="cards">カード</option><option value="list">リスト</option><option value="categories">左側カテゴリ</option><option value="large">大きな文字</option>
-                </select>
-              </label>
-              <label>配色
-                <select aria-label="メニューの配色" value={appearance.palette} onChange={event => setAppearance({ ...appearance, palette: event.target.value as OrderAppearance['palette'] })}>
-                  <option value="standard">標準</option><option value="warm">ウォーム</option><option value="forest">フォレスト</option><option value="blue">ブルー</option>
-                </select>
-              </label>
-              <p>この端末に保存されます。</p>
-            </div>
-          </details>}
+
       </section>
 
       {restoredNotice && (

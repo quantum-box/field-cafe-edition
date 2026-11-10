@@ -141,3 +141,16 @@
   .mobile-order[data-layout='large'] .menu-list > li { grid-template-columns: 104px minmax(0, 1fr); gap: 10px; }
 }
 .order-custom-design-note { color: var(--order-muted); font-size: .75rem; margin: 0 0 8px; }
+
+.menu-admin .order-appearance {
+  --order-muted: #64748b;
+  --order-border: #e2e8f0;
+  --order-surface: #ffffff;
+  --order-text: #0f172a;
+}
+.order-appearance > fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
