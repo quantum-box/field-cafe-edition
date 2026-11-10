@@ -339,14 +339,14 @@ export default function MenuAdmin() {
           <p className="section-code">Menu master</p>
           <h1>{isEditor ? (isNew ? 'メニューを追加' : 'メニューを編集') : 'メニュー管理'}</h1>
         </div>
-        <p>メニューは TACHYON Field の商品マスタに保存され、他のアプリからも同じ内容が見えます。在庫を管理する商品は、Field で在庫を登録してから注文してください。</p>
+        <p>商品名・価格・写真・公開状況を管理します。</p>
       </section>
 
       {!isEditor && <>
       <p className="menu-admin-note">店舗全体の注文受付は、<a href={viewPath('table-qrs')}>卓上 QR 管理で店舗を選んで停止・再開</a>できます。</p>
 
-      <OrderAppearanceSettings />
-      <MenuPhotoImport onRegistered={() => void load()} />
+      <div className="menu-admin-tools"><OrderAppearanceSettings />
+      <MenuPhotoImport onRegistered={() => void load()} /></div>
 
       <div className="menu-toolbar">
         <input

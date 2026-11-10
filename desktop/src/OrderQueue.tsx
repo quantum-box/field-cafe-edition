@@ -141,10 +141,10 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
 
       {!kitchen && <TableVisitControl />}
       <p role="status" aria-live="polite">{alerts.message}</p>
-      <button type="button" aria-pressed={alerts.enabled} onClick={() => void alerts.toggle()}>{alerts.enabled ? '通知音をオフ' : '通知音をオン'}</button>
       {kitchen && <label>担当カテゴリ<select value={category} onChange={event => setCategory(event.target.value)}><option value="">すべて</option>{catalog?.categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
       {kitchen && <p>操作は注文全体に反映されます。担当分だけが完成した場合は、他の担当の完成を確認してから「できあがり」を押してください。</p>}
       <div className="queue-toolbar">
+      <button type="button" aria-pressed={alerts.enabled} onClick={() => void alerts.toggle()}>{alerts.enabled ? '通知音をオフ' : '通知音をオン'}</button>
         <div className="queue-scope" role="group" aria-label="表示する注文">
           <button
             type="button"

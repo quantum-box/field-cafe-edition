@@ -50,7 +50,7 @@ export default function StoreOrderingSettingsEditor({ storeId }: { storeId: stri
     finally { setBusy(false) }
   }
 
-  return <section aria-label="店舗の注文受付設定">
+  return <section className="ordering-settings-editor" aria-label="店舗の注文受付設定">
     <h2>店舗の注文受付</h2>
     {!loaded && !error && <p>設定を読み込んでいます。</p>}
     {loaded && <form onSubmit={event => void save(event)}>
@@ -58,7 +58,7 @@ export default function StoreOrderingSettingsEditor({ storeId }: { storeId: stri
       <label><input type="checkbox" checked={paused} onChange={event => setPaused(event.target.checked)} />注文受付を一時停止する</label>
       <label>タイムゾーン<input value={timezone} onChange={event => setTimezone(event.target.value)} required /></label>
       <p>受付時間を曜日ごとに設定してください。設定のない曜日は受付しません。日付をまたぐ時間は翌日に分けてください。</p>
-      {rows.map((row, index) => <div key={index}>
+      {rows.map((row, index) => <div className="ordering-hours-row" key={index}>
         <label>曜日<select value={row.weekday} onChange={event => setRows(items => items.map((item, i) => i === index ? { ...item, weekday: Number(event.target.value) } : item))}>{days.map((day, i) => <option key={day} value={i}>{day}</option>)}</select></label>
         <label>開始<input aria-label={`開始 ${index + 1}`} value={row.start} placeholder="09:00" onChange={event => setRows(items => items.map((item, i) => i === index ? { ...item, start: event.target.value } : item))} required /></label>
         <label>終了<input aria-label={`終了 ${index + 1}`} value={row.end} placeholder="18:00" onChange={event => setRows(items => items.map((item, i) => i === index ? { ...item, end: event.target.value } : item))} required /></label>

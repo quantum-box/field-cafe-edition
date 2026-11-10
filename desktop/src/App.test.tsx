@@ -1,5 +1,12 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { StoreSelectionContext } from './auth/storeSelection'
@@ -22,7 +29,21 @@ function mockEmptyMenu() {
 
 /** ヘッダーのタブ。ホームにも同じ行き先のカードが並ぶので、探す先を絞る。 */
 function tab(name: string) {
-  return within(screen.getByRole('navigation', { name: '画面の切り替え' })).getByRole('link', {
+  const navigation = screen.getByRole('navigation', { name: '画面の切り替え' })
+  const group = ['注文入力', '注文状況', '厨房モニター'].includes(name)
+    ? '注文'
+    : name === 'ドッグラン受付確認'
+      ? '受付'
+      : ['モバイルオーダー', 'ドッグラン受付'].includes(name)
+        ? 'お客さま用'
+        : null
+  if (group) {
+    const summary = within(navigation).getByText(group, {
+      selector: 'summary',
+    })
+    summary.closest('details')!.open = true
+  }
+  return within(navigation).getByRole('link', {
     name,
   })
 }
@@ -32,7 +53,9 @@ test('opens on the console home', async () => {
   mockEmptyMenu()
   render(<App />)
 
-  expect(await screen.findByRole('heading', { name: 'ホーム', level: 1 })).toBeInTheDocument()
+  expect(
+    await screen.findByRole('heading', { name: 'ホーム', level: 1 }),
+  ).toBeInTheDocument()
 })
 
 test('switches between the staff screens', async () => {
@@ -41,20 +64,33 @@ test('switches between the staff screens', async () => {
   await screen.findByRole('heading', { name: 'ホーム', level: 1 })
 
   fireEvent.click(tab('注文入力'))
-  expect(screen.getByRole('heading', { name: '注文を入力する', level: 1 })).toBeInTheDocument()
+  expect(
+    screen.getByRole('heading', { name: '注文を入力する', level: 1 }),
+  ).toBeInTheDocument()
 
   fireEvent.click(tab('メニュー管理'))
-  expect(await screen.findByRole('heading', { name: 'メニュー管理', level: 1 })).toBeInTheDocument()
+  expect(
+    await screen.findByRole('heading', { name: 'メニュー管理', level: 1 }),
+  ).toBeInTheDocument()
 
   fireEvent.click(tab('ドッグラン受付確認'))
-  expect(await screen.findByRole('heading', { name: 'ドッグラン受付確認', level: 1 })).toBeInTheDocument()
+  expect(
+    await screen.findByRole('heading', {
+      name: 'ドッグラン受付確認',
+      level: 1,
+    }),
+  ).toBeInTheDocument()
   expect(window.location.pathname).toBe('/reception-review')
 
   fireEvent.click(tab('顧客管理'))
-  expect(await screen.findByRole('heading', { name: '顧客管理', level: 1 })).toBeInTheDocument()
+  expect(
+    await screen.findByRole('heading', { name: '顧客管理', level: 1 }),
+  ).toBeInTheDocument()
 
   fireEvent.click(tab('ホーム'))
-  expect(await screen.findByRole('heading', { name: 'ホーム', level: 1 })).toBeInTheDocument()
+  expect(
+    await screen.findByRole('heading', { name: 'ホーム', level: 1 }),
+  ).toBeInTheDocument()
   expect(window.location.pathname).toBe('/')
 })
 
@@ -84,9 +120,15 @@ test('shows no way back to the staff screens while a guest screen is open', asyn
   window.history.replaceState(null, '', '/order')
   render(<App />)
 
-  expect(await screen.findByRole('heading', { name: 'ご注文', level: 1 })).toBeInTheDocument()
-  expect(screen.queryByRole('navigation', { name: '画面の切り替え' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('link', { name: 'メニュー管理' })).not.toBeInTheDocument()
+  expect(
+    await screen.findByRole('heading', { name: 'ご注文', level: 1 }),
+  ).toBeInTheDocument()
+  expect(
+    screen.queryByRole('navigation', { name: '画面の切り替え' }),
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('link', { name: 'メニュー管理' }),
+  ).not.toBeInTheDocument()
   expect(screen.queryByRole('link', { name: 'ホーム' })).not.toBeInTheDocument()
 })
 
@@ -95,8 +137,12 @@ test('opens the dog run reception without the staff header too', async () => {
   window.history.replaceState(null, '', '/reception')
   render(<App />)
 
-  expect(await screen.findByRole('heading', { name: 'ドッグラン受付', level: 1 })).toBeInTheDocument()
-  expect(screen.queryByRole('navigation', { name: '画面の切り替え' })).not.toBeInTheDocument()
+  expect(
+    await screen.findByRole('heading', { name: 'ドッグラン受付', level: 1 }),
+  ).toBeInTheDocument()
+  expect(
+    screen.queryByRole('navigation', { name: '画面の切り替え' }),
+  ).not.toBeInTheDocument()
 })
 
 /// 「メニュー管理を開いて」を URL 1本で渡せること。
@@ -118,7 +164,9 @@ test('opens the screen the address names', async () => {
   window.history.replaceState(null, '', '/customers')
   render(<App />)
 
-  expect(await screen.findByRole('heading', { name: '顧客管理', level: 1 })).toBeInTheDocument()
+  expect(
+    await screen.findByRole('heading', { name: '顧客管理', level: 1 }),
+  ).toBeInTheDocument()
 })
 
 /// 戻るボタンは、アプリを閉じずに1つ前の画面へ戻る。
@@ -132,7 +180,9 @@ test('walks back through the screens with the browser history', async () => {
 
   window.history.back()
   await waitFor(() => expect(window.location.pathname).toBe('/'))
-  expect(await screen.findByRole('heading', { name: 'ホーム', level: 1 })).toBeInTheDocument()
+  expect(
+    await screen.findByRole('heading', { name: 'ホーム', level: 1 }),
+  ).toBeInTheDocument()
 })
 
 /// 1つの配備が複数の店舗を捌くので、屋号は選んだ店舗のものでなければならない。
@@ -144,15 +194,17 @@ test('names the store the terminal is signed in as', async () => {
   expect(await screen.findByText('Smoke Test 0822')).toBeInTheDocument()
 })
 
-
 test('offers store selection from the staff header', async () => {
   mockEmptyMenu()
   const chooseStore = vi.fn()
-  render(<StoreSelectionContext.Provider value={chooseStore}><App /></StoreSelectionContext.Provider>)
+  render(
+    <StoreSelectionContext.Provider value={chooseStore}>
+      <App />
+    </StoreSelectionContext.Provider>,
+  )
   fireEvent.click(screen.getByRole('button', { name: '店舗を切り替え' }))
   expect(chooseStore).toHaveBeenCalledTimes(1)
 })
-
 
 test('preserves the tenant in header and new-tab links', async () => {
   mockEmptyMenu()
@@ -165,12 +217,13 @@ test('preserves the tenant in header and new-tab links', async () => {
   expect(window.location.pathname).toBe('/t/tn_test/menu')
 })
 
-
 test('keeps the menu creation URL through app routing and returns to the list', async () => {
   mockEmptyMenu()
   window.history.replaceState(null, '', '/t/tn_test/menu/new')
   render(<App />)
-  expect(await screen.findByRole('heading', { name: 'メニューを追加', level: 1 })).toBeInTheDocument()
+  expect(
+    await screen.findByRole('heading', { name: 'メニューを追加', level: 1 }),
+  ).toBeInTheDocument()
   expect(window.location.pathname).toBe('/t/tn_test/menu/new')
   fireEvent.click(screen.getByRole('button', { name: 'メニュー一覧に戻る' }))
   expect(window.location.pathname).toBe('/t/tn_test/menu')

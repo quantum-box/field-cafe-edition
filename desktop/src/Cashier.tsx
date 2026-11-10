@@ -145,43 +145,49 @@ export default function Cashier() {
     }
   }
   return (
-    <section>
+    <section className="cashier-admin">
       <h1>会計・締め</h1>
       <p>
         営業日は日本時間です。この画面の集計は店頭で記録した入金・返金が対象です。オンライン決済の入金や売上計上はFieldの決済・会計画面で確認してください。
       </p>
-      <label>
-        店舗
-        <select
-          value={storeId}
-          disabled={busy || !!pending.current}
-          onChange={(e) => setStoreId(e.target.value)}
-        >
-          <option value="">店舗未指定の注文</option>
-          {stores.map((store) => (
-            <option key={store.id} value={store.id}>
-              {store.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        営業日
-        <input
-          type="date"
-          value={date}
-          disabled={busy || !!pending.current}
-          onChange={(e) => setDate(e.target.value)}
-        />
-      </label>
-      <button disabled={busy} onClick={() => void load()}>
-        集計を更新
-      </button>
+      <div className="cashier-filters">
+        <label>
+          店舗
+          <select
+            value={storeId}
+            disabled={busy || !!pending.current}
+            onChange={(e) => setStoreId(e.target.value)}
+          >
+            <option value="">店舗未指定の注文</option>
+            {stores.map((store) => (
+              <option key={store.id} value={store.id}>
+                {store.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          営業日
+          <input
+            type="date"
+            value={date}
+            disabled={busy || !!pending.current}
+            onChange={(e) => setDate(e.target.value)}
+          />
+        </label>
+        <button disabled={busy} onClick={() => void load()}>
+          集計を更新
+        </button>
+      </div>
       {error && <p role="alert">{error}</p>}
-      {day?.closed && pending.current && <button disabled={busy} onClick={() => void close()}>保存済みの締め結果を照合</button>}
+      {day?.closed && pending.current && (
+        <button disabled={busy} onClick={() => void close()}>
+          保存済みの締め結果を照合
+        </button>
+      )}
       {day && (
         <>
-          <dl>
+          <dl className="cashier-summary">
             <dt>店頭入金</dt>
             <dd>
               {yen(day.cash + day.other)}（{day.paymentCount}件）
@@ -203,36 +209,38 @@ export default function Cashier() {
               <p>
                 締めると、その営業日の追加記録はできません。釣銭準備金を除いた売上現金を数えてください。
               </p>
-              <label>
-                実際の売上現金（円）
-                <input
-                  type="number"
-                  min="0"
-                  value={counted}
-                  disabled={busy || !!pending.current}
-                  onChange={(e) => setCounted(e.target.value)}
-                />
-              </label>
-              <label>
-                締め理由・差額の説明
-                <input
-                  maxLength={500}
-                  value={reason}
-                  disabled={busy || !!pending.current}
-                  onChange={(e) => setReason(e.target.value)}
-                />
-              </label>
-              <button disabled={busy} onClick={() => void close()}>
-                {pending.current
-                  ? '同じ締め操作を再試行'
-                  : 'この営業日を締める'}
-              </button>
+              <div className="cashier-close-fields">
+                <label>
+                  実際の売上現金（円）
+                  <input
+                    type="number"
+                    min="0"
+                    value={counted}
+                    disabled={busy || !!pending.current}
+                    onChange={(e) => setCounted(e.target.value)}
+                  />
+                </label>
+                <label>
+                  締め理由・差額の説明
+                  <input
+                    maxLength={500}
+                    value={reason}
+                    disabled={busy || !!pending.current}
+                    onChange={(e) => setReason(e.target.value)}
+                  />
+                </label>
+                <button disabled={busy} onClick={() => void close()}>
+                  {pending.current
+                    ? '同じ締め操作を再試行'
+                    : 'この営業日を締める'}
+                </button>
+              </div>
             </>
           )}
         </>
       )}
       <h2>未入金の注文</h2>
-      <ul>
+      <ul className="cashier-order-list">
         {orders.map((order) => (
           <li key={order.orderId}>
             <button onClick={() => setSelected(order.orderId)}>
@@ -244,11 +252,13 @@ export default function Cashier() {
         ))}
       </ul>
       <h2>注文を指定して会計する</h2>
-      <label>
-        注文ID
-        <input value={orderId} onChange={(e) => setOrderId(e.target.value)} />
-      </label>
-      <button onClick={() => setSelected(orderId.trim())}>注文を開く</button>
+      <div className="cashier-lookup">
+        <label>
+          注文ID
+          <input value={orderId} onChange={(e) => setOrderId(e.target.value)} />
+        </label>
+        <button onClick={() => setSelected(orderId.trim())}>注文を開く</button>
+      </div>
       {selected && (
         <CounterOrderEditor
           key={selected}
