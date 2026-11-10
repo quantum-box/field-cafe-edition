@@ -51,7 +51,8 @@ export async function handleOrderStaff(request: Request): Promise<Response> {
     const hasId = typeof input.entryPointId === 'string'
     if (hasQr === hasId) throw new Error('choose one table identifier')
     const upstreamHeaders = new Headers({ Authorization: authorization, 'x-operator-id': operator, 'Content-Type': 'application/json' })
-    if (settings.FIELD_CAFE_PLATFORM_ID) upstreamHeaders.set('x-platform-id', settings.FIELD_CAFE_PLATFORM_ID)
+    // Field resolves the signed-in caller's tenant scope. The deployment's
+    // platform belongs to the app owner and can differ from this store's.
     const fieldOrigin = trimOrigin(env.TACHYON_FIELD_API_BASE_URL, 'Fieldの接続先がありません。')
     let entry: { id?: string; store_name?: string; table_name?: string; mode?: string; enabled?: boolean }
     let table: string
