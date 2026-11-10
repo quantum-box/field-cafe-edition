@@ -11,7 +11,7 @@ const csrfMiddleware = createCsrfMiddleware({
 
 const securityHeaders = createMiddleware().server(async ({ next }) => {
   setResponseHeader('Cache-Control', 'no-store')
-  setResponseHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'")
+  setResponseHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tachyon-field-api.txcloud.app https://*.r2.cloudflarestorage.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'")
   setResponseHeader('Referrer-Policy', 'no-referrer')
   setResponseHeader('X-Content-Type-Options', 'nosniff')
   setResponseHeader('X-Frame-Options', 'DENY')
