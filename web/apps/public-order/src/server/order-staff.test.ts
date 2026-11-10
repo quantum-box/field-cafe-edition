@@ -6,7 +6,7 @@ import { PublicOrderApiError } from './upstream'
 const mocks = vi.hoisted(() => ({ resolve: vi.fn(), control: vi.fn() }))
 vi.mock('cloudflare:workers', () => ({ env: {
   ORDER_BFF_BASE_URL: 'https://sync.test', ORDER_SYNC_SECRET: 'fixture-only-server-secret-0123456789',
-  ORDER_STAFF_ORIGINS: 'https://console.test', TACHYON_FIELD_API_BASE_URL: 'https://field.test',
+  ORDER_STAFF_ORIGINS: 'https://console.test', TACHYON_FIELD_API_BASE_URL: 'https://field.test', FIELD_CAFE_API_BASE_URL: 'https://cafe-api.test',
   FIELD_CAFE_PLATFORM_ID: 'tn_platform',
 } }))
 vi.mock('./upstream', async original => ({ ...await original<typeof import('./upstream')>(), requestJson: mocks.resolve }))
@@ -25,7 +25,8 @@ beforeEach(() => {
 it('requires Field to verify staff access and QR ownership before inspecting a visit', async () => {
   const response = await handleOrderStaff(request())
   expect(response.status).toBe(200)
-  const [, init] = mocks.resolve.mock.calls[0]
+  const [endpoint, init] = mocks.resolve.mock.calls[0]
+  expect(endpoint).toBe('https://cafe-api.test/v1/table-qrs/resolve')
   expect(init.headers.get('Authorization')).toBe('Bearer staff-user-token')
   expect(init.headers.get('x-operator-id')).toBe('tn_store')
   expect(init.headers.has('x-platform-id')).toBe(false)
@@ -59,7 +60,7 @@ it('uses an authorized Field entry point ID without exposing its synchronization
   mocks.resolve.mockResolvedValueOnce({ entry_point: { id, store_name: '店舗', table_name: '5番', mode: 'qr', enabled: true }, sync_key: key })
   const response = await handleOrderStaff(request('inspect', { entryPointId: id }))
   expect(response.status).toBe(200)
-  expect(mocks.resolve.mock.calls[0][0]).toBe(`https://field.test/v1/field/order-entry-points/${id}/sync-context`)
+  expect(mocks.resolve.mock.calls[0][0]).toBe(`https://cafe-api.test/v1/table-qrs/${id}/sync-context`)
   expect(mocks.control).toHaveBeenCalledWith(key, 'inspect')
   expect(JSON.stringify(await response.json())).not.toContain(key)
 })

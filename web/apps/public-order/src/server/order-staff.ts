@@ -51,15 +51,14 @@ export async function handleOrderStaff(request: Request): Promise<Response> {
     const hasId = typeof input.entryPointId === 'string'
     if (hasQr === hasId) throw new Error('choose one table identifier')
     const upstreamHeaders = new Headers({ Authorization: authorization, 'x-operator-id': operator, 'Content-Type': 'application/json' })
-    // Field resolves the signed-in caller's tenant scope. The deployment's
-    // platform belongs to the app owner and can differ from this store's.
-    const fieldOrigin = trimOrigin(env.TACHYON_FIELD_API_BASE_URL, 'Fieldの接続先がありません。')
+    // The authenticated Cafe gateway resolves the tenant's authoritative platform.
+    const staffOrigin = trimOrigin(env.FIELD_CAFE_API_BASE_URL, '店舗サービスの接続先がありません。')
     let entry: { id?: string; store_name?: string; table_name?: string; mode?: string; enabled?: boolean }
     let table: string
     if (hasId) {
       const id = input.entryPointId as string
       if (!/^poe_[0-9a-z]{26}$/u.test(id)) throw new Error('invalid entry point')
-      const context = await requestJson(`${fieldOrigin}/v1/field/order-entry-points/${id}/sync-context`, {
+      const context = await requestJson(`${staffOrigin}/v1/table-qrs/${id}/sync-context`, {
         method: 'POST', headers: upstreamHeaders, signal: AbortSignal.timeout(15_000),
       }) as { entry_point?: typeof entry; sync_key?: string }
       if (!context.entry_point || context.entry_point.id !== id || !/^[a-f0-9]{64}$/u.test(context.sync_key ?? '')) {
@@ -70,7 +69,7 @@ export async function handleOrderStaff(request: Request): Promise<Response> {
     } else {
       const token = qrToken(input.qrUrl, url.origin)
       // Field authenticates the caller and resolves token ownership.
-      entry = await requestJson(`${fieldOrigin}/v1/field/order-entry-points/resolve`, {
+      entry = await requestJson(`${staffOrigin}/v1/table-qrs/resolve`, {
         method: 'POST', headers: upstreamHeaders, body: JSON.stringify({ public_token: token }), signal: AbortSignal.timeout(15_000),
       }) as typeof entry
       table = await hashPublicToken(token)
@@ -87,7 +86,7 @@ export async function handleOrderStaff(request: Request): Promise<Response> {
       let result: unknown
       try {
         const action = url.pathname.endsWith('/stop') ? 'stop' : 'reissue'
-        result = await requestJson(`${fieldOrigin}/v1/field/order-entry-points/${entry.id}/maintenance`, {
+        result = await requestJson(`${staffOrigin}/v1/table-qrs/${entry.id}/maintenance`, {
           method: 'POST', headers: upstreamHeaders, body: JSON.stringify({ expected_sync_key: table, action }), signal: AbortSignal.timeout(15_000),
         })
       } catch (error) {
