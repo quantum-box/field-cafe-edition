@@ -8,6 +8,7 @@ vi.mock('./ProductAvailabilityControl', () => ({ default: () => null }))
 
 afterEach(() => {
   cleanup()
+  window.history.replaceState(null, '', '/menu')
   vi.restoreAllMocks()
 })
 
@@ -239,4 +240,21 @@ test('finds items by name and by category, and keeps the add form closed until a
 
   fireEvent.click(screen.getByRole('button', { name: '＋ フードに追加' }))
   expect(screen.getByRole('combobox', { name: /カテゴリ 任意/ })).toHaveValue('フード')
+})
+
+test('opens an edit URL directly and returns to the tenant list after saving', async () => {
+  window.history.replaceState(null, '', '/t/tn_test/menu/prod_latte/edit')
+  mockApi([
+    [/\/v1\/menu\/items\/prod_latte\/selections$/, () => json([])],
+    [/\/v1\/menu\/items\/prod_latte$/, () => json(item())],
+    [/\/v1\/menu\/items$/, () => json({ items: [item()] })],
+  ])
+  render(<MenuAdmin />)
+  expect(await screen.findByDisplayValue('カフェラテ')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '編集' })).not.toBeInTheDocument()
+  await waitFor(() => expect(screen.getByRole('button', { name: '変更を保存する' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: '変更を保存する' }))
+  expect(await screen.findByRole('button', { name: '編集' })).toBeInTheDocument()
+  expect(window.location.pathname).toBe('/t/tn_test/menu')
+  expect(screen.queryByLabelText(/メニュー名/)).not.toBeInTheDocument()
 })

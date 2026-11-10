@@ -68,3 +68,8 @@ test('parses tenant URLs without confusing the tenant and view', () => {
   expect(tenantFromPath('/t/%2F/menu')).toBeNull()
   expect(tenantFromPath('/t/%/menu')).toBeNull()
 })
+
+test('recognizes menu editor pages within the menu section', () => {
+  expect(viewFromPath('/menu/new')).toBe('menu')
+  expect(viewFromPath('/t/tn_test/menu/prod_latte/edit')).toBe('menu')
+})
