@@ -202,6 +202,15 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             get(table_qr::get_ordering_settings).put(table_qr::put_ordering_settings),
         )
         .route("/v1/table-qrs", get(table_qr::list).post(table_qr::create))
+        .route("/v1/table-qrs/resolve", post(table_qr::resolve))
+        .route(
+            "/v1/table-qrs/{id}/sync-context",
+            post(table_qr::sync_context),
+        )
+        .route(
+            "/v1/table-qrs/{id}/maintenance",
+            post(table_qr::maintenance),
+        )
         .route("/v1/counter/orders", get(counter::orders))
         .route("/v1/counter/day", get(counter::day))
         .route("/v1/counter/close", post(counter::close))

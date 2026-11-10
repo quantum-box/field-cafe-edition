@@ -162,3 +162,119 @@ pub async fn create(
         .await?;
     Ok((StatusCode::CREATED, Json(entry)))
 }
+
+fn entry_path(id: &str, operation: &str) -> Result<String, ApiError> {
+    if id.len() != 30
+        || !id.starts_with("poe_")
+        || !id[4..]
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    {
+        return Err(ApiError::bad_request("卓の情報が正しくありません。"));
+    }
+    Ok(format!("{ENTRY_POINTS}/{id}/{operation}"))
+}
+
+async fn staff_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let credentials = resolve_credentials(state, headers).await?;
+    let value = state
+        .field
+        .request(Method::POST, path, credentials.as_field(), body)
+        .await?;
+    Ok(Json(value))
+}
+
+pub async fn sync_context(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    staff_request(&state, &headers, &entry_path(&id, "sync-context")?, None).await
+}
+
+pub async fn maintenance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    staff_request(
+        &state,
+        &headers,
+        &entry_path(&id, "maintenance")?,
+        Some(body),
+    )
+    .await
+}
+
+pub async fn resolve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    staff_request(
+        &state,
+        &headers,
+        &format!("{ENTRY_POINTS}/resolve"),
+        Some(body),
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request, routing::post, Router};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn staff_context_forwards_the_verified_tenants_platform() {
+        let upstream = Router::new()
+            .route("/v1/auth/operators/by-user", axum::routing::get(|| async {
+                Json(json!([{ "id": "tn_store", "name": "Store", "platformId": "tn_storeplatform" }]))
+            }))
+            .route("/v1/field/order-entry-points/poe_11111111111111111111111111/sync-context", post(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer staff-user");
+                assert_eq!(headers["x-operator-id"], "tn_store");
+                assert_eq!(headers["x-platform-id"], "tn_storeplatform");
+                Json(json!({ "entry_point": { "id": "poe_11111111111111111111111111" }, "sync_key": "verified" }))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let state = AppState::new(
+            crate::config::RuntimeConfig {
+                platform_id: Some("tn_appplatform".into()),
+                ..Default::default()
+            },
+            crate::field::FieldClient::new(base.clone()).unwrap(),
+            crate::auth::TachyonAuth::new(base).unwrap(),
+            crate::db::lazy("mysql://root@127.0.0.1:1/field_cafe").unwrap(),
+        );
+        let app = crate::app(state);
+        let path = "/v1/table-qrs/poe_11111111111111111111111111/sync-context";
+        let denied = app
+            .clone()
+            .oneshot(Request::post(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        let response = app
+            .oneshot(
+                Request::post(path)
+                    .header("authorization", "Bearer staff-user")
+                    .header("x-operator-id", "tn_store")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        server.abort();
+    }
+}
