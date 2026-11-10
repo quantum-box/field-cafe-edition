@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { matchesSearch } from './searchText'
+import MenuProductImage from './MenuProductImage'
 import { useOrderAppearance, type OrderAppearance } from './orderAppearance'
 import './orderAppearance.css'
 import { describeOrderError } from './orderErrors'
@@ -243,11 +244,16 @@ export default function OrderPad({ channel }: OrderPadProps) {
   }
 
   const items = menu?.items ?? []
+  const menuGroups = useMemo(() => groupByCategory(menu, categoryByProduct), [menu, categoryByProduct])
   const grouped = useMemo(() => {
-    return groupByCategory(menu, categoryByProduct)
-      .map((group) => ({ ...group, items: group.items.filter((item) => matchesSearch(query, item.name, item.description)) }))
-      .filter((group) => group.items.length > 0)
-  }, [menu, categoryByProduct, query])
+    const terms = query.trim().split(/\s+/).filter(Boolean)
+    return menuGroups
+      .map(group => ({
+        ...group,
+        items: group.items.filter(item => terms.every(term => matchesSearch(term, item.name, item.description, group.name))),
+      }))
+      .filter(group => group.items.length > 0)
+  }, [menuGroups, query])
 
   // スクロール位置に合わせて、いま見ているカテゴリのチップを光らせる。見出しが
   // 貼り付いた帯（約130px）の下を越えた最後のカテゴリを「いま見ている」とする。
@@ -269,6 +275,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
   }
   const visibleGroups = channel === 'self' && category !== null
     ? grouped.filter(group => group.id === category) : grouped
+  const resultCount = visibleGroups.reduce((sum, group) => sum + group.items.length, 0)
+  const clearFilters = () => { setQuery(''); setCategory(null) }
   const lines = useMemo(() => cartLines(cart, items, selections), [cart, items, selections])
   // カートに入れたあとで在庫切れ・売切れになった商品。注文前に外してもらう。
   const unavailableLines = lines.filter((line) => soldOutIds.has(line.line.productId))
@@ -362,6 +370,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   }
 
   const startNextOrder = () => {
+    clearFilters()
     startNewSession()
     setPlaced(null)
     setStep('guest')
@@ -522,8 +531,23 @@ export default function OrderPad({ channel }: OrderPadProps) {
             ? 'お客さまから伺った内容を入力します。お会計はカウンターです。'
             : 'メニューを選んで注文すると、カウンターでお会計いただけます。'}
         </p>
+          {!stepped && <details className="order-appearance">
+            <summary>表示・文字サイズ</summary>
+            <div className="order-appearance-fields">
+              <label>並び方
+                <select aria-label="メニューの並び方" value={appearance.layout} onChange={event => setAppearance({ ...appearance, layout: event.target.value as OrderAppearance['layout'] })}>
+                  <option value="cards">カード</option><option value="list">リスト</option><option value="large">大きな文字</option>
+                </select>
+              </label>
+              <label>配色
+                <select aria-label="メニューの配色" value={appearance.palette} onChange={event => setAppearance({ ...appearance, palette: event.target.value as OrderAppearance['palette'] })}>
+                  <option value="standard">標準</option><option value="warm">ウォーム</option><option value="forest">フォレスト</option>
+                </select>
+              </label>
+              <p>この端末に保存されます。</p>
+            </div>
+          </details>}
       </section>
-
 
       {restoredNotice && (
         <p className="order-restored" role="status">
@@ -562,34 +586,22 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
       {menu && items.length > 0 && (!stepped || step === 'menu') && (
         <div className="order-browse">
-          {!stepped && <details className="order-appearance">
-            <summary>表示を変更</summary>
-            <div className="order-appearance-fields">
-              <label>並び方
-                <select aria-label="メニューの並び方" value={appearance.layout} onChange={event => setAppearance({ ...appearance, layout: event.target.value as OrderAppearance['layout'] })}>
-                  <option value="cards">カード</option><option value="list">リスト</option><option value="large">大きな文字</option>
-                </select>
-              </label>
-              <label>配色
-                <select aria-label="メニューの配色" value={appearance.palette} onChange={event => setAppearance({ ...appearance, palette: event.target.value as OrderAppearance['palette'] })}>
-                  <option value="standard">標準</option><option value="warm">ウォーム</option><option value="forest">フォレスト</option>
-                </select>
-              </label>
-              <p>この端末に保存されます。</p>
-            </div>
-          </details>}
+          <div className="order-search-field">
+          {!stepped && <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>}
           <input
             type="search"
             className="menu-search"
-            placeholder="名前で探す"
+            placeholder="商品名・キーワードで検索"
             aria-label="注文するメニューを検索"
             value={query}
-            onChange={(event) => { setQuery(event.target.value); setCategory(null) }}
+            onChange={(event) => setQuery(event.target.value)}
           />
-          {grouped.length > 1 && (
+          {query && <button type="button" className="order-search-clear" aria-label="検索をクリア" onClick={() => setQuery('')}>×</button>}
+          </div>
+          {menuGroups.length > 1 && (
             <nav className="order-category-nav" aria-label="カテゴリへ移動">
               {!stepped && <button type="button" aria-pressed={category === null} onClick={() => setCategory(null)}>すべて</button>}
-              {grouped.map((group) => (
+              {menuGroups.map((group) => (
                 <button
                   key={group.id}
                   type="button"
@@ -613,10 +625,11 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
       {/* 商品を足すときの失敗（売切れ確認・選択肢の取得）も submitError に入る。
           確認画面だけに出すと、＋を押しても何も起きないように見える。 */}
-      {stepped && submitError && (
-        <p className="step-error" role="alert">
+      {submitError && (
+        <div className={stepped ? 'step-error' : 'step-error order-feedback'} role="alert">
           {submitError}
-        </p>
+          {!stepped && <button type="button" aria-label="エラーメッセージを閉じる" onClick={() => setSubmitError(null)}>×</button>}
+        </div>
       )}
 
       {menuError && (
@@ -636,6 +649,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         </p>
       )}
 
+      {!stepped && <p className="order-result-count" role="status">{resultCount}品{query.trim() && ` · 「${query.trim()}」の検索結果`}{category && <button type="button" onClick={clearFilters}>条件をクリア</button>}</p>}
       {visibleGroups.map((group) => (
         <section className="menu-group" key={group.id} aria-labelledby={`group-${group.id}`} data-order-group={group.id}>
           <h2 id={`group-${group.id}`}>{group.name}</h2>
@@ -644,23 +658,26 @@ export default function OrderPad({ channel }: OrderPadProps) {
               const quantity = productQuantity(cart, item.id)
               return (
                 <li key={item.id} className={[quantity > 0 ? 'is-chosen' : '', soldOutIds.has(item.id) ? 'is-unavailable' : ''].join(' ').trim()}>
-                  {item.imageUrls?.[0] && <img className="menu-product-image" src={item.imageUrls[0]} alt={item.name} loading="lazy" />}
+                  {stepped
+                    ? item.imageUrls?.[0] && <img className="menu-product-image" src={item.imageUrls[0]} alt={item.name} loading="lazy" />
+                    : <MenuProductImage src={item.imageUrls?.[0]} name={item.name} />}
+
                   <div className="menu-item-body">
                     <strong>{item.name}</strong>
                     {item.description && <small>{item.description}</small>}
                     <em>{formatYen(item.price)}</em>
                     {soldOutIds.has(item.id) && <small role="status" className="menu-item-unavailable">{item.orderable === false ? '在庫切れ' : '売切れ'}</small>}
                   </div>
-                  <div className="menu-item-actions">
-                    <button
+                  <div className={`menu-item-actions${quantity === 0 ? ' is-empty' : ''}`}>
+                    {(stepped || quantity > 0) && <button
                       type="button"
                       aria-label={`${item.name} を1つ減らす`}
                       disabled={quantity === 0}
                       onClick={() => updateCart((current) => removeOneOfProduct(current, item.id))}
                     >
                       −
-                    </button>
-                    <span aria-live="polite" aria-label={`${item.name} の数量`}>
+                    </button>}
+                    <span className={!stepped && quantity === 0 ? 'sr-only' : undefined} aria-live="polite" aria-label={`${item.name} の数量`}>
                       {quantity}
                     </span>
                     <button
@@ -669,7 +686,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
                       disabled={soldOutIds.has(item.id) || loadingChoices === item.id}
                       onClick={() => void addProduct(item)}
                     >
-                      ＋
+                      {loadingChoices === item.id ? '…' : !stepped && quantity === 0 ? '＋ 追加' : '＋'}
                     </button>
                   </div>
                 </li>
@@ -679,8 +696,12 @@ export default function OrderPad({ channel }: OrderPadProps) {
         </section>
       ))}
 
-      {menu && items.length > 0 && query.trim() !== '' && grouped.length === 0 && (
-        <p className="menu-empty">「{query.trim()}」に合うメニューがありません。</p>
+      {menu && items.length > 0 && resultCount === 0 && (
+        <div className="order-no-results">
+          <strong>該当する商品がありません</strong>
+          <p>キーワードを短くするか、カテゴリを変更してお探しください。</p>
+          <button type="button" onClick={clearFilters}>すべてのメニューを見る</button>
+        </div>
       )}
 
       {count > 0 && (
@@ -690,7 +711,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
           onClick={() => (stepped ? goTo('confirm') : (() => { summaryRef.current?.scrollIntoView?.({ block: 'start' }); summaryRef.current?.focus({ preventScroll: true }) })())}
         >
           <strong>{`${count}点 · ${formatYen(total)}`}</strong>
-          <span>{stepped ? '確認へ →' : '注文内容を確認 →'}</span>
+          <span>{stepped ? '確認へ →' : 'カートを確認 →'}</span>
         </button>
       )}
       </>)}
@@ -771,7 +792,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         {!stepped && guestFields}
 
 
-        {submitError && (
+        {stepped && submitError && (
           <p className="step-error" role="alert">
             {submitError}
           </p>

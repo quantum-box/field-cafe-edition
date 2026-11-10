@@ -47,3 +47,12 @@ it('shows the product photo alongside its name and price', () => {
   expect(screen.getByRole('img', { name: 'カフェラテ' })).toHaveAttribute('src', 'https://field.example/photo')
   expect(screen.getByRole('button', { name: 'カフェラテを1つ追加' })).toBeEnabled()
 })
+
+it('matches hiragana queries and clears filters without changing the cart', () => {
+  render(<MenuStep {...props} />)
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'らて' } })
+  expect(screen.getByRole('heading', { name: 'カフェラテ' })).toBeInTheDocument()
+  expect(screen.queryByRole('heading', { name: 'チーズケーキ' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '条件をクリア' }))
+  expect(screen.getByRole('heading', { name: 'チーズケーキ' })).toBeInTheDocument()
+})
