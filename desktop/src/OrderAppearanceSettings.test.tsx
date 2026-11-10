@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import OrderAppearanceSettings from './OrderAppearanceSettings'
+import { useOrderAppearance } from './orderAppearance'
 import { fetchOrderAppearance, putOrderAppearance } from './api'
 
 vi.mock('./api', () => ({ fetchOrderAppearance: vi.fn(), putOrderAppearance: vi.fn() }))
@@ -32,4 +33,20 @@ test('failed save is visible and keeps the draft for retry', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('保存できませんでした')
   expect(screen.getByLabelText('メニューの配色')).toHaveValue('warm')
   expect(screen.queryByText('表示設定を保存しました。')).not.toBeInTheDocument()
+})
+
+function PublicDesign() {
+  const [appearance] = useOrderAppearance()
+  return <output aria-label="公開デザイン">{appearance.layout}/{appearance.palette}</output>
+}
+
+test('public clients read shared settings and refresh from the server on focus', async () => {
+  localStorage.setItem('field-cafe.order-appearance.v1', JSON.stringify({ layout: 'large', palette: 'blue' }))
+  vi.mocked(fetchOrderAppearance).mockResolvedValue({ layout: 'list', palette: 'standard', revision: 2 })
+  render(<PublicDesign />)
+  await waitFor(() => expect(screen.getByLabelText('公開デザイン')).toHaveTextContent('list/standard'))
+  vi.mocked(fetchOrderAppearance).mockResolvedValue({ layout: 'categories', palette: 'warm', revision: 3 })
+  fireEvent(window, new Event('focus'))
+  await waitFor(() => expect(screen.getByLabelText('公開デザイン')).toHaveTextContent('categories/warm'))
+  expect(putOrderAppearance).not.toHaveBeenCalled()
 })
