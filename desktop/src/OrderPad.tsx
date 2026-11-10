@@ -530,7 +530,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   }
 
   return (
-    <div className={`order-pad${stepped ? '' : ' mobile-order'}`} data-layout={appearance.layout} data-palette={appearance.palette} data-design={selectedOrderDesign(appearance) ?? 'custom'}>
+    <div className={`order-pad${stepped ? '' : ' mobile-order'}${!stepped && step === 'confirm' ? ' is-confirming' : ''}`} data-layout={appearance.layout} data-palette={appearance.palette} data-design={selectedOrderDesign(appearance) ?? 'custom'}>
       <section className="page-intro">
         <div>
           <p className="section-code">{channel === 'staff' ? 'Staff order entry' : 'Mobile order'}</p>
@@ -715,7 +715,11 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
       {step === 'confirm' && (
       <section className="order-summary" aria-labelledby="order-summary-title" ref={summaryRef} tabIndex={-1}>
-        <h2 id="order-summary-title">ご注文内容</h2>
+        {!stepped && <button type="button" className="back-button confirmation-back" onClick={() => goTo('menu')} disabled={submitting}>← メニューに戻る</button>}
+        <div className="confirmation-heading">
+          <h2 id="order-summary-title">ご注文内容</h2>
+          {!stepped && <span>{count}点</span>}
+        </div>
         {stepped && (
           <p className="order-guest-chip">
             {guestSummary} <button type="button" onClick={() => goTo('guest')}>変更</button>
@@ -747,9 +751,11 @@ export default function OrderPad({ channel }: OrderPadProps) {
               const label = choices ? `${line.item.name}（${choices}）` : line.item.name
               return (
                 <li key={line.key}>
+                  {!stepped && <MenuProductImage src={line.item.imageUrls?.[0] ?? imageUrlsByProduct[line.item.id]?.[0]} name={line.item.name} />}
                   <span className="order-line-title">
                     {line.item.name}
                     {choices && <small>{choices}</small>}
+                    {!stepped && <small className="order-unit-price">{formatYen(line.unitPrice)} / 点</small>}
                   </span>
                   <span className="order-line-quantity">
                     <button
@@ -759,7 +765,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
                     >
                       −
                     </button>
-                    × {line.line.quantity}
+                    <span aria-label="数量">{stepped ? '× ' : ''}{line.line.quantity}</span>
                     <button
                       type="button"
                       aria-label={`ご注文内容の${label} を1つ追加`}
@@ -786,7 +792,10 @@ export default function OrderPad({ channel }: OrderPadProps) {
           </ul>
         )}
 
-        {!stepped && guestFields}
+        {!stepped && <section className="confirmation-details" aria-labelledby="confirmation-details-title">
+          <h2 id="confirmation-details-title">お受け取り情報</h2>
+          {guestFields}
+        </section>}
 
 
         {submitError && (
@@ -797,7 +806,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
         <footer className="order-actions">
           <div className="order-total">
-            <span>{count}点</span>
+            <span>{stepped ? `${count}点` : 'お支払い合計'}</span>
             <strong>{formatYen(total)}</strong>
           </div>
           <button
@@ -810,9 +819,9 @@ export default function OrderPad({ channel }: OrderPadProps) {
             <span aria-hidden="true">→</span>
           </button>
         </footer>
-        <button type="button" className="back-button" onClick={() => goTo('menu')} disabled={submitting}>
+        {stepped && <button type="button" className="back-button" onClick={() => goTo('menu')} disabled={submitting}>
           ← メニューに戻る
-        </button>
+        </button>}
       </section>
       )}
 

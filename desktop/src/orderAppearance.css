@@ -154,3 +154,45 @@
   padding: 0;
   border: 0;
 }
+
+/* Confirmation uses the same tenant palette with a focused, receipt-like layout. */
+.mobile-order.is-confirming { max-width: 720px; padding-top: 20px; gap: 20px; }
+.mobile-order.is-confirming .page-intro h1 { font-size: 1.5rem; }
+.mobile-order.is-confirming .order-summary { padding: 0; gap: 0; border: 0; border-radius: 0; background: transparent; scroll-margin-top: 16px; }
+.confirmation-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.mobile-order .confirmation-heading { padding: 20px 0 12px; }
+.mobile-order .confirmation-heading > span { color: var(--order-muted); font-size: .875rem; }
+.mobile-order .confirmation-back { align-self: flex-start; min-height: 44px; margin: 0; padding: 8px 0; color: var(--order-accent); text-decoration: none; font-size: .875rem; }
+.mobile-order .order-lines { gap: 0; }
+.mobile-order .order-lines > li { grid-template-columns: 76px minmax(0, 1fr) auto; align-items: center; gap: 10px 16px; padding: 18px 0; border-bottom: 1px solid var(--order-border); font-size: 1rem; }
+.mobile-order .order-lines .menu-product-visual { grid-column: 1; grid-row: 1 / 3; width: 76px; height: 76px; min-height: 0; aspect-ratio: 1; border-radius: 8px; }
+.mobile-order .order-lines .menu-product-placeholder { gap: 0; }
+.mobile-order .order-lines .menu-product-placeholder svg { width: 32px; height: 32px; }
+.mobile-order .order-lines .menu-product-placeholder > span { display: none; }
+.mobile-order .order-line-title { grid-column: 2; grid-row: 1; gap: 4px; font-weight: 650; line-height: 1.45; overflow-wrap: anywhere; }
+.mobile-order .order-line-title small { color: var(--order-muted); font-size: .8125rem; font-weight: 400; }
+.mobile-order .order-line-quantity { grid-column: 2; grid-row: 2; justify-self: start; gap: 0; border: 1px solid var(--order-border); border-radius: 6px; overflow: hidden; }
+.mobile-order .order-line-quantity button { width: 44px; height: 44px; border: 0; border-radius: 0; background: var(--order-surface); color: var(--order-accent); }
+.mobile-order .order-line-quantity > span { min-width: 30px; text-align: center; font-size: .9375rem; font-variant-numeric: tabular-nums; }
+.mobile-order .order-lines > li > strong { grid-column: 3; grid-row: 1 / 3; font-size: 1rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mobile-order .order-line-note { grid-column: 2 / -1; width: 100%; margin: 2px 0 0; min-height: 44px; padding: 10px 12px; color: var(--order-text); background: var(--order-surface); border: 1px solid var(--order-border); border-radius: 6px; font-size: .875rem; }
+.mobile-order .confirmation-details { display: grid; gap: 16px; padding: 24px 0; }
+.mobile-order .confirmation-details .order-fields { gap: 16px; }
+.mobile-order .confirmation-details .field > span { font-size: .875rem; color: var(--order-text); }
+.mobile-order .confirmation-details .field em { color: var(--order-muted); font-size: .75rem; font-weight: 400; }
+.mobile-order .confirmation-details input { min-width: 0; min-height: 48px; padding: 12px; border: 1px solid var(--order-border); border-radius: 6px; background: var(--order-surface); color: var(--order-text); font-size: 1rem; }
+.mobile-order .order-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 20px; border-radius: 8px; background: var(--order-tint); }
+.mobile-order .order-total { justify-content: space-between; gap: 16px; }
+.mobile-order .order-total span { color: var(--order-text); font-size: .9375rem; font-weight: 600; }
+.mobile-order .order-total strong { font-family: inherit; font-size: 1.75rem; font-variant-numeric: tabular-nums; letter-spacing: 0; }
+.mobile-order .order-actions .primary-button { display: flex; align-items: center; justify-content: center; gap: 16px; width: 100%; min-height: 54px; border-radius: 6px; font-size: 1rem; }
+@media (max-width: 480px) {
+  .mobile-order.is-confirming { padding-top: 12px; gap: 12px; }
+  .mobile-order .order-lines > li { grid-template-columns: 64px minmax(0, 1fr) auto; gap: 10px; }
+  .mobile-order .order-lines .menu-product-visual { width: 64px; height: 64px; }
+  .mobile-order .order-line-title { grid-column: 2 / -1; }
+  .mobile-order .order-lines > li > strong { grid-row: 2; }
+  .mobile-order .order-line-note { grid-column: 1 / -1; }
+  .mobile-order .order-actions { padding: 16px; }
+  .mobile-order .confirmation-details .order-fields { grid-template-columns: 1fr; }
+}
