@@ -960,6 +960,8 @@ pub struct StorefrontProduct {
     pub list_price: i64,
     pub publication_name: Option<String>,
     pub category_id: Option<String>,
+    #[serde(default)]
+    pub image_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1103,6 +1105,8 @@ pub struct MenuItem {
     /// the id carts take, and the only link between the two stores.
     #[serde(default)]
     pub storefront_product_id: Option<String>,
+    #[serde(default)]
+    pub image_urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]

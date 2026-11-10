@@ -40,3 +40,10 @@ it('shows a sold-out product and prevents adding it while allowing removal', () 
   expect(screen.getByRole('button', { name: 'カフェラテを1つ追加' })).toBeDisabled()
   expect(screen.getByRole('button', { name: 'カフェラテを1つ減らす' })).toBeEnabled()
 })
+
+it('shows the product photo alongside its name and price', () => {
+  const photographed = [{ ...groups[0], items: [{ ...groups[0].items[0], imageUrls: ['https://field.example/photo'] }] }]
+  render(<MenuStep {...props} groups={photographed} />)
+  expect(screen.getByRole('img', { name: 'カフェラテ' })).toHaveAttribute('src', 'https://field.example/photo')
+  expect(screen.getByRole('button', { name: 'カフェラテを1つ追加' })).toBeEnabled()
+})

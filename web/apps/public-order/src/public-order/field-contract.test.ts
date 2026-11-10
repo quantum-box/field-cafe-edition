@@ -290,3 +290,8 @@ it('only carries secure hosted checkout links into the public UI', () => {
   expect(normalizeFieldOrder({ id: 'co_test', checkout_url: 'https://checkout.stripe.com/test', items: [] }).checkoutUrl).toBe('https://checkout.stripe.com/test')
   expect(normalizeFieldOrder({ id: 'co_test', checkout_url: 'javascript:alert(1)', items: [] }).checkoutUrl).toBeUndefined()
 })
+
+it('keeps public product photos for the QR menu and ignores opaque image ids', () => {
+  const menu = normalizeFieldMenu({ categories: [], products: { items: [{ id: 'pd_photo', name: 'ラテ', list_price: 580, image_ids: ['https://field.example/photo', 'img_internal'] }] } })
+  expect(menu.items[0].imageUrls).toEqual(['https://field.example/photo'])
+})

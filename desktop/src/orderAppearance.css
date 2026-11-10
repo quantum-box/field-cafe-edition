@@ -64,3 +64,4 @@
   .mobile-order .order-line-title { grid-column: 1 / -1; }
 }
 @media (max-width: 359px) { .mobile-order[data-layout='cards'] .menu-list { grid-template-columns: 1fr; } }
+.mobile-order[data-layout='cards'] .menu-product-image { width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; }

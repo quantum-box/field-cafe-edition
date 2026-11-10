@@ -56,6 +56,7 @@ export function MenuStep({ groups, cart, error, loadingChoices, disabled, onAdd,
                   const configured = Object.values(cart).some(line => line.productId === item.id && (line.variantId || line.optionIds.length > 0))
                   return (
                     <li className={`menu-card ${quantity > 0 ? 'is-selected' : ''}`} key={item.id}>
+                      {item.imageUrls?.[0] && <img className="menu-product-image" src={item.imageUrls[0]} alt={item.name} loading="lazy" />}
                       <div className="menu-item-copy">
                         <h3>{item.name}</h3>
                         {item.description && <p>{item.description}</p>}

@@ -1880,3 +1880,14 @@ button { border-radius: 0; }
 .credential-review-badge { justify-self: start; padding: 4px 10px; font-size: 0.8rem; font-weight: 700; border: 1px solid #c8d0cd; background: #edf1ee; color: #425a50; }
 .credential-review-badge.is-pending { border-color: #dec18b; background: #fff8e9; color: #63451d; }
 .credential-review-badge.is-unknown { border-color: #c88787; background: #fff0ed; color: #8a3025; }
+
+/* 商品写真は商品マスタに保存し、管理画面と注文画面で共有する。 */
+.menu-product-photo { display: grid; gap: 12px; margin: 0; padding: 20px 0; border: 0; border-top: 1px solid #c8d0cd; min-width: 0; }
+.menu-product-photo legend { padding: 0 8px 0 0; font-weight: 600; }
+.menu-product-photo legend small, .menu-product-photo p { color: #53686d; font-size: .875rem; }
+.menu-product-photo p { margin: 0; line-height: 1.6; }
+.menu-product-photo > img { width: 200px; max-width: 100%; height: 150px; border-radius: 8px; object-fit: cover; }
+.menu-product-photo .primary-button { justify-self: start; }
+.menu-product-photo input { max-width: 100%; }
+.menu-product-image { width: 88px; height: 88px; flex-shrink: 0; object-fit: cover; border-radius: 6px; }
+@media (max-width: 480px) { .menu-product-image { width: 64px; height: 64px; } }

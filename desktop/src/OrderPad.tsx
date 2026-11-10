@@ -644,6 +644,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
               const quantity = productQuantity(cart, item.id)
               return (
                 <li key={item.id} className={[quantity > 0 ? 'is-chosen' : '', soldOutIds.has(item.id) ? 'is-unavailable' : ''].join(' ').trim()}>
+                  {item.imageUrls?.[0] && <img className="menu-product-image" src={item.imageUrls[0]} alt={item.name} loading="lazy" />}
                   <div className="menu-item-body">
                     <strong>{item.name}</strong>
                     {item.description && <small>{item.description}</small>}
