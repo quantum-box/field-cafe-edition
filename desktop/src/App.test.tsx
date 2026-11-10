@@ -164,3 +164,15 @@ test('preserves the tenant in header and new-tab links', async () => {
   fireEvent.click(tab('メニュー管理'))
   expect(window.location.pathname).toBe('/t/tn_test/menu')
 })
+
+
+test('keeps the menu creation URL through app routing and returns to the list', async () => {
+  mockEmptyMenu()
+  window.history.replaceState(null, '', '/t/tn_test/menu/new')
+  render(<App />)
+  expect(await screen.findByRole('heading', { name: 'メニューを追加', level: 1 })).toBeInTheDocument()
+  expect(window.location.pathname).toBe('/t/tn_test/menu/new')
+  fireEvent.click(screen.getByRole('button', { name: 'メニュー一覧に戻る' }))
+  expect(window.location.pathname).toBe('/t/tn_test/menu')
+  expect(screen.queryByLabelText(/メニュー名/)).not.toBeInTheDocument()
+})

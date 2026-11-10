@@ -68,6 +68,7 @@ const VIEWS = Object.keys(VIEW_PATHS) as View[]
 export function viewFromPath(pathname: string): View {
   const localPath = pathname.replace(/^\/t\/[^/]+(?=\/|$)/, '')
   const normalized = `/${localPath.replace(/^\/+/, '').replace(/\/+$/, '')}`
+  if (/^\/menu\/(?:new|[^/]+\/edit)$/.test(normalized)) return 'menu'
   return VIEWS.find((view) => VIEW_PATHS[view] === normalized) ?? DEFAULT_VIEW
 }
 
@@ -127,7 +128,8 @@ export function useView(): [View, (view: View) => void] {
 
   useEffect(() => {
     const canonical = viewPath(view, tenantFromPath(pathname))
-    if (window.location.pathname !== canonical) {
+    const isMenuEditor = view === 'menu' && /\/menu\/(?:new|[^/]+\/edit)\/?$/.test(pathname)
+    if (!isMenuEditor && window.location.pathname !== canonical) {
       navigatePath(canonical, true)
     }
     document.title = `${VIEW_TITLES[view]} | Field Cafe Edition`

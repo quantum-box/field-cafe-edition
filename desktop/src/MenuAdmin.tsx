@@ -2,7 +2,7 @@ import { ChoiceSelect } from './ChoiceSelect'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import MenuPhotoImport from './MenuPhotoImport'
 import ProductAvailabilityControl from './ProductAvailabilityControl'
-import { viewPath } from './routing'
+import { navigatePath, usePathname, viewPath } from './routing'
 import { matchesSearch } from './searchText'
 import {
   createMenuItem,
@@ -73,6 +73,12 @@ function draftGroups(groups: EditableOptionGroup[]): OptionGroupInput[] {
  * is saved once more.
  */
 export default function MenuAdmin() {
+  const pathname = usePathname()
+  const menuPath = viewPath('menu')
+  const isNew = pathname.replace(/\/+$/, '') === `${menuPath}/new`
+  const editMatch = /^(.+)\/([^/]+)\/edit\/?$/.exec(pathname)
+  const routeItemId = editMatch?.[1] === menuPath ? editMatch[2] : null
+  const isEditor = isNew || routeItemId !== null
   const [items, setItems] = useState<MenuItem[]>([])
   const [error, setError] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
@@ -82,11 +88,10 @@ export default function MenuAdmin() {
   const [loadingChoices, setLoadingChoices] = useState(false)
   const [choicesFailed, setChoicesFailed] = useState(false)
   const editingRequest = useRef(0)
-  const [formOpen, setFormOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [activeCategory, setActiveCategory] = useState<string | null>(null)
   const formRef = useRef<HTMLFormElement>(null)
-  const showForm = formOpen || editingId !== null
+  const showForm = isNew || editingId !== null
 
   const closeForm = () => {
     editingRequest.current++
@@ -94,7 +99,7 @@ export default function MenuAdmin() {
     setChoicesFailed(false)
     setEditingId(null)
     setDraft(EMPTY_DRAFT)
-    setFormOpen(false)
+    navigatePath(menuPath)
     setError(null)
   }
 
@@ -134,7 +139,7 @@ export default function MenuAdmin() {
     )
     sections.forEach((section) => observer.observe(section))
     return () => observer.disconnect()
-  }, [groups])
+  }, [groups, isEditor])
 
   const jumpTo = (name: string) => {
     setActiveCategory(name)
@@ -145,9 +150,8 @@ export default function MenuAdmin() {
   }
 
   const addTo = (name: string) => {
-    closeForm()
-    setDraft({ ...EMPTY_DRAFT, category: name === UNCATEGORIZED ? '' : name })
-    setFormOpen(true)
+    const category = name === UNCATEGORIZED ? '' : name
+    navigatePath(`${menuPath}/new?category=${encodeURIComponent(category)}`)
   }
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -216,7 +220,7 @@ export default function MenuAdmin() {
       )
       setDraft(EMPTY_DRAFT)
       setEditingId(null)
-      setFormOpen(false)
+      navigatePath(menuPath)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'メニューを保存できませんでした')
     } finally {
@@ -253,6 +257,22 @@ export default function MenuAdmin() {
       if (requestId === editingRequest.current) setLoadingChoices(false)
     }
   }
+
+  useEffect(() => {
+    editingRequest.current++
+    setEditingId(null)
+    setDraft({ ...EMPTY_DRAFT, category: isNew ? new URLSearchParams(window.location.search).get('category') ?? '' : '' })
+    setLoadingChoices(false)
+    setChoicesFailed(false)
+    if (!routeItemId || !loaded) setError(null)
+    if (routeItemId && loaded) {
+      const item = items.find((entry) => encodeURIComponent(entry.id) === routeItemId)
+      if (item) void edit(item)
+      else setError((current) => current ?? '指定されたメニューが見つかりません。')
+    }
+    return () => { editingRequest.current++ }
+    // Initialize on navigation and initial load, preserving the draft during item updates.
+  }, [pathname, loaded])
 
   const togglePublished = async (item: MenuItem) => {
     setError(null)
@@ -313,11 +333,12 @@ export default function MenuAdmin() {
       <section className="page-intro">
         <div>
           <p className="section-code">Menu master</p>
-          <h1>メニュー管理</h1>
+          <h1>{isEditor ? (isNew ? 'メニューを追加' : 'メニューを編集') : 'メニュー管理'}</h1>
         </div>
         <p>メニューは TACHYON Field の商品マスタに保存され、他のアプリからも同じ内容が見えます。在庫を管理する商品は、Field で在庫を登録してから注文してください。</p>
       </section>
 
+      {!isEditor && <>
       <p className="menu-admin-note">店舗全体の注文受付は、<a href={viewPath('table-qrs')}>卓上 QR 管理で店舗を選んで停止・再開</a>できます。</p>
 
       <MenuPhotoImport onRegistered={() => void load()} />
@@ -332,7 +353,7 @@ export default function MenuAdmin() {
           onChange={(event) => setQuery(event.target.value)}
         />
         {!showForm && (
-          <button type="button" className="primary-button" onClick={() => setFormOpen(true)}>
+          <button type="button" className="primary-button" onClick={() => navigatePath(`${menuPath}/new`)}>
             ＋ メニューを追加
           </button>
         )}
@@ -351,6 +372,11 @@ export default function MenuAdmin() {
           ))}
         </nav>
       )}
+
+      </>}
+
+      {isEditor && <button type="button" className="back-button" onClick={closeForm}>メニュー一覧に戻る</button>}
+      {isEditor && !showForm && error && <p className="step-error" role="alert">{error}</p>}
 
       {showForm && (
       <form className="menu-form" onSubmit={save} noValidate ref={formRef}>
@@ -557,6 +583,8 @@ export default function MenuAdmin() {
       </form>
       )}
 
+      {!isEditor && <>
+      {error && <p className="step-error" role="alert">{error}</p>}
       {loaded && items.length === 0 && <p className="menu-empty">登録されたメニューがありません。</p>}
 
       {loaded && items.length > 0 && groups.length === 0 && (
@@ -605,7 +633,7 @@ export default function MenuAdmin() {
                 />
                 公開
               </label>
-              <button type="button" onClick={() => void edit(item)}>
+              <button type="button" onClick={() => navigatePath(`${menuPath}/${encodeURIComponent(item.id)}/edit`)}>
                 編集
               </button>
             </div>
@@ -614,6 +642,7 @@ export default function MenuAdmin() {
       </ul>
       </section>
       ))}
+      </>}
     </div>
   )
 }
