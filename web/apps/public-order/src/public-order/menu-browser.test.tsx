@@ -40,3 +40,33 @@ it('shows a sold-out product and prevents adding it while allowing removal', () 
   expect(screen.getByRole('button', { name: 'カフェラテを1つ追加' })).toBeDisabled()
   expect(screen.getByRole('button', { name: 'カフェラテを1つ減らす' })).toBeEnabled()
 })
+
+it('shows the product photo alongside its name and price', () => {
+  const photographed = [{ ...groups[0], items: [{ ...groups[0].items[0], imageUrls: ['https://field.example/photo'] }] }]
+  render(<MenuStep {...props} groups={photographed} />)
+  expect(screen.getByRole('img', { name: 'カフェラテ' })).toHaveAttribute('src', 'https://field.example/photo')
+  expect(screen.getByRole('button', { name: 'カフェラテを1つ追加' })).toBeEnabled()
+})
+
+it('matches hiragana queries and clears filters without changing the cart', () => {
+  render(<MenuStep {...props} />)
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'らて' } })
+  expect(screen.getByRole('heading', { name: 'カフェラテ' })).toBeInTheDocument()
+  expect(screen.queryByRole('heading', { name: 'チーズケーキ' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '条件をクリア' }))
+  expect(screen.getByRole('heading', { name: 'チーズケーキ' })).toBeInTheDocument()
+})
+
+it('switches the four design presets and restores the selected design on remount', () => {
+  localStorage.clear()
+  const { container, unmount } = render(<MenuStep {...props} cart={changeLineQuantity({}, 'coffee', 2)} />)
+  for (const [name, design] of [['A 写真カード', 'a'], ['B コンパクト一覧', 'b'], ['C カテゴリ重視', 'c'], ['D 大きな文字', 'd']]) {
+    fireEvent.click(screen.getByRole('radio', { name: new RegExp(name), hidden: true }))
+    expect(container.querySelector('.menu-browser')).toHaveAttribute('data-design', design)
+    expect(screen.getByRole('button', { name: 'カフェラテを1つ減らす' })).toBeEnabled()
+  }
+  unmount()
+  const next = render(<MenuStep {...props} />)
+  expect(next.container.querySelector('.menu-browser')).toHaveAttribute('data-design', 'd')
+  localStorage.clear()
+})

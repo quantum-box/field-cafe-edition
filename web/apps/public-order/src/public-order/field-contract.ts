@@ -80,11 +80,16 @@ export function normalizeFieldMenu(value: unknown): Menu {
   const items = arrayValue(objectValue(object.products).items)
     .map((entry) => {
       const product = objectValue(entry)
+      const images = product.image_ids
       const publicationName = nullableString(product.publication_name)
       return {
         id: stringValue(product.id),
         name: publicationName ?? stringValue(product.name),
         description: nullableString(product.description),
+        ...(Array.isArray(images) ? {
+          imageUrls: images.filter((url): url is string =>
+            typeof url === 'string' && /^https?:\/\//.test(url)),
+        } : {}),
         price: Math.max(0, integerValue(product.list_price, 0)),
         categoryId: nullableString(product.category_id),
         ...(typeof product.orderable === 'boolean' ? { orderable: product.orderable } : {}),

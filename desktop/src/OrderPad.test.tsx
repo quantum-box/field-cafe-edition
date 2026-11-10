@@ -543,3 +543,115 @@ test('an order without guest counts sends none', async () => {
   expect(sent).toBeDefined()
   expect(sent?.guestCounts).toBeUndefined()
 })
+
+test('lets guests choose layout and palette, preserving their cart across display changes', async () => {
+  mockPad()
+  await renderPad()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await waitFor(() => expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1'))
+  fireEvent.change(screen.getByLabelText('メニューの並び方'), { target: { value: 'large' } })
+  fireEvent.change(screen.getByLabelText('メニューの配色'), { target: { value: 'forest' } })
+  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-layout', 'large')
+  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-palette', 'forest')
+  expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1')
+  cleanup()
+  render(<OrderPad channel="self" />)
+  await screen.findByRole('button', { name: 'カフェラテ を1つ追加' })
+  expect(screen.getByLabelText('メニューの並び方')).toHaveValue('large')
+  expect(screen.getByLabelText('メニューの配色')).toHaveValue('forest')
+})
+
+test('filters a guest category and keeps the cart available when its product is hidden', async () => {
+  mockPad()
+  await renderPad()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await waitFor(() => expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1'))
+  fireEvent.click(screen.getByRole('button', { name: 'フード 1' }))
+  expect(screen.queryByRole('button', { name: 'カフェラテ を1つ追加' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'トースト を1つ追加' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /カートを確認/ })).toHaveTextContent('560円')
+  fireEvent.click(screen.getByRole('button', { name: 'すべて' }))
+  expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1')
+})
+
+test('invalid or unavailable appearance storage falls back to readable defaults', async () => {
+  localStorage.setItem('field-cafe.order-appearance.v1', '{broken')
+  mockPad()
+  await renderPad()
+  expect(screen.getByLabelText('メニューの並び方')).toHaveValue('cards')
+  cleanup()
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('disabled') })
+  await renderPad()
+  fireEvent.change(screen.getByLabelText('メニューの配色'), { target: { value: 'warm' } })
+  expect(screen.getByLabelText('メニューの配色')).toHaveValue('warm')
+})
+
+test('combines category and kana search while keeping categories and a clear way back', async () => {
+  mockPad()
+  await renderPad()
+  fireEvent.click(screen.getByRole('button', { name: 'フード 1' }))
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'らて' } })
+  expect(screen.getByText('該当する商品がありません')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'フード 1' })).toHaveAttribute('aria-pressed', 'true')
+  fireEvent.click(screen.getByRole('button', { name: 'すべてのメニューを見る' }))
+  expect(screen.getByRole('searchbox')).toHaveValue('')
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'らて' } })
+  expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'トースト を1つ追加' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '検索をクリア' }))
+  expect(screen.getByRole('button', { name: 'トースト を1つ追加' })).toBeInTheDocument()
+})
+
+test('offers one add action for an unselected product and shows quantity controls after adding', async () => {
+  mockPad()
+  await renderPad()
+  expect(screen.queryByRole('button', { name: 'カフェラテ を1つ減らす' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'カフェラテ を1つ追加' })).toHaveTextContent('追加')
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  expect(await screen.findByRole('button', { name: 'カフェラテ を1つ減らす' })).toBeEnabled()
+})
+
+test('starts the next guest order with no previous search filters', async () => {
+  mockPad([[/\/v1\/orders$/, () => json(PLACED, 201)]])
+  await renderPad()
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'らて' } })
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await waitFor(() => expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1'))
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  fireEvent.click(await screen.findByRole('button', { name: 'はじめの画面へ戻る' }))
+  expect(await screen.findByRole('searchbox')).toHaveValue('')
+  expect(screen.getByRole('button', { name: 'トースト を1つ追加' })).toBeInTheDocument()
+})
+
+test('switches all four designs without losing cart contents or search and persists the selected preset', async () => {
+  mockPad()
+  await renderPad()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await waitFor(() => expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1'))
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'らて' } })
+  for (const [name, design, layout, palette] of [
+    ['A 写真カード', 'a', 'cards', 'forest'],
+    ['B コンパクト一覧', 'b', 'list', 'standard'],
+    ['C カテゴリ重視', 'c', 'categories', 'warm'],
+    ['D 大きな文字', 'd', 'large', 'blue'],
+  ]) {
+    fireEvent.click(screen.getByRole('radio', { name: new RegExp(name), hidden: true }))
+    expect(document.querySelector('.mobile-order')).toHaveAttribute('data-design', design)
+    expect(document.querySelector('.mobile-order')).toHaveAttribute('data-layout', layout)
+    expect(document.querySelector('.mobile-order')).toHaveAttribute('data-palette', palette)
+    expect(screen.getByRole('searchbox')).toHaveValue('らて')
+    expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1')
+  }
+  cleanup()
+  render(<OrderPad channel="self" />)
+  await screen.findByRole('button', { name: 'カフェラテ を1つ追加' })
+  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-design', 'd')
+})
+
+test('keeps earlier individually saved appearance settings', async () => {
+  localStorage.setItem('field-cafe.order-appearance.v1', JSON.stringify({ layout: 'cards', palette: 'warm' }))
+  mockPad()
+  await renderPad()
+  expect(document.querySelector('.mobile-order')).toHaveAttribute('data-design', 'custom')
+  expect(screen.getByLabelText('メニューの配色')).toHaveValue('warm')
+})

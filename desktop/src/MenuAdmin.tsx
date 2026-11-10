@@ -1,6 +1,7 @@
 import { ChoiceSelect } from './ChoiceSelect'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import MenuPhotoImport from './MenuPhotoImport'
+import MenuProductPhoto from './MenuProductPhoto'
 import ProductAvailabilityControl from './ProductAvailabilityControl'
 import { navigatePath, usePathname, viewPath } from './routing'
 import { matchesSearch } from './searchText'
@@ -85,6 +86,7 @@ export default function MenuAdmin() {
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [uploadingPhoto, setUploadingPhoto] = useState(false)
   const [loadingChoices, setLoadingChoices] = useState(false)
   const [choicesFailed, setChoicesFailed] = useState(false)
   const editingRequest = useRef(0)
@@ -174,6 +176,7 @@ export default function MenuAdmin() {
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (uploadingPhoto) return
     if (!draft.name.trim()) {
       setError('メニュー名を入力してください。')
       return
@@ -446,6 +449,14 @@ export default function MenuAdmin() {
           </label>
         </div>
 
+        <MenuProductPhoto
+          key={editingId ?? 'new'}
+          item={items.find(item => item.id === editingId)}
+          disabled={saving}
+          onBusyChange={setUploadingPhoto}
+          onUploaded={saved => setItems(current => current.map(item => item.id === saved.id ? saved : item))}
+        />
+
         <fieldset className="option-editor" disabled={loadingChoices || choicesFailed}>
           <legend>
             選択肢 <em>任意</em>
@@ -576,7 +587,7 @@ export default function MenuAdmin() {
               </button>
             )}
           </span>
-          <button type="submit" className="primary-button" disabled={saving || loadingChoices}>
+          <button type="submit" className="primary-button" disabled={saving || uploadingPhoto || loadingChoices}>
             {saving ? '保存中…' : editingId ? '変更を保存する' : 'メニューに追加する'}
           </button>
         </footer>
@@ -604,6 +615,7 @@ export default function MenuAdmin() {
       <ul className="menu-admin-list">
         {groupItems.map((item) => (
           <li key={item.id} className={item.published ? '' : 'is-unpublished'}>
+            {item.imageUrls?.[0] && <img className="menu-product-image" src={item.imageUrls[0]} alt={`${item.name}の商品写真`} loading="lazy" />}
             <div className="menu-admin-body">
               <strong>{item.name}</strong>
               <em>{formatYen(item.price)}</em>

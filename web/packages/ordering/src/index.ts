@@ -16,6 +16,7 @@ export interface MenuCategory {
 }
 
 export interface MenuItem {
+  imageUrls?: string[]
   id: string
   name: string
   description: string | null

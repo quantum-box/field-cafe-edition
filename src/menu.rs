@@ -46,6 +46,7 @@ pub struct MenuEntryResponse {
     /// False when Field counts this item's stock and none is left. The order
     /// screens show it as 在庫切れ and do not let it be added.
     pub orderable: bool,
+    pub image_urls: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -132,6 +133,7 @@ pub struct MenuItemResponse {
     /// The storefront product this row is sold as, once Field has projected
     /// it. The id the order screens use.
     pub storefront_product_id: Option<String>,
+    pub image_urls: Vec<String>,
 }
 
 /// The choices one product offers, priced in whole yen for the screens.
@@ -229,6 +231,7 @@ pub async fn get_menu_with_credentials(
                 description: product.description,
                 price: product.list_price,
                 category_id: product.category_id,
+                image_urls: displayable_image_urls(product.image_ids),
             })
             .collect(),
     }))
@@ -289,6 +292,89 @@ pub async fn create_menu_item(
         .await?;
 
     Ok((StatusCode::CREATED, Json(into_menu_item_response(item))))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImageUploadRequest {
+    content_type: String,
+    size: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageUploadResponse {
+    upload_url: String,
+    storage_key: String,
+    expires_at: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImageConfirmRequest {
+    storage_key: String,
+}
+
+fn image_path(item_id: &str, action: &str) -> Result<String, ApiError> {
+    if !item_id.starts_with("prod_")
+        || item_id.len() > 100
+        || !item_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(ApiError::bad_request("メニューを選び直してください。"));
+    }
+    Ok(format!("/v1/order/products/{item_id}/images/{action}"))
+}
+
+pub async fn create_image_upload_url(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(item_id): Path<String>,
+    Json(input): Json<ImageUploadRequest>,
+) -> Result<Json<ImageUploadResponse>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let path = image_path(&item_id, "upload-url")?;
+    if !matches!(
+        input.content_type.as_str(),
+        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+    ) || input.size == 0
+        || input.size > MENU_PHOTO_MAX_BYTES as u64
+    {
+        return Err(ApiError::bad_request(
+            "写真は10MB以下のJPEG・PNG・WebP・GIFを選んでください。",
+        ));
+    }
+    let response = state
+        .field
+        .request(
+            reqwest::Method::POST,
+            &path,
+            credentials.as_field(),
+            Some(serde_json::json!({"contentType": input.content_type, "size": input.size})),
+        )
+        .await?;
+    Ok(Json(response))
+}
+
+pub async fn confirm_image_upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(item_id): Path<String>,
+    Json(input): Json<ImageConfirmRequest>,
+) -> Result<Json<MenuItemResponse>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let path = image_path(&item_id, "confirm")?;
+    let item = state
+        .field
+        .request(
+            reqwest::Method::POST,
+            &path,
+            credentials.as_field(),
+            Some(serde_json::json!({"storageKey": input.storage_key, "primary": true})),
+        )
+        .await?;
+    Ok(Json(into_menu_item_response(item)))
 }
 
 /// Photos larger than this are refused before Field is asked; the console
@@ -410,6 +496,19 @@ fn validate(input: &MenuItemInput) -> Result<(), ApiError> {
     Ok(())
 }
 
+fn displayable_image_urls(urls: Vec<String>) -> Vec<String> {
+    urls.into_iter()
+        .filter(|value| {
+            reqwest::Url::parse(value).is_ok_and(|url| {
+                matches!(url.scheme(), "https" | "http")
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+        })
+        .collect()
+}
+
 fn into_menu_item_response(item: MenuItem) -> MenuItemResponse {
     let published = item.status.eq_ignore_ascii_case("ACTIVE")
         && item.publication_status.eq_ignore_ascii_case("PUBLIC");
@@ -422,6 +521,7 @@ fn into_menu_item_response(item: MenuItem) -> MenuItemResponse {
         price: item.list_price,
         category: item.category,
         storefront_product_id: item.storefront_product_id,
+        image_urls: displayable_image_urls(item.image_urls),
     }
 }
 
@@ -491,6 +591,7 @@ mod tests {
             list_price: 480,
             publication_name: None,
             category_id: None,
+            image_ids: Vec::new(),
         }
     }
 
@@ -509,6 +610,7 @@ mod tests {
             status: status.to_owned(),
             publication_status: publication_status.to_owned(),
             storefront_product_id: storefront_product_id.map(str::to_owned),
+            image_urls: Vec::new(),
         }
     }
 
@@ -669,5 +771,51 @@ mod tests {
         assert_eq!(response.option_groups[0].options[0].name, "牛乳");
         assert_eq!(response.option_groups[0].options[1].price_delta, 80);
         assert_eq!(response.option_groups[1].options[0].price_delta, 50);
+    }
+}
+
+#[cfg(test)]
+mod photo_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_image_ids_do_not_become_broken_photo_urls() {
+        assert_eq!(
+            displayable_image_urls(vec![
+                "img_legacy".into(),
+                "https://field.example/photo".into(),
+                "javascript:alert(1)".into()
+            ]),
+            vec!["https://field.example/photo"]
+        );
+    }
+
+    #[tokio::test]
+    async fn product_photo_routes_require_a_signed_in_caller() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let state = AppState::new(
+            crate::config::RuntimeConfig::default(),
+            crate::field::FieldClient::new("http://127.0.0.1:1".into()).unwrap(),
+            crate::auth::TachyonAuth::new("http://127.0.0.1:1".into()).unwrap(),
+            crate::db::lazy("mysql://root@127.0.0.1:1/field_cafe").unwrap(),
+        );
+        for (action, body) in [
+            ("upload-url", r#"{"contentType":"image/jpeg","size":5}"#),
+            ("confirm", r#"{"storageKey":"test"}"#),
+        ] {
+            let response = crate::app(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/v1/menu/items/prod_latte/images/{action}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
     }
 }

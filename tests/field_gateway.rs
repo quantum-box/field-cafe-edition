@@ -108,6 +108,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             get(stub_menu_items).post(stub_create_menu_item),
         )
         .route("/v1/order/products/{product_id}", get(stub_menu_item))
+        .route(
+            "/v1/order/products/{product_id}/images/{action}",
+            post(stub_product_image),
+        )
         .route("/v1/field/ocr/product/draft", post(stub_menu_ocr))
         .route(
             "/v1/order/products/{product_id}/option-groups",
@@ -1598,5 +1602,80 @@ async fn staff_review_checks_version_and_customer_before_updating_only_dates() {
         409
     );
     seen.recv().await.unwrap();
+    assert!(seen.try_recv().is_err());
+}
+
+async fn stub_product_image(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path((product_id, action)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/order/products/{product_id}/images/{action}"),
+        body,
+    );
+    if action == "upload-url" {
+        return Json(
+            json!({"uploadUrl":"https://storage.example/upload", "storageKey":"photo-key", "expiresAt":"2026-11-10T12:00:00Z"}),
+        );
+    }
+    let mut item = menu_item_json(&product_id, "カフェラテ", "PUBLIC", Some("pd_latte"));
+    item["imageUrls"] = json!(["https://field.example/latte.jpg"]);
+    Json(item)
+}
+
+#[tokio::test]
+async fn product_photo_upload_and_confirmation_forward_the_staff_identity() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, upload) = call(
+        field,
+        "POST",
+        "/v1/menu/items/prod_latte/images/upload-url",
+        Some(json!({"contentType":"image/jpeg", "size":5})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(upload["storageKey"], "photo-key");
+    let request = seen.recv().await.unwrap();
+    assert_eq!(request.authorization.as_deref(), Some("Bearer staff-token"));
+    assert_eq!(request.operator_id.as_deref(), Some(OPERATOR_ID));
+    assert_eq!(request.body, json!({"contentType":"image/jpeg", "size":5}));
+    let (status, item) = call(
+        field,
+        "POST",
+        "/v1/menu/items/prod_latte/images/confirm",
+        Some(json!({"storageKey":"photo-key"})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(item["imageUrls"][0], "https://field.example/latte.jpg");
+    let request = seen.recv().await.unwrap();
+    assert_eq!(
+        request.body,
+        json!({"storageKey":"photo-key", "primary":true})
+    );
+    assert_eq!(request.authorization.as_deref(), Some("Bearer staff-token"));
+}
+
+#[tokio::test]
+async fn product_photo_rejects_unsupported_type_and_size_before_field() {
+    let (field, mut seen) = start_field_stub().await;
+    for input in [
+        json!({"contentType":"application/pdf", "size":5}),
+        json!({"contentType":"image/jpeg", "size":10485761}),
+        json!({"contentType":"image/jpeg", "size":0}),
+    ] {
+        let (status, _) = call(
+            field,
+            "POST",
+            "/v1/menu/items/prod_latte/images/upload-url",
+            Some(input),
+        )
+        .await;
+        assert_eq!(status, 400);
+    }
     assert!(seen.try_recv().is_err());
 }

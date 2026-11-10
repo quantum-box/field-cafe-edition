@@ -118,6 +118,7 @@ spec:
       tier: standard
       watchPaths:
         - web/**
+        - shared/**
         - tachyon.yml
       build:
         runnerBackend: kubernetes_kata
@@ -259,6 +260,7 @@ spec:
       tier: standard
       watchPaths:
         - desktop/**
+        - shared/**
         - tachyon.yml
       build:
         runnerBackend: kubernetes_kata

@@ -107,10 +107,15 @@ export function normalizeMenu(value: unknown): Menu {
   const items = arrayValue(object.items)
     .map((item) => {
       const product = objectValue(item)
+      const images = pick(product, 'imageUrls', 'image_urls', 'image_ids')
       return {
         id: stringValue(pick(product, 'id', 'productId', 'product_id')),
         name: stringValue(pick(product, 'name', 'title')),
         description: nullableString(pick(product, 'description', 'detail')),
+        ...(Array.isArray(images) ? {
+          imageUrls: images.filter((url): url is string =>
+            typeof url === 'string' && /^https?:\/\//.test(url)),
+        } : {}),
         price: Math.max(0, integerValue(pick(product, 'price', 'amount'), 0)),
         categoryId: nullableString(pick(product, 'categoryId', 'category_id')),
       }

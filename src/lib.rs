@@ -177,6 +177,14 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             "/v1/menu/products/{product_id}/availability",
             get(menu::get_product_availability).put(menu::put_product_availability),
         )
+        .route(
+            "/v1/menu/items/{item_id}/images/upload-url",
+            post(menu::create_image_upload_url),
+        )
+        .route(
+            "/v1/menu/items/{item_id}/images/confirm",
+            post(menu::confirm_image_upload),
+        )
         .route("/v1/menu/items/{item_id}", patch(menu::update_menu_item))
         .route("/v1/menu/items/{item_id}", delete(menu::delete_menu_item))
         .route(

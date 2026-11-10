@@ -491,6 +491,7 @@ export interface MenuCategory {
 }
 
 export interface MenuEntry {
+  imageUrls?: string[]
   id: string
   name: string
   description: string | null
@@ -626,6 +627,7 @@ export interface EditableOptionGroup {
 export type OrderTransition = 'confirm' | 'prepare' | 'ready' | 'pickup' | 'cancel' | 'refund'
 
 export interface MenuItem {
+  imageUrls?: string[]
   id: string
   name: string
   description: string | null
@@ -738,6 +740,37 @@ export function updateMenuItem(itemId: string, input: MenuItemInput): Promise<Me
     method: 'PATCH',
     body: JSON.stringify(input),
   })
+}
+
+type UploadedPhoto = { itemId: string; storeId: string | undefined; storageKey: string }
+const uploadedPhotos = new WeakMap<File, UploadedPhoto>()
+
+/** Keep confirmed PUTs for retrying confirmation without uploading a second copy. */
+export async function uploadMenuPhoto(itemId: string, photo: File): Promise<MenuItem> {
+  if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(photo.type) || photo.size === 0 || photo.size > 10 * 1024 * 1024) {
+    throw new Error('写真は10MB以下のJPEG・PNG・WebP・GIFを選んでください。')
+  }
+  const storeId = currentStore()?.id
+  const path = `/v1/menu/items/${encodeURIComponent(itemId)}/images`
+  let uploaded = uploadedPhotos.get(photo)
+  if (!uploaded || uploaded.itemId !== itemId || uploaded.storeId !== storeId) {
+    const pending = await request<{ uploadUrl: string; storageKey: string }>(`${path}/upload-url`, {
+      method: 'POST', body: JSON.stringify({ contentType: photo.type, size: photo.size }),
+    })
+    // Signed storage URLs authenticate themselves. Do not send the user token to storage.
+    const response = await fetch(pending.uploadUrl, {
+      method: 'PUT', headers: { 'Content-Type': photo.type }, body: photo, credentials: 'omit',
+    })
+    if (!response.ok) throw new Error('写真をアップロードできませんでした。もう一度保存してください。')
+    uploaded = { itemId, storeId, storageKey: pending.storageKey }
+    uploadedPhotos.set(photo, uploaded)
+  }
+  if (currentStore()?.id !== storeId) throw new Error('店舗が切り替わりました。元の店舗で写真を追加し直してください。')
+  const item = await request<MenuItem>(`${path}/confirm`, {
+    method: 'POST', body: JSON.stringify({ storageKey: uploaded.storageKey }),
+  })
+  uploadedPhotos.delete(photo)
+  return item
 }
 
 export function deleteMenuItem(itemId: string): Promise<void> {
