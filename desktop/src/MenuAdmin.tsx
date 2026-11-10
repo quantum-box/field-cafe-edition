@@ -616,7 +616,7 @@ export default function MenuAdmin() {
       </h2>
       <ul className="menu-admin-list">
         {groupItems.map((item) => (
-          <li key={item.id} className={item.published ? '' : 'is-unpublished'}>
+          <li key={item.id} className={[item.published ? '' : 'is-unpublished', item.imageUrls?.[0] ? 'has-photo' : ''].filter(Boolean).join(' ')}>
             {item.imageUrls?.[0] && <img className="menu-product-image" src={item.imageUrls[0]} alt={`${item.name}の商品写真`} loading="lazy" />}
             <div className="menu-admin-body">
               <strong>{item.name}</strong>
