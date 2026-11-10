@@ -1882,12 +1882,32 @@ button { border-radius: 0; }
 .credential-review-badge.is-unknown { border-color: #c88787; background: #fff0ed; color: #8a3025; }
 
 /* 商品写真は商品マスタに保存し、管理画面と注文画面で共有する。 */
-.menu-product-photo { display: grid; gap: 12px; margin: 0; padding: 20px 0; border: 0; border-top: 1px solid #c8d0cd; min-width: 0; }
+.menu-product-photo { margin: 0; padding: 20px 0; border: 0; border-top: 1px solid #c8d0cd; min-width: 0; }
 .menu-product-photo legend { padding: 0 8px 0 0; font-weight: 600; }
-.menu-product-photo legend small, .menu-product-photo p { color: #53686d; font-size: .875rem; }
-.menu-product-photo p { margin: 0; line-height: 1.6; }
-.menu-product-photo > img { width: 200px; max-width: 100%; height: 150px; border-radius: 8px; object-fit: cover; }
-.menu-product-photo .primary-button { justify-self: start; }
-.menu-product-photo input { max-width: 100%; }
+.menu-product-photo legend small { margin-left: 6px; color: #53686d; font-size: .75rem; font-weight: 400; }
+.menu-photo-layout { display: grid; grid-template-columns: 160px minmax(0, 1fr); align-items: start; gap: 20px; }
+.menu-photo-picker { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 144px; padding: 16px; border: 1px dashed #8c9d9f; border-radius: 8px; background: #fff; color: #314b55; font-size: .875rem; font-weight: 600; cursor: pointer; overflow: hidden; }
+.menu-photo-picker:hover:not(:disabled) { border-color: #123047; background: #f0f5f6; }
+.menu-photo-picker.has-photo { padding: 0; gap: 0; border-style: solid; }
+.menu-photo-picker img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+.menu-photo-picker.has-photo > span { width: 100%; padding: 9px; background: #fff; text-align: center; }
+.menu-photo-controls { display: grid; gap: 8px; min-width: 0; padding-top: 2px; }
+.menu-photo-controls p { margin: 0; color: #53686d; font-size: .875rem; line-height: 1.6; }
+.menu-product-photo-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: .875rem; }
+.menu-photo-unsaved { padding: 3px 7px; border-radius: 4px; color: #714812; background: #fff0cd; font-size: .75rem; white-space: nowrap; }
+.menu-photo-controls .menu-photo-filename { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #172b34; }
+.menu-photo-controls .menu-photo-format { font-size: .75rem; }
+.menu-photo-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.menu-photo-actions .primary-button, .menu-photo-cancel { min-width: 0; min-height: 44px; padding: 10px 14px; border-radius: 6px; font-size: .875rem; }
+.menu-photo-cancel { color: #314b55; border: 1px solid #aab8bc; background: #fff; cursor: pointer; }
+.menu-product-photo button:focus-visible { outline: 3px solid #2a6f97; outline-offset: 3px; }
+.menu-product-photo button:disabled { opacity: .55; cursor: not-allowed; }
+.menu-photo-controls .menu-photo-error { color: #a32929; }
+.menu-photo-controls .menu-photo-success { color: #236244; font-weight: 600; }
+@media (max-width: 540px) {
+  .menu-photo-layout { grid-template-columns: 1fr; gap: 14px; }
+  .menu-photo-picker { max-width: 280px; min-height: 160px; }
+  .menu-photo-actions { display: grid; grid-template-columns: 1fr; }
+}
 .menu-product-image { width: 88px; height: 88px; flex-shrink: 0; object-fit: cover; border-radius: 6px; }
 @media (max-width: 480px) { .menu-product-image { width: 64px; height: 64px; } }
