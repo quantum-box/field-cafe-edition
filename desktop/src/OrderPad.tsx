@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { matchesSearch } from './searchText'
+import { useOrderAppearance, type OrderAppearance } from './orderAppearance'
+import './orderAppearance.css'
 import { describeOrderError } from './orderErrors'
 import { GUEST_AGE_BANDS, GUEST_GENDERS, changeGuest, describeGuests, guestTotal, tallyKey, toGuestCounts, type GuestTally } from './guestCounts'
 import {
@@ -100,6 +102,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
   // 商品ごとに引いておき、見出しに使う。
   const [categoryByProduct, setCategoryByProduct] = useState<Record<string, string>>({})
   const [query, setQuery] = useState('')
+  const [appearance, setAppearance] = useOrderAppearance()
+  const [category, setCategory] = useState<string | null>(null)
   const [activeGroup, setActiveGroup] = useState<string | null>(null)
   const summaryRef = useRef<HTMLElement>(null)
   // スタッフの入力は「席・お客さま → メニュー → 確認」の3段階に分ける。
@@ -263,6 +267,8 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setActiveGroup(id)
     document.querySelector<HTMLElement>(`[data-order-group="${CSS.escape(id)}"]`)?.scrollIntoView?.({ block: 'start' })
   }
+  const visibleGroups = channel === 'self' && category !== null
+    ? grouped.filter(group => group.id === category) : grouped
   const lines = useMemo(() => cartLines(cart, items, selections), [cart, items, selections])
   // カートに入れたあとで在庫切れ・売切れになった商品。注文前に外してもらう。
   const unavailableLines = lines.filter((line) => soldOutIds.has(line.line.productId))
@@ -505,7 +511,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   }
 
   return (
-    <div className="order-pad">
+    <div className={`order-pad${stepped ? '' : ' mobile-order'}`} data-layout={appearance.layout} data-palette={appearance.palette}>
       <section className="page-intro">
         <div>
           <p className="section-code">{channel === 'staff' ? 'Staff order entry' : 'Mobile order'}</p>
@@ -556,22 +562,40 @@ export default function OrderPad({ channel }: OrderPadProps) {
 
       {menu && items.length > 0 && (!stepped || step === 'menu') && (
         <div className="order-browse">
+          {!stepped && <details className="order-appearance">
+            <summary>表示を変更</summary>
+            <div className="order-appearance-fields">
+              <label>並び方
+                <select aria-label="メニューの並び方" value={appearance.layout} onChange={event => setAppearance({ ...appearance, layout: event.target.value as OrderAppearance['layout'] })}>
+                  <option value="cards">カード</option><option value="list">リスト</option><option value="large">大きな文字</option>
+                </select>
+              </label>
+              <label>配色
+                <select aria-label="メニューの配色" value={appearance.palette} onChange={event => setAppearance({ ...appearance, palette: event.target.value as OrderAppearance['palette'] })}>
+                  <option value="standard">標準</option><option value="warm">ウォーム</option><option value="forest">フォレスト</option>
+                </select>
+              </label>
+              <p>この端末に保存されます。</p>
+            </div>
+          </details>}
           <input
             type="search"
             className="menu-search"
             placeholder="名前で探す"
             aria-label="注文するメニューを検索"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => { setQuery(event.target.value); setCategory(null) }}
           />
           {grouped.length > 1 && (
             <nav className="order-category-nav" aria-label="カテゴリへ移動">
+              {!stepped && <button type="button" aria-pressed={category === null} onClick={() => setCategory(null)}>すべて</button>}
               {grouped.map((group) => (
                 <button
                   key={group.id}
                   type="button"
-                  aria-current={activeGroup === group.id ? 'true' : undefined}
-                  onClick={() => jumpTo(group.id)}
+                  aria-current={stepped && activeGroup === group.id ? 'true' : undefined}
+                  aria-pressed={!stepped ? category === group.id : undefined}
+                  onClick={() => stepped ? jumpTo(group.id) : setCategory(group.id)}
                 >
                   {group.name} <small>{group.items.length}</small>
                 </button>
@@ -612,7 +636,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         </p>
       )}
 
-      {grouped.map((group) => (
+      {visibleGroups.map((group) => (
         <section className="menu-group" key={group.id} aria-labelledby={`group-${group.id}`} data-order-group={group.id}>
           <h2 id={`group-${group.id}`}>{group.name}</h2>
           <ul className="menu-list">
@@ -662,16 +686,16 @@ export default function OrderPad({ channel }: OrderPadProps) {
         <button
           type="button"
           className={`order-jump-bar${stepped ? ' is-stepped' : ''}`}
-          onClick={() => (stepped ? goTo('confirm') : summaryRef.current?.scrollIntoView?.({ block: 'start' }))}
+          onClick={() => (stepped ? goTo('confirm') : (() => { summaryRef.current?.scrollIntoView?.({ block: 'start' }); summaryRef.current?.focus({ preventScroll: true }) })())}
         >
           <strong>{`${count}点 · ${formatYen(total)}`}</strong>
-          <span>{stepped ? '確認へ →' : 'ご注文内容へ ↓'}</span>
+          <span>{stepped ? '確認へ →' : '注文内容を確認 →'}</span>
         </button>
       )}
       </>)}
 
       {(!stepped || step === 'confirm') && (
-      <section className="order-summary" aria-labelledby="order-summary-title" ref={summaryRef}>
+      <section className="order-summary" aria-labelledby="order-summary-title" ref={summaryRef} tabIndex={-1}>
         <h2 id="order-summary-title">ご注文内容</h2>
         {stepped && (
           <p className="order-guest-chip">
