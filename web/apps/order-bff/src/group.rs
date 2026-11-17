@@ -12,6 +12,11 @@ pub struct OrderGroup {
 struct Row {
     data: String,
 }
+#[derive(Clone, Deserialize)]
+struct MaintenanceRow {
+    owner: String,
+    retired: i64,
+}
 #[derive(Serialize, Deserialize)]
 struct Connection {
     member: String,
@@ -32,6 +37,38 @@ impl OrderGroup {
     fn save(&self, group: &Group) -> Result<()> {
         self.state.storage().sql().exec("INSERT INTO table_visits(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", vec![serde_json::to_string(group)?.into()])?;
         Ok(())
+    }
+    fn maintenance_owner(&self) -> Result<Option<MaintenanceRow>> {
+        let sql = self.state.storage().sql();
+        sql.exec("CREATE TABLE IF NOT EXISTS table_maintenance (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, retired INTEGER NOT NULL DEFAULT 0)", None)?;
+        Ok(sql
+            .exec(
+                "SELECT owner, retired FROM table_maintenance WHERE id=1",
+                None,
+            )?
+            .to_array::<MaintenanceRow>()?
+            .first()
+            .cloned())
+    }
+    fn lock_maintenance(&self, owner: &str) -> Result<()> {
+        self.state.storage().sql().exec(
+            "INSERT INTO table_maintenance(id, owner) VALUES(1, ?)",
+            vec![owner.into()],
+        )?;
+        Ok(())
+    }
+    fn unlock_maintenance(&self) -> Result<()> {
+        self.state
+            .storage()
+            .sql()
+            .exec("DELETE FROM table_maintenance WHERE id=1", None)?;
+        Ok(())
+    }
+    fn close_connections(&self) {
+        for ws in self.state.get_websockets() {
+            let _ = ws.send(&json!({"type":"session-ended"}));
+            let _ = ws.close(Some(1008), Some("table maintenance"));
+        }
     }
     fn broadcast(&self, group: &Group) {
         for ws in self.state.get_websockets() {
@@ -55,10 +92,85 @@ impl OrderGroup {
         let member = req.headers().get("X-Order-Member")?.unwrap_or_default();
         let visit = req.headers().get("X-Order-Visit")?.unwrap_or_default();
         let existing = self.load()?;
+        let maintenance = self.maintenance_owner()?;
+        if path == "/maintenance-freeze" && req.method() == Method::Post {
+            let owner = input["operationId"].as_str().unwrap_or_default();
+            if !opaque_id(owner, 32) {
+                return error(400, "操作情報が正しくありません。");
+            }
+            if maintenance.is_some() && input["recover"].as_bool() != Some(true) {
+                return error(409, "この卓は操作中です。");
+            }
+            if existing
+                .as_ref()
+                .is_some_and(|group| group.pending.is_some() && group.order.is_none())
+            {
+                return error(
+                    409,
+                    "送信結果が未確認の注文があります。注文結果を確認してください。",
+                );
+            }
+            if maintenance.is_some() {
+                // Recovery takes ownership without ever opening the old table.
+                self.state.storage().sql().exec(
+                    "UPDATE table_maintenance SET owner=? WHERE id=1",
+                    vec![owner.into()],
+                )?;
+            } else {
+                self.lock_maintenance(owner)?;
+            }
+            self.close_connections();
+            return Response::from_json(&json!({"ok":true}));
+        }
+        if path == "/maintenance-thaw" && req.method() == Method::Post {
+            let owner = input["operationId"].as_str().unwrap_or_default();
+            if !opaque_id(owner, 32)
+                || maintenance
+                    .as_ref()
+                    .is_none_or(|lock| lock.owner != owner || lock.retired != 0)
+            {
+                return error(409, "卓の操作が一致しません。");
+            }
+            self.unlock_maintenance()?;
+            return Response::from_json(&json!({"ok":true}));
+        }
+        if path == "/maintenance-retire" && req.method() == Method::Post {
+            let owner = input["operationId"].as_str().unwrap_or_default();
+            if !opaque_id(owner, 32) || maintenance.as_ref().is_none_or(|lock| lock.owner != owner)
+            {
+                return error(409, "卓の操作が一致しません。");
+            }
+            if maintenance.as_ref().is_some_and(|lock| lock.retired != 0) {
+                return Response::from_json(&json!({"ok":true}));
+            }
+            self.state
+                .storage()
+                .sql()
+                .exec("UPDATE table_maintenance SET retired=1 WHERE id=1", None)?;
+            if let Some(mut group) = existing {
+                group.closed = true;
+                group.revision += 1;
+                self.save(&group)?;
+            }
+            self.close_connections();
+            // Keep the old token's table frozen; a reissued QR uses a new key.
+            return Response::from_json(&json!({"ok":true}));
+        }
+        if maintenance.is_some() {
+            return error(409, "この卓は操作中です。スタッフにお声がけください。");
+        }
         if path == "/join" && req.method() == Method::Post {
             let expires_at = input["expiresAt"].as_i64().unwrap_or_default();
             if !opaque_id(&member, 64) || expires_at <= now() || expires_at > now() + 86_400_000 {
                 return error(400, "参加情報が正しくありません。");
+            }
+            if existing.as_ref().is_some_and(|group| {
+                !group.active(now()) && group.pending.is_some() && group.order.is_none()
+            }) {
+                return error(
+                    409,
+                    "送信結果が未確認の注文があります。スタッフにお声がけください。",
+                );
             }
             let mut group = match existing {
                 Some(group) if group.active(now()) => group,
@@ -170,11 +282,12 @@ impl OrderGroup {
                 if !opaque_id(session_ref, 32) {
                     return error(400, "注文セッションの参照が正しくありません。");
                 }
-                let pending = match group.checkout(
+                let pending = match group.checkout_with_payment(
                     input["revision"].as_u64().unwrap_or(u64::MAX),
                     input["customerName"].as_str().map(str::to_owned),
                     uuid::Uuid::new_v4().to_string(),
                     session_ref.to_owned(),
+                    input.get("onlinePayment").cloned(),
                 ) {
                     Ok(v) => v,
                     Err(message) => return error(409, message),
@@ -182,6 +295,18 @@ impl OrderGroup {
                 self.save(&group)?;
                 self.broadcast(&group);
                 Response::from_json(&json!({"pending":pending,"revision":group.revision}))
+            }
+            (Method::Post, "/checkout-rejected") => {
+                if let Err(message) = group.reject_order(
+                    input["key"].as_str().unwrap_or_default(),
+                    input["sessionRef"].as_str().unwrap_or_default(),
+                    input["revision"].as_u64().unwrap_or(u64::MAX),
+                ) {
+                    return error(409, message);
+                }
+                self.save(&group)?;
+                self.broadcast(&group);
+                Response::from_json(&group.snapshot())
             }
             (Method::Post, "/checkout-result") => {
                 // An older Field read must not replace an already recorded newer observation.
@@ -226,9 +351,13 @@ impl DurableObject for OrderGroup {
         ws: WebSocket,
         _message: WebSocketIncomingMessage,
     ) -> Result<()> {
-        if let (Some(group), Some(c)) = (self.load()?, ws.deserialize_attachment::<Connection>()?) {
-            if group.allows(&c.member, &c.visit, now()) {
-                return ws.send(&group.snapshot());
+        if self.maintenance_owner()?.is_none() {
+            if let (Some(group), Some(c)) =
+                (self.load()?, ws.deserialize_attachment::<Connection>()?)
+            {
+                if group.allows(&c.member, &c.visit, now()) {
+                    return ws.send(&group.snapshot());
+                }
             }
         }
         let _ = ws.send(&json!({"type":"session-ended"}));
@@ -254,8 +383,11 @@ impl DurableObject for OrderGroup {
                 group.cart.clear();
                 group.operations.clear();
                 group.members.clear();
-                group.pending = None;
-                group.order = None;
+                // An uncertain checkout survives expiry until it is reconciled.
+                if group.pending.is_none() || group.order.is_some() {
+                    group.pending = None;
+                    group.order = None;
+                }
                 self.save(&group)?;
             } else {
                 self.state

@@ -48,6 +48,8 @@ struct Operator {
     id: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default, rename = "platformId", alias = "platform_id")]
+    platform_id: Option<String>,
 }
 
 /// A店舗 the signed-in person may act as, as the desktop shows it.
@@ -69,19 +71,28 @@ pub struct SessionResponse {
 ///
 /// There is deliberately no way to build one from a request header alone.
 #[derive(Debug, Clone)]
-pub struct VerifiedTenant(String);
+pub struct VerifiedTenant {
+    id: String,
+    platform_id: Option<String>,
+}
 
 impl VerifiedTenant {
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.id
+    }
+
+    pub fn platform_id(&self) -> Option<&str> {
+        self.platform_id.as_deref()
     }
 }
+
+type VerdictCache = HashMap<String, (Instant, Option<VerifiedTenant>)>;
 
 #[derive(Clone)]
 pub struct TachyonAuth {
     http: reqwest::Client,
     base_url: String,
-    cache: Arc<Mutex<HashMap<String, (Instant, bool)>>>,
+    cache: Arc<Mutex<VerdictCache>>,
 }
 
 impl std::fmt::Debug for TachyonAuth {
@@ -113,21 +124,21 @@ impl TachyonAuth {
     ) -> Result<VerifiedTenant, ApiError> {
         let key = verdict_key(authorization, operator_id);
         match self.cached(&key) {
-            Some(true) => return Ok(VerifiedTenant(operator_id.to_owned())),
-            Some(false) => return Err(not_your_store()),
+            Some(Some(tenant)) => return Ok(tenant),
+            Some(None) => return Err(not_your_store()),
             None => {}
         }
 
-        let allowed = self.ask_platform(authorization, operator_id).await?;
-        self.remember(key, allowed);
-        if allowed {
-            Ok(VerifiedTenant(operator_id.to_owned()))
-        } else {
-            Err(not_your_store())
-        }
+        let tenant = self.ask_platform(authorization, operator_id).await?;
+        self.remember(key, tenant.clone());
+        tenant.ok_or_else(not_your_store)
     }
 
-    async fn ask_platform(&self, authorization: &str, operator_id: &str) -> Result<bool, ApiError> {
+    async fn ask_platform(
+        &self,
+        authorization: &str,
+        operator_id: &str,
+    ) -> Result<Option<VerifiedTenant>, ApiError> {
         let response = self
             .http
             .get(format!("{}{OPERATORS_BY_USER_PATH}", self.base_url))
@@ -154,7 +165,13 @@ impl TachyonAuth {
         let operators: Vec<Operator> = response.json().await.map_err(|error| {
             ApiError::bad_gateway("サインイン状態を確認できませんでした").with_source(error)
         })?;
-        Ok(operators.iter().any(|operator| operator.id == operator_id))
+        Ok(operators
+            .into_iter()
+            .find(|operator| operator.id == operator_id)
+            .map(|operator| VerifiedTenant {
+                id: operator.id,
+                platform_id: operator.platform_id.filter(|id| is_tenant_id(id)),
+            }))
     }
 
     /// Every店舗 the caller may act as.
@@ -197,13 +214,13 @@ impl TachyonAuth {
             .collect())
     }
 
-    fn cached(&self, key: &str) -> Option<bool> {
+    fn cached(&self, key: &str) -> Option<Option<VerifiedTenant>> {
         let cache = self.cache.lock().ok()?;
         let (recorded_at, allowed) = cache.get(key)?;
-        (recorded_at.elapsed() < VERDICT_TTL).then_some(*allowed)
+        (recorded_at.elapsed() < VERDICT_TTL).then(|| allowed.clone())
     }
 
-    fn remember(&self, key: String, allowed: bool) {
+    fn remember(&self, key: String, allowed: Option<VerifiedTenant>) {
         let Ok(mut cache) = self.cache.lock() else {
             return;
         };

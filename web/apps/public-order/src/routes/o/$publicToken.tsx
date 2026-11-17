@@ -2,6 +2,7 @@ import { Outlet, createFileRoute, useRouterState } from '@tanstack/react-router'
 
 import { OrderFlow } from '../order-flow'
 import { bootstrapPublicOrder } from '../../server/public-order.functions'
+import { VisitEnded } from '../../public-order/VisitEnded'
 
 export const Route = createFileRoute('/o/$publicToken')({
   loader: ({ params, location }) =>
@@ -18,8 +19,9 @@ export const Route = createFileRoute('/o/$publicToken')({
 
 function PublicOrderPage() {
   const { publicToken } = Route.useParams()
-  const { entry, realtime } = Route.useLoaderData()
+  const { entry, realtime, visitEnded } = Route.useLoaderData()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   if (pathname.endsWith('/status')) return <Outlet />
+  if (visitEnded) return <VisitEnded publicToken={publicToken} />
   return <OrderFlow publicToken={publicToken} entry={entry} realtime={realtime} />
 }

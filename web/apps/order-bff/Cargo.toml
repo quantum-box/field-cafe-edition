@@ -1,6 +1,6 @@
 [package]
 name = "field-cafe-order-bff"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.95"
 publish = false
@@ -20,3 +20,8 @@ futures-util = "0.3"
 [profile.release]
 lto = true
 opt-level = "s"
+
+# wasm-opt は binaryen を GitHub のリリースから取ってくるため、ビルドが GitHub の
+# 障害で落ちる。lto と opt-level = "s" で十分小さいので使わない（tachyon.yml 参照）。
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

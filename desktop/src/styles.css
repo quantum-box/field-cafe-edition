@@ -412,7 +412,7 @@ button { border-radius: 0; }
   border-top: 1px solid #c8d0cd;
 }
 
-.primary-button, .back-button, .retry-api, .next-button {
+.primary-button, .back-button, .retry-api, .next-button, .credential-action {
   min-height: 51px;
   border: 0;
   font-weight: 750;
@@ -439,7 +439,7 @@ button { border-radius: 0; }
 .privacy-note { margin: 0; padding: 0 27px 18px; color: #7a8886; font-size: 0.63rem; text-align: right; }
 
 .primary-button:focus-visible, .back-button:focus-visible, .retry-api:focus-visible,
-.next-button:focus-visible, .course-option:focus-within, .rules-list label:focus-within,
+.next-button:focus-visible, .credential-action:focus-visible, .course-option:focus-within, .rules-list label:focus-within,
 .receipt-entry button:focus-visible, .staff-tabs button:focus-visible,
 .refresh-button:focus-visible, .customer-list button:focus-visible,
 .reception-guest button:focus-visible, .staff-search:focus-within {
@@ -1532,7 +1532,398 @@ button { border-radius: 0; }
 .table-visit-control p { line-height: 1.65; }
 .table-visit-form label { display: block; font-size: .875rem; margin-bottom: .4rem; }
 .table-visit-form > div, .table-visit-actions { display: flex; gap: .65rem; flex-wrap: wrap; }
-.table-visit-form input { flex: 1 1 16rem; min-width: 0; padding: .7rem; border: 1px solid #bbb6aa; border-radius: 6px; background: white; }
+.table-visit-form select { flex: 1 1 16rem; min-width: 0; padding: .7rem; border: 1px solid #bbb6aa; border-radius: 6px; background: white; }
 .table-visit-control button { padding: .65rem 1rem; border: 1px solid #bbb6aa; border-radius: 6px; background: white; cursor: pointer; }
 .table-visit-control button:disabled { opacity: .5; cursor: default; }
 .table-visit-result { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #dcd8ce; }
+
+.table-qr-form { display: flex; gap: 1rem; align-items: end; flex-wrap: wrap; }
+.table-qr-form label { display: grid; gap: .4rem; }
+.table-qr-admin li { margin: .6rem 0; }
+.table-qr-admin li button { margin-left: 1rem; }
+.qr-export { margin: 24px 0; }
+.qr-export-actions { display: grid; gap: 12px; margin-bottom: 20px; }
+.qr-export-actions p { margin: 0; line-height: 1.6; }
+.qr-export-actions > div { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.qr-export-actions button, .qr-export-actions a { min-height: 44px; padding: 10px 14px; border: 1px solid #cbd5e1; border-radius: 6px; background: white; color: #0f172a; font: inherit; text-decoration: none; cursor: pointer; }
+.qr-export-actions small { color: #64748b; font-size: .8125rem; }
+.qr-print-sheet { width: min(100%, 420px); margin: 0; padding: 28px 24px; border: 1px solid #e2e8f0; border-radius: 8px; background: white; color: #0f172a; text-align: center; overflow-wrap: anywhere; }
+.qr-print-sheet h2 { margin: 12px 0 4px; font-size: 1.5rem; letter-spacing: 0; }
+.qr-print-sheet p { margin: 0; }
+.qr-print-sheet canvas { display: block; width: min(100%, 256px); height: auto; margin: 16px auto; }
+.qr-store-name { font-size: .875rem; }
+.qr-table-number { font-size: 1.125rem; font-weight: 600; }
+.qr-order-prompt { font-size: .875rem; font-weight: 600; }
+.qr-table-help { margin-top: 8px !important; font-size: .75rem; color: #475569; }
+@media print {
+  body:has(.qr-print-sheet) .app-header,
+  body:has(.qr-print-sheet) .table-qr-admin > :not(.qr-export),
+  .qr-export-actions { display: none !important; }
+  .qr-export { margin: 0; }
+  .qr-print-sheet { margin: 0 auto; break-inside: avoid; }
+}
+
+/* メニュー管理: 検索・カテゴリ絞り込み・カテゴリごとの見出し */
+.menu-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 20px 0 10px; }
+.menu-search { flex: 1 1 220px; min-height: 44px; padding: 8px 12px; font: inherit; border: 1px solid rgb(18 48 71 / 26%); background: white; }
+.menu-category-filter { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+.menu-category-filter button { min-height: 36px; padding: 6px 12px; font: inherit; font-size: 0.78rem; color: #123047; background: white; border: 1px solid rgb(18 48 71 / 26%); border-radius: 999px; cursor: pointer; }
+.menu-category-filter button small { opacity: 0.6; }
+.menu-admin-group { margin-top: 18px; }
+.menu-admin-group-title { margin: 0 0 8px; font-size: 0.95rem; }
+.menu-admin-group-title small { font-weight: 400; opacity: 0.6; }
+.menu-publish-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; color: #123047; cursor: pointer; }
+.menu-publish-switch input { width: 18px; height: 18px; }
+.menu-form-secondary { display: flex; flex-wrap: wrap; gap: 8px; }
+.menu-form-secondary .danger { padding: 8px 12px; color: #8b2f21; font: inherit; font-size: 0.8rem; background: white; border: 1px solid rgb(139 47 33 / 40%); cursor: pointer; }
+
+/* 狭い画面ではヘッダーを固定せず、ナビは1行の横スクロールにする。 */
+@media (max-width: 720px) {
+  .app-shell > .app-header { position: static; gap: 8px; padding-top: 8px; padding-bottom: 8px; }
+  .app-shell .brand-lockup > div { flex-direction: row; align-items: center; gap: 10px; }
+  .app-shell .store-switch { min-height: 36px; }
+  .view-switch { flex-wrap: nowrap; overflow-x: auto; gap: 6px; scrollbar-width: none; }
+  .view-switch::-webkit-scrollbar { display: none; }
+  .view-group { flex-wrap: nowrap; }
+  .view-group > span { display: none; }
+  .view-group a { white-space: nowrap; }
+}
+
+/* メニュー管理の冒頭。狭い画面では説明を畳み、見出しを小さくする。 */
+.menu-admin-note { margin: 12px 0 0; font-size: 0.85rem; color: #4d5f63; }
+@media (max-width: 720px) {
+  .menu-admin .page-intro { padding-bottom: 10px; border-bottom-width: 1px; }
+  .menu-admin .page-intro .section-code,
+  .menu-admin .page-intro > p { display: none; }
+  .menu-admin .page-intro h1 { font-size: 1.6rem; margin: 0; }
+  .menu-admin-note { font-size: 0.75rem; margin-top: 8px; }
+  .menu-toolbar { margin: 12px 0 8px; flex-wrap: nowrap; }
+  .menu-toolbar .primary-button { flex: 0 0 auto; width: auto; min-height: 44px; padding: 8px 14px; font-size: 0.85rem; }
+  .menu-search { flex: 1 1 auto; min-width: 0; }
+  .menu-category-filter { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .menu-category-filter button { flex: 0 0 auto; white-space: nowrap; }
+}
+
+/* 狭い画面の縦の余白。.menu-admin は flex の gap で間隔を取るので、子の margin は 0 にそろえる。 */
+@media (max-width: 720px) {
+  .menu-admin { gap: 10px; padding-top: 12px; }
+  .menu-admin .page-intro { padding-bottom: 6px; }
+  .menu-admin-note,
+  .menu-toolbar,
+  .menu-category-filter { margin: 0; }
+  .menu-admin-group { margin-top: 6px; }
+}
+
+/* カテゴリへのジャンプ。チップの帯は画面上に貼り付き、見ているカテゴリが光る。 */
+/* 広い画面ではヘッダーが上に貼り付くので、帯を貼り付けるのは狭い画面だけ。 */
+@media (max-width: 720px) {
+  .menu-category-filter { position: sticky; top: 0; z-index: 5; padding: 8px 0; background: #edf0ed; }
+}
+.menu-category-filter button[aria-current='true'] { color: #f7f5ef; background: #123047; border-color: #123047; }
+.menu-admin-group { scroll-margin-top: 60px; }
+.menu-admin-group-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.menu-group-add { min-height: 36px; padding: 6px 10px; font: inherit; font-size: 0.75rem; font-weight: 400; color: #123047; background: white; border: 1px dashed rgb(18 48 71 / 40%); cursor: pointer; }
+
+/* 写真からメニューを追加 */
+.menu-photo-import { margin-bottom: 16px; }
+.menu-photo-hint, .menu-photo-notice { margin: 0; font-size: 0.85rem; }
+.menu-photo-pick { align-self: flex-start; cursor: pointer; }
+.menu-photo-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.menu-photo-table th { text-align: left; font-weight: 600; padding: 4px 6px; }
+.menu-photo-table td { padding: 4px 6px; vertical-align: top; }
+.menu-photo-table input:not([type="checkbox"]) { width: 100%; min-width: 0; padding: 6px 8px; }
+.menu-photo-table tr.is-excluded { opacity: 0.45; }
+.menu-photo-status { color: #8a3b1f; min-width: 8em; }
+@media (max-width: 720px) {
+  .menu-photo-table thead { display: none; }
+  .menu-photo-table tr { display: grid; grid-template-columns: auto 1fr; gap: 4px; padding: 8px 0; border-top: 1px solid rgb(18 48 71 / 14%); }
+}
+
+.kitchen-queue .queue-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); gap:20px; }
+.kitchen-queue .queue-card { font-size:1.15rem; }
+.kitchen-queue .queue-items { font-size:1.3rem; }
+.kitchen-queue select { margin:12px; padding:10px; }
+
+.counter-editor { background:#fff; padding:20px; border:1px solid #ddd; margin:16px 0; }
+.counter-editor label { display:block; margin:12px 0; }
+.counter-editor input, .counter-editor select { padding:8px; margin-left:12px; }
+
+/* 注文入力: 検索・カテゴリへのジャンプ・合計へのショートカット */
+.order-browse { display: grid; gap: 8px; }
+.order-category-nav { display: flex; flex-wrap: wrap; gap: 6px; }
+.order-category-nav button { min-height: 40px; padding: 6px 14px; font: inherit; font-size: 0.85rem; color: #123047; background: white; border: 1px solid rgb(18 48 71 / 26%); border-radius: 999px; cursor: pointer; }
+.order-category-nav button small { opacity: 0.6; }
+.order-category-nav button[aria-current='true'] { color: #f7f5ef; background: #123047; border-color: #123047; }
+.order-pad .menu-group { scroll-margin-top: 64px; }
+.order-summary { scroll-margin-top: 12px; }
+.order-jump-bar { display: none; }
+
+@media (max-width: 720px) {
+  .order-pad { gap: 10px; padding-top: 12px; }
+  .order-pad .page-intro { padding-bottom: 6px; border-bottom-width: 1px; }
+  .order-pad .page-intro .section-code,
+  .order-pad .page-intro > p { display: none; }
+  .order-pad .page-intro h1 { font-size: 1.6rem; margin: 0; }
+  .order-browse { position: sticky; top: 0; z-index: 5; padding: 8px 0; background: #edf0ed; }
+  .order-category-nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .order-category-nav button { flex: 0 0 auto; white-space: nowrap; }
+  .order-pad .menu-group { scroll-margin-top: 120px; }
+  /* 貼り付いた検索・カテゴリの帯の下に見出しが来るようにする。 */
+  .order-summary { scroll-margin-top: 120px; }
+  /* 選んだ数と合計を画面下に出し、60件を超える一覧をスクロールせずに注文内容へ飛べるようにする。 */
+  .order-jump-bar { position: sticky; bottom: 12px; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 52px; padding: 10px 16px; font: inherit; color: #f7f5ef; background: #123047; border: 0; box-shadow: 0 6px 20px rgb(18 48 71 / 25%); cursor: pointer; }
+  .order-jump-bar strong { font-size: 1.05rem; }
+}
+
+/* 注文入力の3段階（席・お客さま → メニュー → 確認） */
+.order-steps { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.order-steps li { flex: 1 1 0; }
+.order-steps button { width: 100%; min-height: 40px; padding: 6px 8px; font: inherit; font-size: 0.8rem; color: #123047; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
+.order-steps li[aria-current='step'] button { color: #f7f5ef; background: #123047; border-color: #123047; font-weight: 700; }
+.order-steps button:disabled { opacity: 0.45; cursor: default; }
+.order-guest-step { display: grid; gap: 14px; padding: 18px; background: rgb(255 255 255 / 70%); border: 1px solid rgb(18 48 71 / 14%); }
+.order-guest-step h2 { margin: 0; font-size: 1.05rem; }
+.order-guest-step h2 em { font-size: 0.75rem; font-style: normal; font-weight: 400; opacity: 0.6; }
+.order-guest-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 8px 12px; font-size: 0.85rem; color: #123047; background: rgb(18 48 71 / 7%); }
+.order-guest-chip button { min-height: 32px; padding: 4px 10px; font: inherit; font-size: 0.78rem; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
+/* 3段階では、どの幅でも合計バーから確認へ進む。 */
+.order-jump-bar.is-stepped { position: sticky; bottom: 12px; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 52px; padding: 10px 16px; font: inherit; color: #f7f5ef; background: #123047; border: 0; box-shadow: 0 6px 20px rgb(18 48 71 / 25%); cursor: pointer; }
+
+/* 注文入力のメニューは一目で読めるよう太めにする。 */
+.order-pad .menu-item-body strong {
+  /* 日本語は既定の書体だと 600 と 800 が同じ太さになる。太さの段階が多い書体を先に置く。 */
+  font-family: "Avenir Next", Avenir, "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif;
+  font-size: 1rem;
+  font-weight: 800;
+}
+.order-pad .menu-item-body em { font-weight: 700; }
+.order-pad .menu-group h2 { font-size: 0.95rem; font-weight: 800; }
+.order-category-nav button { font-weight: 600; }
+
+/* 下書きを戻したお知らせ */
+.order-restored { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 10px 12px; font-size: 0.85rem; color: #123047; background: #fdf1d6; border: 1px solid #e6c98a; }
+.order-restored button { min-height: 36px; padding: 4px 10px; font: inherit; font-size: 0.8rem; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
+
+/* 在庫切れ・売切れの商品は一覧で薄くし、ラベルを目立たせる。 */
+.menu-list > li.is-unavailable { background: rgb(237 240 237 / 70%); }
+.menu-list > li.is-unavailable .menu-item-body strong,
+.menu-list > li.is-unavailable .menu-item-body em { opacity: 0.45; text-decoration: line-through; text-decoration-thickness: 1px; }
+.menu-list > li.is-unavailable .menu-item-actions { opacity: 0.35; }
+.menu-item-unavailable { justify-self: start; width: fit-content; margin-top: 4px; padding: 2px 10px; font-size: 0.75rem; font-weight: 800; color: #fff; background: #b23a26; border-radius: 999px; }
+
+/* 客層（性別×年齢層の人数） */
+.guest-counts { margin: 0; padding: 12px; border: 1px solid rgb(18 48 71 / 18%); background: white; }
+.guest-counts legend { display: flex; gap: 10px; align-items: baseline; padding: 0 4px; font-weight: 700; color: #123047; }
+.guest-counts legend em { font-size: 0.75rem; font-style: normal; font-weight: 400; opacity: 0.6; }
+.guest-counts legend strong { font-size: 0.85rem; color: #2a6f97; }
+.guest-counts table { width: 100%; border-collapse: collapse; }
+.guest-counts th, .guest-counts td { padding: 4px; text-align: center; font-size: 0.85rem; }
+.guest-counts tbody th { text-align: left; font-weight: 600; white-space: nowrap; }
+.guest-stepper { display: inline-flex; align-items: center; gap: 6px; }
+.guest-stepper button { width: 40px; height: 40px; font: inherit; font-size: 1.1rem; color: #123047; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
+.guest-stepper button:disabled { opacity: 0.35; cursor: default; }
+.guest-stepper span { min-width: 1.6em; font-weight: 700; font-variant-numeric: tabular-nums; }
+.choice-select { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+.choice-select > button { flex: 1 1 auto; min-height: 48px; padding: 10px 16px; border: 1px solid #aeb9b7; border-radius: 8px; background: #fff; color: #172b34; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.choice-select > button:hover { border-color: #2a6f97; background: #f0f6f5; }
+.choice-select > button[aria-checked="true"] { border-color: #2a6f97; background: #e4edf0; box-shadow: inset 0 0 0 1px #2a6f97; font-weight: 700; }
+.choice-select > button:focus-visible { outline: 3px solid #efa55c; outline-offset: 2px; }
+
+.date-picker { position: relative; width: 100%; }
+.date-picker-trigger { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 52px; padding: 0 14px; border: 1px solid #aeb9b7; background: white; color: #172b34; font: inherit; cursor: pointer; }
+.date-picker-panel { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: min(320px, 85vw); padding: 14px; border: 1px solid #aeb9b7; border-radius: 12px; background: white; box-shadow: 0 8px 28px #172b3426; }
+.date-picker-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.date-picker-heading label { display: flex; align-items: center; gap: 4px; }
+.date-picker-heading input { width: 84px; min-height: 40px; padding: 6px; }
+.date-picker-panel button { min-height: 36px; border: 1px solid transparent; border-radius: 6px; background: #f2f5f4; color: #172b34; cursor: pointer; }
+.date-picker-heading > button { width: 36px; font-size: 24px; }
+.date-picker-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
+.date-picker-days > span { padding: 6px 0; font-size: 12px; color: #53686d; }
+.date-picker-days > button[aria-pressed="true"] { background: #2a6f97; color: white; }
+.date-picker-clear { margin-top: 12px; width: 100%; }
+.date-picker button:focus-visible, .date-picker-panel button:hover { outline: 2px solid #2a6f97; outline-offset: 2px; }
+
+.choice-select > button:disabled { opacity: .5; cursor: default; }
+
+/* Certificate intake is a photo followed by a compact date review. */
+.credential-section { min-width: 0; margin: 20px 0; padding: 24px; border: 1px solid var(--line, #d8e0df); border-radius: 16px; }
+.credential-section > p { line-height: 1.7; color: var(--muted, #526665); }
+.credential-section > .primary-button { display: inline-flex; max-width: 100%; }
+.credential-card { display: grid; gap: 16px; margin-top: 20px; padding: 20px; background: #fff; border: 1px solid #dce5e1; border-radius: 12px; }
+
+.credential-action {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  justify-self: start;
+  gap: 8px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 10px 18px;
+  border: 1px solid #b7c8cc;
+  border-radius: 8px;
+  color: #123047;
+  background: #e8eff2;
+  line-height: 1.4;
+}
+.credential-action:hover:not(:disabled) {
+  border-color: #7895a2;
+  background: #dae7ec;
+}
+.credential-action:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+.credential-action-quiet,
+.credential-action-remove {
+  padding: 8px 10px;
+  border-color: transparent;
+  background: transparent;
+  font-size: .85rem;
+  font-weight: 600;
+}
+.credential-action-quiet { color: #52686d; }
+.credential-action-remove { color: #8b2f21; }
+.credential-action-remove:hover:not(:disabled) {
+  border-color: transparent;
+  background: #f9eeeb;
+}
+
+.credential-card > label { display: grid; gap: 8px; }
+.credential-card > label:has(input[type="checkbox"]) { display: flex; align-items: center; }
+.credential-photo { display: grid; gap: 16px; }
+.credential-photo-pick { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 150px; padding: 24px; background: #f2f7f4; border: 2px dashed #8ca99a; border-radius: 12px; cursor: pointer; color: #244c3a; }
+.credential-photo-pick > span { font-size: 30px; }
+.credential-photo-pick > small { color: #526665; font-size: 14px; }
+.credential-photo-pick input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.credential-photo-pick:focus-within { outline: 3px solid #287896; outline-offset: 3px; }
+.credential-photo-pick.is-disabled { opacity: .65; cursor: wait; }
+.credential-photo-preview { display: block; width: 100%; max-height: 240px; object-fit: contain; border-radius: 8px; background: #f3f5f4; }
+.credential-photo-review { display: grid; gap: 12px; }
+.credential-photo-review p { margin: 0; }
+.credential-date-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.credential-date-fields > label { display: grid; gap: 8px; min-width: 0; }
+.credential-no-expiry { display: flex; align-items: center; gap: 8px; }
+.credential-photo-note { color: #526665; font-size: 14px; }
+@media (max-width: 600px) {
+  .credential-section { padding: 16px; }
+  .credential-card { padding: 12px; }
+  .credential-date-fields { grid-template-columns: 1fr; }
+}
+
+.credential-input-method {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #d0dbd7;
+  border-radius: 10px;
+  background: #f1f4f2;
+}
+.credential-input-method button {
+  flex: 1;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 7px;
+  color: #52686d;
+  background: transparent;
+  cursor: pointer;
+}
+.credential-input-method button[aria-pressed="true"] {
+  color: #123047;
+  background: white;
+  box-shadow: 0 1px 4px #172b341a;
+  font-weight: 750;
+}
+.credential-input-method button:disabled { cursor: default; }
+.credential-manual-date {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 10px 12px;
+  border: 1px solid #adbbb8;
+  border-radius: 6px;
+  color: #172b34;
+  background: white;
+}
+.credential-input-method button:focus-visible,
+.credential-manual-date:focus-visible,
+.credential-manual-reminder:focus-within {
+  outline: 3px solid #ff8555;
+  outline-offset: 3px;
+}
+.credential-manual-reminder {
+  margin-top: 24px;
+  padding: 20px;
+  border: 1px solid #dec18b;
+  border-radius: 12px;
+  color: #63451d;
+  background: #fff8e9;
+}
+.credential-manual-reminder > strong { display: block; line-height: 1.6; }
+.credential-manual-reminder > p { margin: 8px 0 16px; line-height: 1.7; }
+.credential-manual-reminder label { display: flex; align-items: flex-start; gap: 10px; line-height: 1.6; font-weight: 700; }
+.credential-manual-reminder input { flex: 0 0 auto; width: 20px; height: 20px; margin: 2px 0 0; accent-color: #73551f; }
+
+.credential-review { display: grid; gap: 12px; margin: 16px 0; padding: 16px; border: 1px solid #adbbb8; }
+.credential-review label { display: grid; gap: 6px; }
+.credential-review input { min-height: 44px; padding: 8px 12px; border: 1px solid #adbbb8; background: white; color: #172b34; }
+
+.reception-admin { display: grid; gap: 24px; width: 100%; max-width: 1280px; margin: 0 auto; padding: 26px clamp(16px, 4vw, 32px) 72px; }
+.reception-admin .page-intro { align-items: center; }
+.reception-admin .page-intro h1 { font-size: clamp(1.5rem, 3vw, 2.2rem); line-height: 1.3; letter-spacing: -0.03em; white-space: normal; }
+.reception-admin .record-panel { min-width: 0; }
+.reception-admin .record-panel { padding: 24px; }
+.reception-admin h2 { margin: 0 0 20px; font-size: 1.2rem; }
+.reception-admin-code, .reception-admin-toolbar, .reception-admin-toolbar form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.reception-admin-toolbar { justify-content: space-between; }
+.reception-admin label { display: grid; gap: 8px; font-weight: 600; }
+.reception-admin input { min-height: 44px; padding: 10px 12px; border: 1px solid #adbbb8; background: white; color: #172b34; }
+.reception-admin-grid { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(0, 1.5fr); align-items: start; gap: 24px; }
+.reception-admin-list, .reception-admin-pending-list { list-style: none; padding: 0; display: grid; gap: 12px; }
+.reception-admin-list button { width: 100%; display: grid; gap: 8px; padding: 18px; text-align: left; border: 1px solid #adbbb8; background: white; color: #172b34; cursor: pointer; }
+.reception-admin-list button[aria-pressed="true"] { border: 2px solid #28596a; background: #edf4f3; padding: 17px; }
+.reception-admin-list strong { font-size: 1.1rem; }
+.reception-admin-list small { color: #28596a; }
+.reception-admin-pending-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 0; border-top: 1px solid #dde5e3; }
+.reception-admin-pending-list li > div { display: grid; gap: 6px; }
+.reception-admin-detail li { margin-bottom: 12px; line-height: 1.8; }
+.reception-admin-detail li > .refresh-button { display: block; margin-top: 8px; }
+@media (max-width: 900px) { .reception-admin-grid { grid-template-columns: 1fr; } }
+
+.reception-admin .reception-review-filter { display: flex; align-items: center; gap: 10px; padding: 10px 0; }
+.reception-admin .reception-review-filter input { width: 20px; height: 20px; min-height: 20px; accent-color: #123047; }
+.credential-review-badge { justify-self: start; padding: 4px 10px; font-size: 0.8rem; font-weight: 700; border: 1px solid #c8d0cd; background: #edf1ee; color: #425a50; }
+.credential-review-badge.is-pending { border-color: #dec18b; background: #fff8e9; color: #63451d; }
+.credential-review-badge.is-unknown { border-color: #c88787; background: #fff0ed; color: #8a3025; }
+
+/* 商品写真は商品マスタに保存し、管理画面と注文画面で共有する。 */
+.menu-product-photo { margin: 0; padding: 20px 0; border: 0; border-top: 1px solid #c8d0cd; min-width: 0; }
+.menu-product-photo legend { padding: 0 8px 0 0; font-weight: 600; }
+.menu-product-photo legend small { margin-left: 6px; color: #53686d; font-size: .75rem; font-weight: 400; }
+.menu-photo-layout { display: grid; grid-template-columns: 160px minmax(0, 1fr); align-items: start; gap: 20px; }
+.menu-photo-picker { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 144px; padding: 16px; border: 1px dashed #8c9d9f; border-radius: 8px; background: #fff; color: #314b55; font-size: .875rem; font-weight: 600; cursor: pointer; overflow: hidden; }
+.menu-photo-picker:hover:not(:disabled) { border-color: #123047; background: #f0f5f6; }
+.menu-photo-picker.has-photo { padding: 0; gap: 0; border-style: solid; }
+.menu-photo-picker img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+.menu-photo-picker.has-photo > span { width: 100%; padding: 9px; background: #fff; text-align: center; }
+.menu-photo-controls { display: grid; gap: 8px; min-width: 0; padding-top: 2px; }
+.menu-photo-controls p { margin: 0; color: #53686d; font-size: .875rem; line-height: 1.6; }
+.menu-product-photo-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: .875rem; }
+.menu-photo-unsaved { padding: 3px 7px; border-radius: 4px; color: #714812; background: #fff0cd; font-size: .75rem; white-space: nowrap; }
+.menu-photo-controls .menu-photo-filename { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #172b34; }
+.menu-photo-controls .menu-photo-format { font-size: .75rem; }
+.menu-photo-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.menu-photo-actions .primary-button, .menu-photo-cancel { min-width: 0; min-height: 44px; padding: 10px 14px; border-radius: 6px; font-size: .875rem; }
+.menu-photo-cancel { color: #314b55; border: 1px solid #aab8bc; background: #fff; cursor: pointer; }
+.menu-product-photo button:focus-visible { outline: 3px solid #2a6f97; outline-offset: 3px; }
+.menu-product-photo button:disabled { opacity: .55; cursor: not-allowed; }
+.menu-photo-controls .menu-photo-error { color: #a32929; }
+.menu-photo-controls .menu-photo-success { color: #236244; font-weight: 600; }
+@media (max-width: 540px) {
+  .menu-photo-layout { grid-template-columns: 1fr; gap: 14px; }
+  .menu-photo-picker { max-width: 280px; min-height: 160px; }
+  .menu-photo-actions { display: grid; grid-template-columns: 1fr; }
+}
+.menu-product-image { width: 88px; height: 88px; flex-shrink: 0; object-fit: cover; border-radius: 6px; }
+@media (max-width: 480px) { .menu-product-image { width: 64px; height: 64px; } }

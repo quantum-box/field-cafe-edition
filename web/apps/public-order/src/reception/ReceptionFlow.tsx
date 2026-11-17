@@ -1,3 +1,4 @@
+import { ChoiceSelect } from './ChoiceSelect'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 
 import { submitPreReception } from '../server/reception.functions'
@@ -173,7 +174,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
           <dl className="order-total-details">
             <div><dt>お名前</dt><dd>{result.ownerName}</dd></div>
             <div><dt>愛犬</dt><dd>{result.dogCount}頭</dd></div>
-            <div><dt>お会計</dt><dd>{formatYen(result.totalAmount)}</dd></div>
+            <div><dt>お会計（目安）</dt><dd>{formatYen(result.totalAmount)}</dd></div>
           </dl>
           {result.expiresAt && (
             <p className="reception-expiry">有効期限: {formatExpiry(result.expiresAt)} まで</p>
@@ -237,6 +238,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
                   <small>{option.note}</small>
                 </label>
               ))}
+              <p className="rc-course-timing">料金は店頭で受付した時刻で決まります。15時以降は夕方利用コースの料金になります。</p>
             </div>
           )}
 
@@ -247,8 +249,9 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
                 <input autoComplete="name" value={owner.name} onChange={(event) => updateOwner('name', event.target.value)} placeholder="山田 花子" />
               </label>
               <label className="rc-field">
-                <span>ふりがな <b>必須</b></span>
+                <span>ふりがな <em>任意</em></span>
                 <input value={owner.nameKana} onChange={(event) => updateOwner('nameKana', event.target.value)} placeholder="やまだ はなこ" />
+                <small>店舗でお伺いする場合があります。</small>
               </label>
               <label className="rc-field">
                 <span>電話番号 <b>必須</b></span>
@@ -292,11 +295,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
                       </label>
                       <label className="rc-field">
                         <span>性別 <b>必須</b></span>
-                        <select value={dog.sex} onChange={(event) => updateDog(index, 'sex', event.target.value as DogForm['sex'])}>
-                          <option value="">選択してください</option>
-                          <option value="male">オス</option>
-                          <option value="female">メス</option>
-                        </select>
+                        <ChoiceSelect label="性別" value={dog.sex} onChange={(value) => updateDog(index, 'sex', value as DogForm['sex'])} options={[{ value: '', label: '未選択' }, { value: 'male', label: 'オス' }, { value: 'female', label: 'メス' }]} />
                       </label>
                     </div>
                   </div>

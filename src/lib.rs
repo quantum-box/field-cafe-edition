@@ -17,6 +17,8 @@
 pub mod auth;
 pub mod clock;
 pub mod config;
+pub mod counter;
+pub mod credential_photo;
 pub mod customers;
 pub mod dashboard;
 pub mod db;
@@ -24,14 +26,18 @@ pub mod field;
 pub mod gateway;
 pub mod limits;
 pub mod menu;
+pub mod order_appearance;
+pub mod order_customers;
 pub mod orders;
 pub mod postal_address;
 pub mod pre_receptions;
 pub mod pricing;
 pub mod reception_definition;
+pub mod reception_membership;
 pub mod receptions;
 pub mod records;
 pub mod rules;
+pub mod table_qr;
 
 use std::time::Duration;
 
@@ -91,10 +97,26 @@ pub fn app(state: AppState) -> Router {
 pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -> Router {
     Router::new()
         .route("/healthz", get(health))
+        .route(
+            "/v1/order-appearance",
+            get(order_appearance::get).put(order_appearance::put),
+        )
         // Tachyon の配備は既定で `/health` を疎通確認に叩く（ADR-0002 追記）。中身は同じ。
         .route("/health", get(health))
         // Field consent definitions require the same staff credentials as registration.
         .route("/v1/reception-form", get(reception_form))
+        .route(
+            "/v1/reception-membership/plans",
+            get(reception_membership::plans),
+        )
+        .route(
+            "/v1/reception-membership/customers/{customer_id}",
+            get(reception_membership::customer),
+        )
+        .route(
+            "/v1/reception-membership/customers/{customer_id}/credentials/{credential_id}/review",
+            post(reception_membership::review_credential),
+        )
         .route("/v1/postal-code-addresses", get(postal_address::search))
         .route(
             "/v1/receptions",
@@ -119,15 +141,28 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         // サインイン済み。受付コードを入力した店頭端末が、ここで受付にする。
         .route(
             "/v1/pre-receptions",
-            get(pre_receptions::list_pre_receptions),
+            get(pre_receptions::list_pre_receptions).post(pre_receptions::stage_staff_reception),
         )
         .route(
             "/v1/pre-receptions/{code}",
             get(pre_receptions::get_pre_reception),
         )
         .route(
+            "/v1/pre-receptions/{code}/result",
+            get(pre_receptions::get_pre_reception_result),
+        )
+        .route(
             "/v1/pre-receptions/{code}/confirm",
             post(pre_receptions::confirm_pre_reception),
+        )
+        .route(
+            "/v1/pre-receptions/{code}/recover",
+            post(pre_receptions::recover_pre_reception),
+        )
+        .route(
+            "/v1/reception-credentials/extract",
+            post(credential_photo::extract)
+                .layer(DefaultBodyLimit::max(menu::MENU_PHOTO_MAX_BYTES)),
         )
         // What a guest sees on their phone, and what a staff member taps.
         .route("/v1/menu", get(menu::get_menu))
@@ -139,15 +174,64 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         // The manager's view of the same menu, plus its ERP master edits.
         .route("/v1/menu/items", get(menu::list_menu_items))
         .route("/v1/menu/items", post(menu::create_menu_item))
+        .route(
+            "/v1/menu/extract",
+            post(menu::extract_menu_items).layer(DefaultBodyLimit::max(menu::MENU_PHOTO_MAX_BYTES)),
+        )
+        .route(
+            "/v1/menu/products/{product_id}/availability",
+            get(menu::get_product_availability).put(menu::put_product_availability),
+        )
+        .route(
+            "/v1/menu/items/{item_id}/images/upload-url",
+            post(menu::create_image_upload_url),
+        )
+        .route(
+            "/v1/menu/items/{item_id}/images/confirm",
+            post(menu::confirm_image_upload),
+        )
         .route("/v1/menu/items/{item_id}", patch(menu::update_menu_item))
         .route("/v1/menu/items/{item_id}", delete(menu::delete_menu_item))
         .route(
             "/v1/menu/items/{item_id}/selections",
             get(menu::get_menu_item_selections),
         )
+        .route("/v1/order-stores", get(table_qr::list_physical_stores))
+        .route(
+            "/v1/order-stores/{store_id}/ordering-settings",
+            get(table_qr::get_ordering_settings).put(table_qr::put_ordering_settings),
+        )
+        .route("/v1/table-qrs", get(table_qr::list).post(table_qr::create))
+        .route("/v1/table-qrs/resolve", post(table_qr::resolve))
+        .route(
+            "/v1/table-qrs/{id}/sync-context",
+            post(table_qr::sync_context),
+        )
+        .route(
+            "/v1/table-qrs/{id}/maintenance",
+            post(table_qr::maintenance),
+        )
+        .route("/v1/counter/orders", get(counter::orders))
+        .route("/v1/counter/day", get(counter::day))
+        .route("/v1/counter/close", post(counter::close))
+        .route("/v1/orders/{order_id}/counter", get(counter::inspect))
+        .route("/v1/orders/{order_id}/amend", post(counter::amend))
+        .route("/v1/orders/{order_id}/counter-payment", post(counter::pay))
+        .route(
+            "/v1/orders/{order_id}/counter-refund",
+            post(counter::refund),
+        )
         .route("/v1/orders", get(orders::list_orders))
         .route("/v1/orders", post(orders::place_order))
         .route("/v1/orders/{order_id}", get(orders::get_order))
+        .route(
+            "/v1/orders/{order_id}/customer",
+            get(order_customers::get_assignment).put(order_customers::assign),
+        )
+        .route(
+            "/v1/orders/{order_id}/customer-history",
+            get(order_customers::history),
+        )
         .route(
             "/v1/orders/{order_id}/{transition}",
             post(orders::advance_order),
@@ -159,6 +243,7 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
                 .allow_methods([
                     Method::GET,
                     Method::POST,
+                    Method::PUT,
                     Method::PATCH,
                     Method::DELETE,
                     Method::OPTIONS,
@@ -253,7 +338,7 @@ async fn reception_form(
         .check_supported()
         .map_err(ApiError::invalid_reception)?;
     Ok(Json(ReceptionFormResponse {
-        courses: &pricing::COURSES,
+        courses: pricing::courses_at(state.config.now()),
         rules: &rules::RULES,
         field_consent_items,
         definition,

@@ -1,3 +1,4 @@
+import { reconcileMenu } from '../public-order/menu-availability'
 import { useCartSelections } from '../public-order/use-cart-selections'
 import { MenuStep } from '../public-order/menu-browser'
 import { Link } from '@tanstack/react-router'
@@ -45,6 +46,7 @@ import {
   type OrderEntryPoint,
 } from '../public-order/api-contract'
 import { useSharedOrder } from '../public-order/use-shared-order'
+import { VisitEnded } from '../public-order/VisitEnded'
 import { normalizeFieldOrder } from '../public-order/field-contract'
 import { useKioskIdleReset } from '../public-order/kiosk-idle'
 
@@ -64,10 +66,6 @@ function newIdempotencyKey(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-function orderNumber(orderId: string): string {
-  const normalized = orderId.trim()
-  return normalized.length > 8 ? normalized.slice(-8).toUpperCase() : normalized.toUpperCase()
-}
 
 /** `+80円` / `−50円` / nothing for a free choice. */
 function formatDelta(delta: number): string {
@@ -91,6 +89,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
   }, [state.step])
   const [sessionActive, setSessionActive] = useState(!isKiosk)
   const [busy, setBusy] = useState(false)
+  const [paymentMethod, setPaymentMethod] = useState<'in_store' | 'online'>('in_store')
   const [menuError, setMenuError] = useState<string | null>(null)
   const idempotencyKey = useRef<string | null>(null)
   // Choices are read the first time an item is tapped and kept for the
@@ -108,7 +107,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
       ? transitionToComplete(current, normalizeFieldOrder(group.order))
       : current.step === 'complete' ? { ...initialOrderFlowState('menu'), cart: group.cart }
       : { ...current, cart: group.cart })
-  }, [shared.snapshot, realtime, isKiosk])
+  }, [shared.snapshot, realtime, isKiosk, menu])
 
   const loadMenu = useCallback(async () => {
     setMenuError(null)
@@ -130,6 +129,12 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
     let cancelled = false
     void (async () => {
       try {
+        // The shared snapshot owns the order. Load the menu even when an order
+        // already exists, so another diner can start the next cart after reload.
+        if (realtime) {
+          await loadMenu()
+          return
+        }
         const currentOrder = await getCurrentPublicOrder()
         if (cancelled) return
         if (currentOrder) {
@@ -148,7 +153,28 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
     return () => {
       cancelled = true
     }
-  }, [isKiosk, loadMenu])
+  }, [isKiosk, loadMenu, realtime])
+
+  useEffect(() => {
+    if (!sessionActive || !menu) return
+    let cancelled = false
+    let refreshing = false
+    const refreshAppearance = async () => {
+      if (refreshing) return
+      refreshing = true
+      try {
+        const latest = await getPublicMenu()
+        if (!cancelled) setMenu(current => current ? { ...current, appearance: latest.appearance } : current)
+      } catch {
+        // Keep the last server settings while temporarily offline.
+      } finally {
+        refreshing = false
+      }
+    }
+    window.addEventListener('focus', refreshAppearance)
+    const timer = window.setInterval(refreshAppearance, 30_000)
+    return () => { cancelled = true; window.removeEventListener('focus', refreshAppearance); window.clearInterval(timer) }
+  }, [sessionActive, !!menu])
 
   const clearLocalSession = useCallback((step: 'idle' | 'menu' = 'idle') => {
     setMenu(null)
@@ -225,12 +251,24 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
       setState((current) => ({ ...current, error: '商品を1つ以上選んでください。' }))
       return
     }
-    const key = idempotencyKey.current ?? newIdempotencyKey()
-    idempotencyKey.current = key
+    const checkoutRevision = shared.snapshot?.revision
     setBusy(true)
     setState((current) => ({ ...current, error: null }))
     try {
-      const order = realtime && !isKiosk ? await shared.checkout(state.customerName) : await placePublicOrder({
+      // A prior attempt with an unknown result must remain retryable even if
+      // availability has changed; only a new checkout refreshes the menu.
+      if (!idempotencyKey.current && !shared.snapshot?.pending) {
+        const latest = await getPublicMenu()
+        const refreshed = reconcileMenu(menu, latest, state.cart)
+        setMenu(refreshed.menu)
+        if (refreshed.unavailable) {
+          setState(current => ({ ...current, error: '売切れまたは販売終了の商品があります。カートから削除してください。' }))
+          return
+        }
+      }
+      const key = idempotencyKey.current ?? newIdempotencyKey()
+      idempotencyKey.current = key
+      const order = realtime && !isKiosk ? await shared.checkout(state.customerName, checkoutRevision, paymentMethod) : await placePublicOrder({
         data: {
           idempotencyKey: key,
           ...(state.customerName.trim() ? { customerName: state.customerName.trim() } : {}),
@@ -268,6 +306,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
    * straight in. The first tap on an item is the only one that waits.
    */
   const addProduct = async (item: MenuItem) => {
+    if (item.orderable === false) return
     markActivity()
     let choices = selections[item.id]
     if (!choices) {
@@ -295,11 +334,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
     setState((current) => transitionToConfirm(current))
   }
 
-  if (shared.terminated) return <main className="public-page" aria-labelledby="visit-ended-title">
-    <p className="eyebrow">Field Cafe</p>
-    <h1 id="visit-ended-title">この卓の利用が終了しました</h1>
-    <p>ご利用ありがとうございました。新しく注文する際は、卓上のQRコードから開き直してください。</p>
-  </main>
+  if (shared.terminated) return <VisitEnded publicToken={publicToken} />
 
   return (
     <main ref={page} className={`public-page order-page ${isKiosk ? 'is-kiosk' : 'is-qr'}`}>
@@ -307,6 +342,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
         <div>
           <p className="eyebrow">Field Cafe</p>
           <p className="location-label">{entryLabel(entry)}</p>
+          {entry.orderingStatus && !['open', 'unmanaged'].includes(entry.orderingStatus) && <p role="status">{entry.orderingStatus === 'outside_hours' ? '画面を開いた時点では注文受付時間外です。' : '画面を開いた時点では注文を受け付けていません。'} 最新の状況はスタッフにご確認ください。</p>}
         </div>
         <span className="mode-badge">{isKiosk ? '店頭端末' : 'スマホ注文'}</span>
       </header>
@@ -362,6 +398,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
 
         {state.step === 'menu' && menu && (
           <MenuStep
+            appearance={menu?.appearance}
             groups={groups}
             cart={state.cart}
             error={state.error}
@@ -376,11 +413,12 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
           />
         )}
 
-        {state.step === 'confirm' && menu && (
+        {state.step === 'confirm' && menu && (<><label className="payment-choice">お支払い方法<select value={paymentMethod} disabled={busy || shared.busy || Boolean(shared.snapshot?.pending)} onChange={e=>setPaymentMethod(e.target.value as typeof paymentMethod)}><option value="in_store">店頭でお支払い</option><option value="online">オンライン決済</option></select></label>
           <ConfirmStep
             lines={lines}
             total={total}
             pricingReady={cartSelections.ready}
+            allowPendingRetry={Boolean(shared.snapshot?.pending)}
             customerName={state.customerName}
             busy={busy || shared.busy || (realtime && !isKiosk && !shared.snapshot)}
             editsDisabled={!cartSelections.ready || Boolean(shared.snapshot?.pending) || Boolean(shared.retry)}
@@ -393,7 +431,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
             onNoteChange={(key, note) => updateCart((cart) => setLineNote(cart, key, note))}
             onBack={() => setState((current) => ({ ...current, step: 'menu', error: null }))}
             onSubmit={() => void submitOrder()}
-          />
+          /></>
         )}
 
         {state.step === 'complete' && state.placedOrder && (
@@ -585,6 +623,7 @@ function ChoiceSheet({ item, selections, onCancel, onAdd, disabled, returnFocusT
 
 interface ConfirmStepProps {
   pricingReady: boolean
+  allowPendingRetry: boolean
   editsDisabled: boolean
   lines: PricedLine[]
   total: number
@@ -601,6 +640,7 @@ interface ConfirmStepProps {
 
 function ConfirmStep({
   pricingReady,
+  allowPendingRetry,
   editsDisabled,
   lines,
   total,
@@ -637,6 +677,7 @@ function ConfirmStep({
             <li key={line.key}>
               <span className="line-title">
                 {line.item.name}
+                {line.item.orderable === false && <small role="status">売切れです。カートから削除してください。</small>}
                 {choices && <small className="line-choices">{choices}</small>}
               </span>
               <div className="quantity-control" aria-label={`${label}の数量`}>
@@ -652,13 +693,13 @@ function ConfirmStep({
                 <button
                   type="button"
                   aria-label={`${label}を1つ追加`}
-                  disabled={busy || editsDisabled || line.line.quantity >= 99}
+                  disabled={busy || editsDisabled || line.item.orderable === false || line.line.quantity >= 99}
                   onClick={() => onQuantityChange(line.key, 1)}
                 >
                   ＋
                 </button>
               </div>
-              <strong>{pricingReady ? formatYen(line.amount) : '確認中'}</strong>
+              <strong>{line.item.orderable === false ? '販売不可' : pricingReady ? formatYen(line.amount) : '確認中'}</strong>
               <button className="remove-line" type="button" disabled={busy || editsDisabled} aria-label={`${label}をカートから削除`} onClick={() => onRemove(line.key)}>削除</button>
               <label className="confirm-note">
                 <SharedNote
@@ -672,7 +713,7 @@ function ConfirmStep({
           )
         })}
       </ul>
-      <div className="total-row"><span>合計</span><strong>{pricingReady ? formatYen(total) : '確認中'}</strong></div>
+      <div className="total-row"><span>合計</span><strong>{lines.some(line => line.item.orderable === false) ? '確認できません' : pricingReady ? formatYen(total) : '確認中'}</strong></div>
       <label className="field-label" htmlFor="customer-name">
         お呼び出し名 <span>（任意）</span>
         <input
@@ -692,7 +733,7 @@ function ConfirmStep({
         <button
           type="button"
           className="button button-primary button-large"
-          disabled={busy || !pricingReady || lines.length === 0}
+          disabled={busy || !pricingReady || lines.length === 0 || (!allowPendingRetry && lines.some(line => line.item.orderable === false))}
           onClick={onSubmit}
         >
           {busy ? '送信しています…' : 'この内容で注文する'}
@@ -736,8 +777,10 @@ function CompleteStep({ order, isKiosk, publicToken, busy, onEnd, onNext }: Comp
       <p className="eyebrow">Order received</p>
       <h1 id="complete-title">ご注文を受け付けました</h1>
       <p className="order-number-label">注文番号</p>
-      <strong className="order-number">{orderNumber(order.orderId)}</strong>
-      <p className="complete-copy">お会計はカウンターでお願いします。できあがりましたらお呼びします。</p>
+      <strong className="order-number">{order.orderNumber || '番号を確認できません。スタッフにお声がけください。'}</strong>
+      {order.checkoutUrl && order.paymentStatus !== 'paid' && <a className="button button-primary" href={order.checkoutUrl} rel="noreferrer">オンライン決済に進む</a>}
+      {order.status === 'pending' && !order.checkoutUrl && <p role="alert">決済の準備が完了していません。再注文せず、スタッフに注文番号をお伝えください。</p>}
+      <p className="complete-copy">{order.paymentStatus === 'paid' ? 'お支払いを確認しました。' : order.checkoutUrl || order.status === 'pending' ? 'オンライン決済の完了後に調理を開始します。' : 'お会計はカウンターでお願いします。'}できあがりましたらお呼びします。</p>
       <ul className="confirm-list">
         {order.items.map((item, index) => {
           const choices = [item.variantName, ...item.options].filter(Boolean).join(' / ')

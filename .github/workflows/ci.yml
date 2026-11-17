@@ -116,6 +116,8 @@ jobs:
 
   order-bff:
     name: Rust ordering BFF / Durable Objects
+    # 重い（worker-build の install と workerd での実行）ので PR では回さず、main への push だけで回す。
+    if: github.event_name == 'push'
     runs-on: tachyoncloud
     steps:
       - uses: actions/checkout@v4

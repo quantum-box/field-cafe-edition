@@ -139,6 +139,11 @@ describe("the Field API's order response", () => {
     })
   })
 
+  it('uses the order reference Field gives the customer', () => {
+    expect(normalizeFieldOrder({ id: 'co_1', order_number: 'SK-9365b88f974fecba', items: [] }).orderNumber)
+      .toBe('SK-9365b88f974fecba')
+  })
+
   it('reports no calling name when reading an order back', () => {
     // Field's public order response carries no customer_name, and a later read
     // has no way to recover the one the diner typed.
@@ -270,4 +275,23 @@ describe("the Field API's order lines with choices", () => {
     // A plain line reads back as one.
     expect(order.items[1]).toMatchObject({ variantName: null, options: [], note: null })
   })
+})
+
+it('preserves Field stock availability for the QR menu', () => {
+  const menu = normalizeFieldMenu({ categories: [], products: { items: [
+    { id: 'pd_sold', name: '売切れ商品', list_price: 400, orderable: false },
+    { id: 'pd_open', name: '販売中の商品', list_price: 500, orderable: true },
+    { id: 'pd_old', name: '旧形式', list_price: 600 },
+  ] } })
+  expect(menu.items.map(item => item.orderable)).toEqual([false, true, undefined])
+})
+
+it('only carries secure hosted checkout links into the public UI', () => {
+  expect(normalizeFieldOrder({ id: 'co_test', checkout_url: 'https://checkout.stripe.com/test', items: [] }).checkoutUrl).toBe('https://checkout.stripe.com/test')
+  expect(normalizeFieldOrder({ id: 'co_test', checkout_url: 'javascript:alert(1)', items: [] }).checkoutUrl).toBeUndefined()
+})
+
+it('keeps public product photos for the QR menu and ignores opaque image ids', () => {
+  const menu = normalizeFieldMenu({ categories: [], products: { items: [{ id: 'pd_photo', name: 'ラテ', list_price: 580, image_ids: ['https://field.example/photo', 'img_internal'] }] } })
+  expect(menu.items[0].imageUrls).toEqual(['https://field.example/photo'])
 })

@@ -122,6 +122,29 @@ impl Group {
         }
         Ok(())
     }
+    /// The trusted server may clear only the exact attempt it verified at Field.
+    pub fn reject_order(
+        &mut self,
+        key: &str,
+        session_ref: &str,
+        revision: u64,
+    ) -> Result<(), &'static str> {
+        if self.closed
+            || self.order.is_some()
+            || revision != self.revision
+            || self
+                .pending
+                .as_ref()
+                .is_none_or(|pending| pending.key != key || pending.session_ref != session_ref)
+        {
+            return Err("注文状態が更新されました。再取得してください。");
+        }
+        self.pending = None;
+        self.revision += 1;
+        self.cart_revision_floor = self.revision;
+        Ok(())
+    }
+
     pub fn next_order(&mut self, revision: u64) -> Result<(), &'static str> {
         if self.closed || revision != self.revision || self.order.is_none() {
             return Err("最新の注文内容を確認してください。");
@@ -202,6 +225,36 @@ impl Group {
         self.revision += 1;
         Ok(())
     }
+    pub fn checkout_with_payment(
+        &mut self,
+        revision: u64,
+        customer_name: Option<String>,
+        key: String,
+        session_ref: String,
+        payment: Option<Value>,
+    ) -> Result<PendingOrder, &'static str> {
+        if let Some(pending) = &self.pending {
+            return Ok(pending.clone());
+        }
+        if let Some(payment) = &payment {
+            if !payment["success_url"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("https://"))
+                || !payment["cancel_url"]
+                    .as_str()
+                    .is_some_and(|url| url.starts_with("https://"))
+            {
+                return Err("決済の戻り先が正しくありません。");
+            }
+        }
+        let mut pending = self.checkout(revision, customer_name, key, session_ref)?;
+        if let Some(payment) = payment {
+            pending.body["online_payment"] = payment;
+        }
+        self.pending = Some(pending.clone());
+        Ok(pending)
+    }
+
     pub fn checkout(
         &mut self,
         revision: u64,
@@ -295,6 +348,26 @@ mod tests {
         assert!(g.apply(op("operation-c")).is_err());
     }
     #[test]
+    fn rejected_attempt_requires_matching_key_session_and_revision() {
+        let mut g = group();
+        g.apply(op("operation-a")).unwrap();
+        g.checkout(1, None, "key-a".into(), "session-a".into())
+            .unwrap();
+        assert!(g.reject_order("key-a", "session-a", 1).is_err());
+        assert!(g.reject_order("key-b", "session-a", 2).is_err());
+        assert!(g.reject_order("key-a", "session-b", 2).is_err());
+        assert!(g.pending.is_some());
+        g.reject_order("key-a", "session-a", 2).unwrap();
+        assert!(g.pending.is_none());
+        assert_eq!(g.cart["coffee||"].quantity, 1);
+        assert!(g.apply(op("operation-c")).is_err()); // delayed pre-rejection operation
+        assert!(g
+            .checkout(3, None, "new-key".into(), "new-session".into())
+            .is_ok());
+        assert!(g.reject_order("key-a", "session-a", 3).is_err());
+    }
+
+    #[test]
     fn public_snapshot_never_contains_credentials() {
         let snapshot = group().snapshot().to_string();
         assert!(!snapshot.contains("private"));
@@ -343,5 +416,53 @@ mod tests {
         next_op.revision = g.revision;
         g.apply(next_op).unwrap();
         assert_eq!(g.cart["coffee||"].quantity, 1);
+    }
+
+    #[test]
+    fn online_payment_payload_is_fixed_across_competing_retries() {
+        let mut group = group();
+        group.cart.insert(
+            "line".into(),
+            CartLine {
+                product_id: "coffee".into(),
+                quantity: 1,
+                ..Default::default()
+            },
+        );
+        let payment = json!({"success_url":"https://fieldcafe.txcloud.app/success","cancel_url":"https://fieldcafe.txcloud.app/cancel"});
+        let first = group
+            .checkout_with_payment(
+                group.revision,
+                None,
+                "key-one".into(),
+                "session-one".into(),
+                Some(payment.clone()),
+            )
+            .unwrap();
+        let retry = group
+            .checkout_with_payment(
+                group.revision,
+                None,
+                "key-two".into(),
+                "session-two".into(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(first.key, retry.key);
+        assert_eq!(first.body, retry.body);
+        assert_eq!(retry.body["online_payment"], payment);
+    }
+    #[test]
+    fn invalid_online_payment_does_not_freeze_the_cart() {
+        let mut group = group();
+        let result = group.checkout_with_payment(
+            group.revision,
+            None,
+            "key".into(),
+            "session".into(),
+            Some(json!({"success_url":"javascript:alert(1)","cancel_url":"https://safe.example"})),
+        );
+        assert!(result.is_err());
+        assert!(group.pending.is_none());
     }
 }

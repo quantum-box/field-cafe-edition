@@ -64,6 +64,30 @@ Field が発行する session token で Field へ届きます。未設定のま�
 テーブルは起動時に自動で作成されます。ローカルでは MySQL をコンテナで起動します
 （`api:dev` などのタスクからも自動的に呼ばれます）。
 
+事前受付の結果未確認からの自動復旧は、接続先 Field が会員登録の `requestKey`
+による重複防止を実際に実装していると確認した場合に限り、
+`FIELD_CAFE_MEMBERSHIP_REPLAY_VERIFIED=true` を設定して有効にします。既定は無効です。
+初回送信時と復旧時の両方で有効でなかった受付は自動再送せず、Field と受付履歴を
+スタッフが確認します。完了した受付の一時的な復旧データは消去されます。
+会員プランまたは証明書が有効な店頭受付では、Field への送信前に店頭端末に
+受付コードを保存します。結果が不明の場合は、受付一覧または受付履歴を確認し、
+必要に応じて受付一覧から復旧してください。コードの解除はスタッフが状況を確認して
+行います。コードは端末・店舗ごとの記録であり、他の端末の確認には受付一覧を使います。
+事前受付での無料プラン付与も既定では無効です。接続先 Field が `planIfAbsent` に
+よる同時付与の防止に対応していることを確認した後だけ、
+`FIELD_CAFE_PLAN_GUARD_VERIFIED=true` を設定します。
+同様に、Field の `rejectDuplicateSubjects` が稼働していることを確認した場合は
+`FIELD_CAFE_SUBJECT_GUARD_VERIFIED=true` を設定し、事前受付の愛犬重複を防ぎます。
+既存プランを再利用する場合は、Field の `reuseExistingPlanId` の動作を確認した後だけ
+`FIELD_CAFE_EXISTING_PLAN_VERIFIED=true` を設定します。登録済み愛犬を再利用する場合も、Field の `reuseExistingSubjectIds` を検証した後だけ
+`FIELD_CAFE_EXISTING_SUBJECT_VERIFIED=true` を設定します。登録済み証明書の再利用は、
+Field の `reuseExistingCredentialIds` を検証した後だけ
+`FIELD_CAFE_EXISTING_CREDENTIAL_VERIFIED=true` を設定します。証明書を事前受付の
+店頭確定時に新規登録するには、Field の `rejectDuplicateCredentials` が動作することを確認し
+`FIELD_CAFE_CREDENTIAL_GUARD_VERIFIED=true` も設定します。証明書の更新は、Field の
+`updateExistingCredentials` の競合確認と再送を検証した後だけ
+`FIELD_CAFE_CREDENTIAL_UPDATE_VERIFIED=true` を設定します。いずれも既定では無効です。
+
 ```bash
 mise run db:up
 ```

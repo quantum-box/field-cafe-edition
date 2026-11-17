@@ -29,7 +29,7 @@ use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
 
 pub type Db = sqlx::MySqlPool;
 
-const SCHEMA_STATEMENTS: [&str; 4] = [
+const SCHEMA_STATEMENTS: [&str; 5] = [
     r"CREATE TABLE IF NOT EXISTS dogs (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
         tenant_id VARCHAR(64) NOT NULL,
@@ -88,9 +88,15 @@ const SCHEMA_STATEMENTS: [&str; 4] = [
         expires_at DATETIME(3) NOT NULL,
         confirmed_at DATETIME(3) NULL,
         reception_id BIGINT UNSIGNED NULL,
+        draft_request JSON NULL,
         PRIMARY KEY (id),
         UNIQUE KEY uk_pre_receptions_code (tenant_id, code),
         KEY idx_pre_receptions_status (tenant_id, status, expires_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+    r"CREATE TABLE IF NOT EXISTS pre_reception_recovery_locks (
+        tenant_id VARCHAR(64) NOT NULL,
+        pre_reception_id BIGINT UNSIGNED NOT NULL,
+        PRIMARY KEY (tenant_id, pre_reception_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 ];
 
@@ -131,6 +137,28 @@ pub async fn migrate(pool: &Db) -> Result<()> {
     if let Err(error) = sqlx::query("ALTER TABLE pre_receptions ADD COLUMN owner_address JSON NULL")
         .execute(pool)
         .await
+    {
+        if !matches!(&error, sqlx::Error::Database(db) if db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>().is_some_and(|error| error.number() == 1060))
+        {
+            return Err(error.into());
+        }
+    }
+    for statement in [
+        "ALTER TABLE pre_receptions ADD COLUMN draft_request JSON NULL",
+        "ALTER TABLE receptions ADD COLUMN meal_voucher_order_id VARCHAR(80) NULL",
+        "ALTER TABLE receptions ADD COLUMN meal_voucher_used_at DATETIME NULL",
+    ] {
+        if let Err(error) = sqlx::query(statement).execute(pool).await {
+            if !matches!(&error, sqlx::Error::Database(db) if db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>().is_some_and(|error| error.number() == 1060))
+            {
+                return Err(error.into());
+            }
+        }
+    }
+    if let Err(error) =
+        sqlx::query("ALTER TABLE pre_receptions ADD COLUMN confirmation_snapshot JSON NULL")
+            .execute(pool)
+            .await
     {
         if !matches!(&error, sqlx::Error::Database(db) if db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>().is_some_and(|error| error.number() == 1060))
         {

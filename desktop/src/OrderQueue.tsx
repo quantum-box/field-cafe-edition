@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { advanceOrder, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
+import { advanceOrder, fetchMenu, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
 import { isClosed, mergeOrderChanges, nextCursor, type QueueScope } from './queuePolling'
 import TableVisitControl from './TableVisitControl'
+import CounterOrderEditor from './CounterOrderEditor'
+import { printOrder } from './orderPrinting'
+import { useOrderAlerts } from './useOrderAlerts'
+import OrderCustomerEditor from './OrderCustomerEditor'
+import { useCurrentStore } from './auth/useCurrentStore'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
 /** How Field spells the pickup lifecycle, and what a cafe calls each step. */
 const STATUS_LABELS: Record<string, string> = {
+  pending: '支払い待ち',
   placed: '受付済み',
   confirmed: '確認済み',
   preparing: '準備中',
@@ -37,7 +43,7 @@ const NEXT_STEP: Record<string, { transition: OrderTransition; label: string }> 
  */
 const POLL_INTERVAL_MS = 5_000
 
-export default function OrderQueue() {
+export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   const [orders, setOrders] = useState<Order[]>([])
   const [scope, setScope] = useState<QueueScope>('open')
   const [error, setError] = useState<string | null>(null)
@@ -45,6 +51,24 @@ export default function OrderQueue() {
   const [loaded, setLoaded] = useState(false)
   // The latest change seen, as Field stamped it. Null until the full read.
   const cursor = useRef<string | null>(null)
+  const [counterOrder, setCounterOrder] = useState<Order | null>(null)
+  const [customerOrder, setCustomerOrder] = useState<Order | null>(null)
+  const store = useCurrentStore()
+  const alerts = useOrderAlerts(store?.id, orders, loaded)
+  const [category, setCategory] = useState('')
+  const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof fetchMenu>> | null>(null)
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    if (kitchen) void fetchMenu(controller.signal).then(setCatalog).catch(() => {})
+    return () => controller.abort()
+  }, [kitchen, store?.id])
+  const productIds = category ? new Set(catalog?.items.filter(item => item.categoryId === category).map(item => item.id)) : null
+  const displayed = orders.filter(order => !kitchen || ['placed', 'confirmed', 'preparing', 'ready'].includes(order.status)).filter(order => !productIds || order.items.some(item => productIds.has(item.productId)))
 
   const loadAll = useCallback(
     async (signal?: AbortSignal) => {
@@ -106,17 +130,21 @@ export default function OrderQueue() {
   }
 
   return (
-    <div className="order-queue">
+    <div className={`order-queue ${kitchen ? 'kitchen-queue' : ''}`}>
       <section className="page-intro">
         <div>
           <p className="section-code">Order queue</p>
-          <h1>注文状況</h1>
+          <h1>{kitchen ? '厨房モニター' : '注文状況'}</h1>
         </div>
         <p>お客さまの注文とスタッフ入力の注文が同じ列に並びます。</p>
       </section>
 
-      <TableVisitControl />
+      {!kitchen && <TableVisitControl />}
+      <p role="status" aria-live="polite">{alerts.message}</p>
+      {kitchen && <label>担当カテゴリ<select value={category} onChange={event => setCategory(event.target.value)}><option value="">すべて</option>{catalog?.categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
+      {kitchen && <p>操作は注文全体に反映されます。担当分だけが完成した場合は、他の担当の完成を確認してから「できあがり」を押してください。</p>}
       <div className="queue-toolbar">
+      <button type="button" aria-pressed={alerts.enabled} onClick={() => void alerts.toggle()}>{alerts.enabled ? '通知音をオフ' : '通知音をオン'}</button>
         <div className="queue-scope" role="group" aria-label="表示する注文">
           <button
             type="button"
@@ -144,27 +172,37 @@ export default function OrderQueue() {
         </p>
       )}
 
-      {loaded && orders.length === 0 && <p className="menu-empty">対応中の注文はありません。</p>}
+      {loaded && displayed.length === 0 && <p className="menu-empty">対応中の注文はありません。</p>}
 
       <ul className="queue-list">
-        {orders.map((order) => {
+        {displayed.map((order) => {
           const next = NEXT_STEP[order.status]
           return (
             <li key={order.orderId} className={`queue-card status-${order.status}`}>
               <header>
-                <strong>{orderNumber(order.orderId)}</strong>
+                <strong>{order.orderNumber || '注文番号を取得できません'}</strong>
                 <span className={`queue-status status-${order.status}`}>
                   {STATUS_LABELS[order.status] ?? order.status}
                 </span>
               </header>
               <p className="queue-meta">
                 <span>{channelLabel(order.channel)}</span>
+                {order.fulfillmentMethod === 'dine_in' && <span>店内</span>}
+                {order.fulfillmentMethod === 'pickup' && <span>持ち帰り</span>}
                 {order.tableNumber && <span>テーブル {order.tableNumber}</span>}
-                {order.customerName && <span>{order.customerName} 様</span>}
-                <span>{formatYen(order.totalAmount)}</span>
+                {order.customerName && <span>注文時のお名前: {order.customerName} 様</span>}
+                {order.customerId && <span>紐付け顧客: {order.customerId}</span>}
+                <span>{formatYen(order.totalAmount)}</span><span>{Math.max(0, Math.floor((now - Date.parse(order.placedAt)) / 60_000))}分経過</span>
+                <span>会計: {paymentLabel(order.paymentStatus)}</span>
               </p>
+              {!kitchen && <button type="button" onClick={() => setCustomerOrder(order)}>顧客を確認・変更</button>}
+              <button type="button" onClick={() => printOrder(order, 'kitchen', store?.name ?? '')}>厨房伝票を印刷</button>
+              {!kitchen && <button type="button" onClick={() => printOrder(order, 'receipt', store?.name ?? '')}>会計明細を印刷</button>}
+              {customerOrder?.orderId === order.orderId && <OrderCustomerEditor key={`${store?.id ?? ''}:${order.orderId}`} orderId={order.orderId} orderNumber={order.orderNumber || order.orderId} onClose={() => setCustomerOrder(null)} onChanged={() => void loadAll()} />}
+              {!kitchen && <button onClick={() => setCounterOrder(order)}>会計・数量変更</button>}
+              {counterOrder?.orderId === order.orderId && <CounterOrderEditor key={order.orderId} id={order.orderId} onClose={() => setCounterOrder(null)} onChanged={() => void loadAll()} />}
               <ul className="queue-items">
-                {order.items.map((item, index) => {
+                {order.items.filter(item => !productIds || productIds.has(item.productId)).map((item, index) => {
                   const choices = [item.variantName, ...(item.options ?? [])].filter(Boolean).join(' / ')
                   return (
                     <li key={`${item.productId}-${index}`}>
@@ -173,7 +211,7 @@ export default function OrderQueue() {
                         {choices && <small className="queue-line-choices">{choices}</small>}
                         {item.note && <small className="queue-line-note">備考: {item.note}</small>}
                       </span>
-                      <span>× {item.quantity}</span>
+                      <span>× {item.quantity} · {formatYen(item.amount)}</span>
                     </li>
                   )
                 })}
@@ -189,7 +227,7 @@ export default function OrderQueue() {
                     {next.label}
                   </button>
                 ) : (
-                  <span className="queue-closed">対応済み</span>
+                  <span className="queue-closed">{isClosed(order.status) ? '対応済み' : '支払いの確認待ち'}</span>
                 )}
                 {!isClosed(order.status) && (
                   <button
@@ -222,6 +260,12 @@ function channelLabel(channel: Order['channel']): string {
   }
 }
 
-function orderNumber(orderId: string): string {
-  return orderId.replace(/^co_/, '').slice(-6).toUpperCase()
+function paymentLabel(status: string): string {
+  switch (status) {
+    case 'paid': return '支払済み'
+    case 'unpaid': return '未確認'
+    case 'refunded': return '返金済み'
+    case 'partially_refunded': return '一部返金'
+    default: return '状態を確認してください'
+  }
 }

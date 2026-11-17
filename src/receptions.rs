@@ -14,7 +14,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use chrono::NaiveDate;
+use chrono::{DateTime, FixedOffset, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -39,7 +39,7 @@ const MAX_PERSIST_ATTEMPTS: usize = 3;
 const DEFAULT_LIST_LIMIT: u32 = 50;
 const MAX_LIST_LIMIT: u32 = 200;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceptionRequest {
     pub owner: OwnerInput,
@@ -47,6 +47,42 @@ pub struct ReceptionRequest {
     pub confirmed_rules: Vec<String>,
     #[serde(default)]
     pub field_consents: Vec<FieldConsentAnswer>,
+    #[serde(default)]
+    pub plan_id: Option<String>,
+    #[serde(default)]
+    pub confirmed_customer_id: Option<String>,
+    #[serde(default)]
+    pub confirmed_subject_ids: Option<Vec<Option<String>>>,
+    #[serde(default)]
+    pub confirmed_credential_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub new_credentials: Vec<NewCredentialInput>,
+    #[serde(default)]
+    pub credential_updates: Vec<CredentialUpdateInput>,
+}
+
+/// Staff-entered document information. Dog index refers to the reception, not Field.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewCredentialInput {
+    pub dog_index: usize,
+    pub kind: String,
+    pub label: String,
+    pub issued_on: Option<String>,
+    pub expires_on: Option<String>,
+    #[serde(default)]
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialUpdateInput {
+    pub id: String,
+    pub expected_updated_at: String,
+    pub label: String,
+    pub issued_on: Option<String>,
+    pub expires_on: Option<String>,
+    pub verified: Option<bool>,
 }
 
 /// The exact Field wording the guest reviewed, plus their answer.
@@ -60,7 +96,7 @@ pub struct FieldConsentAnswer {
     pub accepted: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnerInput {
     #[serde(default)]
@@ -112,7 +148,7 @@ impl OwnerAddress {
 
 /// 年齢は `i64` で受ける。`u8` で受けると範囲外の値が serde の英語エラーになり、
 /// そのまま来場者の画面へ出てしまうため、型ではなく検証で弾く。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DogInput {
     #[serde(default)]
@@ -158,6 +194,12 @@ pub struct ValidReception {
     pub confirmed_rules: Vec<&'static str>,
     pub field_consents: Vec<FieldConsentAnswer>,
     pub total_amount: u32,
+    pub plan_id: Option<String>,
+    pub confirmed_customer_id: Option<String>,
+    pub confirmed_subject_ids: Option<Vec<Option<String>>>,
+    pub confirmed_credential_ids: Option<Vec<String>>,
+    pub new_credentials: Vec<NewCredentialInput>,
+    pub credential_updates: Vec<CredentialUpdateInput>,
 }
 
 #[derive(Debug, Serialize)]
@@ -172,6 +214,7 @@ pub struct CreateReceptionResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ReceptionListResponse {
     pub receptions: Vec<ReceptionRecord>,
+    pub has_more: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -180,6 +223,9 @@ pub struct ListQuery {
     pub limit: Option<u32>,
     pub customer_id: Option<String>,
     pub date: Option<NaiveDate>,
+    pub query: Option<String>,
+    pub before_received_at: Option<chrono::NaiveDateTime>,
+    pub before_id: Option<u64>,
 }
 
 pub async fn create_reception(
@@ -192,7 +238,8 @@ pub async fn create_reception(
             .with_source(anyhow::Error::new(rejection))
     })?;
 
-    let reception = validate_dynamic(request).map_err(ApiError::invalid_reception)?;
+    let reception =
+        validate_dynamic(request, state.config.now()).map_err(ApiError::invalid_reception)?;
     let credentials = resolve_credentials(&state, &headers).await?;
     let customer = register_field_reception(&state, credentials.as_field(), &reception).await?;
     let record =
@@ -228,13 +275,68 @@ pub async fn list_receptions(
     if let Some(date) = query.date {
         builder.push(" AND r.business_date = ").push_bind(date);
     }
+    if let Some(term) = query
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if term.chars().count() > 100 {
+            return Err(ApiError::bad_request(
+                "検索語は100文字以内で入力してください。",
+            ));
+        }
+        let escaped = term
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_");
+        let pattern = format!("%{escaped}%");
+        builder
+            .push(" AND (r.customer_name LIKE ")
+            .push_bind(pattern.clone())
+            .push(" ESCAPE '!' OR r.customer_phone LIKE ")
+            .push_bind(pattern.clone())
+            .push(" ESCAPE '!' OR r.reception_number LIKE ")
+            .push_bind(pattern)
+            .push(" ESCAPE '!'");
+        if term.chars().all(|value| {
+            value.is_ascii_digit() || value.is_whitespace() || matches!(value, '-' | '(' | ')')
+        }) {
+            let digits = db::phone_key(term);
+            if !digits.is_empty() {
+                builder.push(" OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(r.customer_phone, '-', ''), ' ', ''), '　', ''), '(', ''), ')', '') LIKE ").push_bind(format!("%{digits}%"));
+            }
+        }
+        builder.push(")");
+    }
+    match (query.before_received_at, query.before_id) {
+        (Some(at), Some(id)) => {
+            builder
+                .push(" AND (r.received_at < ")
+                .push_bind(at)
+                .push(" OR (r.received_at = ")
+                .push_bind(at)
+                .push(" AND r.id < ")
+                .push_bind(id)
+                .push("))");
+        }
+        (None, None) => {}
+        _ => return Err(ApiError::bad_request("受付一覧の続きを確認できません。")),
+    }
     builder.push(" ORDER BY r.received_at DESC, r.id DESC LIMIT ");
-    builder.push_bind(limit);
+    builder.push_bind(limit + 1);
 
-    let rows: Vec<ReceptionRow> = builder.build_query_as().fetch_all(&state.pool).await?;
+    let mut rows: Vec<ReceptionRow> = builder.build_query_as().fetch_all(&state.pool).await?;
+    let has_more = rows.len() > limit as usize;
+    if has_more {
+        rows.pop();
+    }
     let receptions = records::attach_dogs(&state.pool, rows).await?;
 
-    Ok(Json(ReceptionListResponse { receptions }))
+    Ok(Json(ReceptionListResponse {
+        receptions,
+        has_more,
+    }))
 }
 
 pub fn list_limit(requested: Option<u32>) -> Result<u32, ApiError> {
@@ -249,23 +351,43 @@ pub fn list_limit(requested: Option<u32>) -> Result<u32, ApiError> {
 }
 
 /// 受付内容の検証。エラーはそのまま来場者へ表示できる日本語にする。
-pub fn validate(request: ReceptionRequest) -> Result<ValidReception, String> {
-    validate_inner(request, true)
+pub fn validate(
+    request: ReceptionRequest,
+    at: DateTime<FixedOffset>,
+) -> Result<ValidReception, String> {
+    validate_inner(request, true, true, at)
 }
 
-pub fn validate_dynamic(request: ReceptionRequest) -> Result<ValidReception, String> {
-    validate_inner(request, false)
+/// The public form can collect kana, but staff can fill it in at confirmation
+/// when the tenant requires it. The public form keeps its phone and dog checks.
+pub fn validate_public(
+    request: ReceptionRequest,
+    at: DateTime<FixedOffset>,
+) -> Result<ValidReception, String> {
+    validate_inner(request, true, false, at)
 }
 
-fn validate_inner(request: ReceptionRequest, legacy: bool) -> Result<ValidReception, String> {
-    let Some(total_amount) = pricing::amount_for(request.dogs.len()) else {
+pub fn validate_dynamic(
+    request: ReceptionRequest,
+    at: DateTime<FixedOffset>,
+) -> Result<ValidReception, String> {
+    validate_inner(request, false, false, at)
+}
+
+fn validate_inner(
+    request: ReceptionRequest,
+    legacy: bool,
+    require_kana: bool,
+    at: DateTime<FixedOffset>,
+) -> Result<ValidReception, String> {
+    let Some(total_amount) = pricing::amount_for(request.dogs.len(), at) else {
         return Err(format!(
             "ご利用いただけるのは愛犬{}頭です。頭数を選び直してください。",
             pricing::accepted_dog_counts_label()
         ));
     };
 
-    let owner = validate_owner(request.owner, legacy)?;
+    let owner = validate_owner(request.owner, legacy, require_kana)?;
     let dogs = request
         .dogs
         .into_iter()
@@ -279,13 +401,23 @@ fn validate_inner(request: ReceptionRequest, legacy: bool) -> Result<ValidRecept
         dogs,
         confirmed_rules,
         field_consents: request.field_consents,
+        plan_id: request.plan_id,
+        confirmed_customer_id: request.confirmed_customer_id,
+        confirmed_subject_ids: request.confirmed_subject_ids,
+        confirmed_credential_ids: request.confirmed_credential_ids,
+        new_credentials: request.new_credentials,
+        credential_updates: request.credential_updates,
         total_amount,
     })
 }
 
-fn validate_owner(owner: OwnerInput, legacy: bool) -> Result<ValidOwner, String> {
+fn validate_owner(
+    owner: OwnerInput,
+    legacy: bool,
+    require_kana: bool,
+) -> Result<ValidOwner, String> {
     let name = required(&owner.name, "お名前", MAX_NAME_LEN)?;
-    let name_kana = if legacy {
+    let name_kana = if require_kana {
         required(&owner.name_kana, "ふりがな", MAX_NAME_LEN)?
     } else {
         optional(Some(&owner.name_kana), "ふりがな", MAX_NAME_LEN)?.unwrap_or_default()
@@ -453,6 +585,15 @@ pub(crate) async fn register_field_reception(
     credentials: FieldCredentials<'_>,
     reception: &ValidReception,
 ) -> Result<Customer, ApiError> {
+    register_field_reception_for_pre_reception(state, credentials, reception, None).await
+}
+
+pub(crate) async fn register_field_reception_for_pre_reception(
+    state: &AppState,
+    credentials: FieldCredentials<'_>,
+    reception: &ValidReception,
+    pre_reception: Option<(u64, &str, serde_json::Value)>,
+) -> Result<Customer, ApiError> {
     let items = state.field.membership_consent_items(credentials).await?;
     validate_field_consents(&items, &reception.field_consents)
         .map_err(ApiError::invalid_reception)?;
@@ -460,24 +601,346 @@ pub(crate) async fn register_field_reception(
     definition
         .validate(reception)
         .map_err(ApiError::invalid_reception)?;
-    let existing_customer = find_customer(state, credentials, &reception.owner).await?;
-    let existing_subjects = match &existing_customer {
-        Some(customer) => {
+    let existing_customer = find_customer(
+        state,
+        credentials,
+        &reception.owner,
+        reception.confirmed_customer_id.as_deref(),
+    )
+    .await?;
+    let membership = match &existing_customer {
+        Some(customer) => Some(
             state
                 .field
                 .customer_membership(credentials, &customer.id)
-                .await?
-                .subjects
-        }
-        None => Vec::new(),
+                .await?,
+        ),
+        None => None,
     };
+    let active_plan = membership
+        .as_ref()
+        .and_then(|value| value.active_plan.as_ref());
+    let plan_field = definition
+        .reception_fields
+        .iter()
+        .find(|field| field.field_key == "plan" && field.enabled);
+    let credential_field = definition
+        .reception_fields
+        .iter()
+        .find(|field| field.field_key == "credential" && field.enabled);
+    let membership_confirmation = plan_field.is_some() || credential_field.is_some();
+    if let Some(customer) = &existing_customer {
+        if membership_confirmation
+            && reception.confirmed_customer_id.as_deref() != Some(customer.id.as_str())
+        {
+            return Err(ApiError::invalid_reception(
+                "既存会員の本人をスタッフが確認して選択してください。",
+            ));
+        }
+    } else if reception.confirmed_customer_id.is_some() {
+        return Err(ApiError::invalid_reception(
+            "選択した顧客を確認できません。もう一度選択してください。",
+        ));
+    }
+    let requested_plan = reception
+        .plan_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    if requested_plan.is_some() && plan_field.is_none() {
+        return Err(ApiError::invalid_reception(
+            "この店舗では会員プランの入力が有効ではありません。",
+        ));
+    }
+    if let (Some(existing), Some(requested)) = (active_plan, requested_plan) {
+        if existing.id != requested {
+            return Err(ApiError::invalid_reception(
+                "登録済みの会員プランと異なります。Field で契約内容を確認してください。",
+            ));
+        }
+    }
+    if plan_field.is_some_and(|field| field.required)
+        && active_plan.is_none()
+        && requested_plan.is_none()
+    {
+        return Err(ApiError::invalid_reception(
+            "会員プランを選択してください。",
+        ));
+    }
+    let new_plan = if active_plan.is_none() {
+        match requested_plan {
+            Some(id) => {
+                let plan = definition
+                    .membership_plans
+                    .iter()
+                    .find(|plan| plan.id == id)
+                    .ok_or_else(|| {
+                        ApiError::invalid_reception("選択した会員プランを確認できません。")
+                    })?;
+                if plan.fee_jpy != Some(0) {
+                    return Err(ApiError::invalid_reception("料金がある、または料金未確認のプランは Field で会計と登録を確認してください。"));
+                }
+                Some(plan.id.as_str())
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    if new_plan.is_some() && pre_reception.is_none() {
+        return Err(ApiError::invalid_reception("この受付では会員プランを安全に登録できません。Field でプランを登録してから受付してください。"));
+    }
+    if new_plan.is_some() && !state.config.field_plan_guard_verified {
+        return Err(ApiError::invalid_reception("Field のプラン重複防止を確認できないため、Field でプランを登録してから受付してください。"));
+    }
+    if active_plan.is_some() && plan_field.is_some() && !state.config.field_existing_plan_verified {
+        return Err(ApiError::invalid_reception(
+            "Field の登録済みプラン確認を利用できません。Field で確認してください。",
+        ));
+    }
+    let reuse_plan_id = active_plan
+        .filter(|_| plan_field.is_some())
+        .map(|plan| plan.id.clone());
+    let membership_credentials = membership.as_ref().map(|value| &value.credentials);
+    let chosen_credentials = reception
+        .confirmed_credential_ids
+        .as_deref()
+        .unwrap_or_default();
+    if (!chosen_credentials.is_empty() || !reception.new_credentials.is_empty())
+        && credential_field.is_none()
+    {
+        return Err(ApiError::invalid_reception(
+            "この店舗では証明書の確認が有効ではありません。",
+        ));
+    }
+    if credential_field.is_some_and(|field| field.required)
+        && chosen_credentials.is_empty()
+        && reception.new_credentials.is_empty()
+    {
+        return Err(ApiError::invalid_reception(
+            "証明書を確認してください。登録がない場合は Field で登録してください。",
+        ));
+    }
+    if !chosen_credentials.is_empty() && !state.config.field_existing_credential_verified {
+        return Err(ApiError::invalid_reception(
+            "Field の登録済み証明書確認を利用できません。Field で確認してください。",
+        ));
+    }
+    let mut seen_credentials = std::collections::HashSet::new();
+    for id in chosen_credentials {
+        let credential = membership_credentials.and_then(|values| {
+            values
+                .iter()
+                .find(|value| value.id == *id && !value.archived)
+        });
+        if !seen_credentials.insert(id)
+            || credential.is_none_or(|value| {
+                value.subject_id.as_ref().is_some_and(|subject_id| {
+                    !reception
+                        .confirmed_subject_ids
+                        .as_ref()
+                        .is_some_and(|choices| {
+                            choices
+                                .iter()
+                                .any(|choice| choice.as_ref() == Some(subject_id))
+                        })
+                })
+            })
+        {
+            return Err(ApiError::invalid_reception(
+                "選択した証明書と愛犬を確認してください。",
+            ));
+        }
+    }
+    if !reception.credential_updates.is_empty() {
+        if pre_reception.is_none() || !state.config.field_credential_update_verified {
+            return Err(ApiError::invalid_reception(
+                "Field の証明書更新を確認できません。Field で更新してください。",
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for update in &reception.credential_updates {
+            let credential = membership_credentials.and_then(|values| {
+                values
+                    .iter()
+                    .find(|value| value.id == update.id && !value.archived)
+            });
+            if !seen.insert(&update.id)
+                || !chosen_credentials.contains(&update.id)
+                || credential.is_none_or(|value| {
+                    value.updated_at.as_deref() != Some(update.expected_updated_at.as_str())
+                })
+            {
+                return Err(ApiError::invalid_reception(
+                    "証明書の内容が変わりました。確認し直してください。",
+                ));
+            }
+            required(&update.label, "証明書名", MAX_NAME_LEN)
+                .map_err(ApiError::invalid_reception)?;
+            crate::reception_definition::validate_date(update.issued_on.as_deref())
+                .map_err(ApiError::invalid_reception)?;
+            crate::reception_definition::validate_date(update.expires_on.as_deref())
+                .map_err(ApiError::invalid_reception)?;
+        }
+    }
+    let existing_subjects = membership.map(|value| value.subjects).unwrap_or_default();
+    if membership_confirmation && existing_customer.is_some() {
+        let choices = reception.confirmed_subject_ids.as_ref().ok_or_else(|| {
+            ApiError::invalid_reception("愛犬ごとに登録済みの愛犬か新規登録かを確認してください。")
+        })?;
+        if choices.len() != reception.dogs.len() {
+            return Err(ApiError::invalid_reception(
+                "愛犬の選択を確認してください。",
+            ));
+        }
+        let mut selected = std::collections::HashSet::new();
+        for (dog, choice) in reception.dogs.iter().zip(choices) {
+            if let Some(id) = choice {
+                if !selected.insert(id)
+                    || !existing_subjects
+                        .iter()
+                        .any(|s| s.id == *id && s.subject_type == "dog" && !s.archived)
+                {
+                    return Err(ApiError::invalid_reception(
+                        "選択した愛犬を確認できません。もう一度選択してください。",
+                    ));
+                }
+            } else if existing_subjects.iter().any(|s| {
+                !s.archived && s.subject_type == "dog" && name_key(&s.name) == name_key(&dog.name)
+            }) {
+                return Err(ApiError::invalid_reception(
+                    "同じ名前の愛犬が登録されています。登録済みの愛犬を確認してください。",
+                ));
+            }
+        }
+    } else if reception.confirmed_subject_ids.is_some() {
+        return Err(ApiError::invalid_reception("愛犬の選択を確認できません。"));
+    }
+    let creating_subject = reception
+        .confirmed_subject_ids
+        .as_ref()
+        .is_some_and(|choices| choices.iter().any(Option::is_none));
+    if creating_subject && !state.config.field_subject_guard_verified {
+        return Err(ApiError::invalid_reception(
+            "Field の愛犬重複防止を確認できません。Field で確認してください。",
+        ));
+    }
+    if !reception.new_credentials.is_empty() {
+        if pre_reception.is_none() {
+            return Err(ApiError::invalid_reception(
+                "証明書の新規登録は事前受付の確定時に行うか、Field で登録してください。",
+            ));
+        }
+        if !state.config.field_credential_guard_verified
+            || !state.config.field_subject_guard_verified
+        {
+            return Err(ApiError::invalid_reception(
+                "Field の証明書と愛犬の重複防止を確認できません。Field で確認してください。",
+            ));
+        }
+        let mut names = std::collections::HashSet::new();
+        if reception
+            .dogs
+            .iter()
+            .any(|dog| !names.insert(name_key(&dog.name)))
+        {
+            return Err(ApiError::invalid_reception(
+                "愛犬の名前が重複しています。Field で確認してください。",
+            ));
+        }
+    }
+    let selected_subjects: Vec<&str> = reception
+        .confirmed_subject_ids
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Option::as_deref)
+        .collect();
+    if !selected_subjects.is_empty() && !state.config.field_existing_subject_verified {
+        return Err(ApiError::invalid_reception(
+            "Field の登録済み愛犬確認を利用できません。Field で確認してください。",
+        ));
+    }
     let mut input = serde_json::json!({
         "channel": "kiosk",
-        "subjects": membership_subjects(&reception.dogs, &existing_subjects),
+        "subjects": membership_subjects(&reception.dogs, &existing_subjects, reception.confirmed_subject_ids.as_deref()),
         "consents": reception.field_consents.iter().map(|answer| serde_json::json!({
             "consentKey": answer.consent_key, "accepted": answer.accepted,
         })).collect::<Vec<_>>(),
     });
+    if !reception.new_credentials.is_empty() {
+        let mut drafts = Vec::new();
+        for credential in &reception.new_credentials {
+            if credential.dog_index >= reception.dogs.len() {
+                return Err(ApiError::invalid_reception(
+                    "証明書の愛犬を確認してください。",
+                ));
+            }
+            let kind = credential.kind.trim();
+            if kind.is_empty()
+                || kind.len() > 64
+                || !kind.as_bytes()[0].is_ascii_lowercase()
+                || !kind
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            {
+                return Err(ApiError::invalid_reception("証明書の種類コードは小文字の英字で始め、英小文字・数字・アンダースコアで入力してください。"));
+            }
+            let label = required(&credential.label, "証明書名", MAX_NAME_LEN)
+                .map_err(ApiError::invalid_reception)?;
+            crate::reception_definition::validate_date(credential.issued_on.as_deref())
+                .map_err(ApiError::invalid_reception)?;
+            crate::reception_definition::validate_date(credential.expires_on.as_deref())
+                .map_err(ApiError::invalid_reception)?;
+            let mut draft = serde_json::json!({"kind":kind, "label":label, "issuedOn":credential.issued_on.as_deref().filter(|value| !value.trim().is_empty()), "expiresOn":credential.expires_on.as_deref().filter(|value| !value.trim().is_empty()), "verified":credential.verified});
+            let choice = reception
+                .confirmed_subject_ids
+                .as_ref()
+                .and_then(|choices| choices.get(credential.dog_index))
+                .and_then(Option::as_deref);
+            if let Some(id) = choice {
+                draft["subjectId"] = serde_json::json!(id);
+            } else {
+                let index = reception.confirmed_subject_ids.as_ref().map_or(
+                    credential.dog_index,
+                    |choices| {
+                        choices[..credential.dog_index]
+                            .iter()
+                            .filter(|choice| choice.is_none())
+                            .count()
+                    },
+                );
+                draft["subjectIndex"] = serde_json::json!(index);
+            }
+            drafts.push(draft);
+        }
+        input["credentials"] = serde_json::json!(drafts);
+        input["rejectDuplicateCredentials"] = serde_json::json!(true);
+        input["rejectDuplicateSubjects"] = serde_json::json!(true);
+    }
+    if !reception.credential_updates.is_empty() {
+        input["updateExistingCredentials"] = serde_json::json!(reception.credential_updates.iter().map(|update| serde_json::json!({
+            "id":update.id, "expectedUpdatedAt":update.expected_updated_at, "label":update.label.trim(),
+            "issuedOn":update.issued_on.as_deref().filter(|value| !value.trim().is_empty()),
+            "expiresOn":update.expires_on.as_deref().filter(|value| !value.trim().is_empty()), "verified":update.verified,
+        })).collect::<Vec<_>>());
+    }
+    if !chosen_credentials.is_empty() {
+        input["reuseExistingCredentialIds"] = serde_json::json!(chosen_credentials);
+    }
+    if !selected_subjects.is_empty() {
+        input["reuseExistingSubjectIds"] = serde_json::json!(selected_subjects);
+    }
+    if creating_subject {
+        input["rejectDuplicateSubjects"] = serde_json::json!(true);
+    }
+    if let Some(plan_id) = new_plan {
+        input["planId"] = serde_json::json!(plan_id);
+        input["planIfAbsent"] = serde_json::json!(true);
+    }
+    if let Some(plan_id) = reuse_plan_id {
+        input["reuseExistingPlanId"] = serde_json::json!(plan_id);
+    }
     if let Some(customer) = &existing_customer {
         input["customerId"] = serde_json::json!(customer.id);
     } else {
@@ -492,14 +955,83 @@ pub(crate) async fn register_field_reception(
     if existing_customer.is_none() {
         input["customerCustomFields"] = serde_json::json!(reception.owner.custom_fields);
     }
+    // After this durable transition a network failure cannot safely make the
+    // code reusable: Field may have committed despite a missing response.
+    if let Some((id, tenant_id, request)) = pre_reception {
+        if state.config.field_subject_guard_verified {
+            input["rejectDuplicateSubjects"] = serde_json::json!(true);
+        }
+        if state.config.field_membership_replay_verified {
+            input["requestKey"] = serde_json::json!(format!("cafe-pre-{}", uuid::Uuid::new_v4()));
+        }
+        let snapshot = serde_json::json!({
+            "request": request,
+            "totalAmount": reception.total_amount,
+            "fieldInput": input,
+            "replaySafe": state.config.field_membership_replay_verified,
+            "existingCustomer": existing_customer,
+            "existingSubjects": existing_subjects,
+            "customFieldDefinitions": definition.custom_field_definitions,
+        });
+        let updated = sqlx::query("UPDATE pre_receptions SET status = 'uncertain', confirmation_snapshot = ? WHERE id = ? AND tenant_id = ? AND status = 'confirming'")
+            .bind(sqlx::types::Json(&snapshot)).bind(id).bind(tenant_id).execute(&state.pool).await?;
+        if updated.rows_affected() != 1 {
+            return Err(ApiError::conflict(
+                "事前受付の状態が変わりました。再読み込みしてください。",
+            ));
+        }
+    }
+    finish_prepared_registration(
+        state,
+        credentials,
+        reception,
+        input,
+        existing_customer,
+        existing_subjects,
+        definition.custom_field_definitions,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConfirmationSnapshot {
+    pub(crate) request: ReceptionRequest,
+    pub(crate) total_amount: u32,
+    pub(crate) field_input: serde_json::Value,
+    #[serde(default)]
+    pub(crate) replay_safe: bool,
+    pub(crate) existing_customer: Option<Customer>,
+    pub(crate) existing_subjects: Vec<crate::field::MembershipSubject>,
+    pub(crate) custom_field_definitions: Vec<crate::reception_definition::CustomField>,
+}
+
+pub(crate) async fn finish_prepared_registration(
+    state: &AppState,
+    credentials: FieldCredentials<'_>,
+    reception: &ValidReception,
+    input: serde_json::Value,
+    existing_customer: Option<Customer>,
+    existing_subjects: Vec<crate::field::MembershipSubject>,
+    definitions: Vec<crate::reception_definition::CustomField>,
+) -> Result<Customer, ApiError> {
+    let expected_key = input
+        .get("requestKey")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
     let registered = state.field.register_membership(credentials, input).await?;
+    if expected_key.is_some() && registered.registration_request_key != expected_key {
+        return Err(ApiError::conflict(
+            "Field の登録結果で再送キーを確認できません。受付履歴を確認してください。",
+        ));
+    }
     crate::reception_definition::save_existing_answers(
         state,
         credentials,
         reception,
         existing_customer.as_ref(),
         &existing_subjects,
-        &definition.custom_field_definitions,
+        &definitions,
     )
     .await?;
     if let Some(existing) = existing_customer {
@@ -532,14 +1064,17 @@ pub(crate) async fn register_field_reception(
 fn membership_subjects(
     dogs: &[ValidDog],
     existing: &[crate::field::MembershipSubject],
+    choices: Option<&[Option<String>]>,
 ) -> Vec<serde_json::Value> {
     let mut names: std::collections::HashSet<String> = existing
         .iter()
         .filter(|subject| subject.subject_type == "dog" && !subject.archived)
         .map(|subject| name_key(&subject.name))
         .collect();
-    dogs.iter().filter_map(|dog| {
-        if !names.insert(name_key(&dog.name)) { return None; }
+    dogs.iter().enumerate().filter_map(|(index, dog)| {
+        if let Some(choices) = choices {
+            if choices[index].is_some() { return None; }
+        } else if !names.insert(name_key(&dog.name)) { return None; }
         Some(serde_json::json!({
             "subjectType": "dog", "name": dog.name, "sex": if dog.sex.is_empty() { None } else { Some(&dog.sex) },
             "birthDate": dog.birth_date, "customFields": dog.custom_fields,
@@ -557,6 +1092,7 @@ async fn find_customer(
     state: &AppState,
     credentials: FieldCredentials<'_>,
     owner: &ValidOwner,
+    confirmed_id: Option<&str>,
 ) -> Result<Option<Customer>, ApiError> {
     if owner.phone.trim().is_empty() {
         return Ok(None);
@@ -564,27 +1100,56 @@ async fn find_customer(
     let phone_key = db::phone_key(&owner.phone);
     let owner_name_key = name_key(&owner.name);
 
-    let candidates = state
-        .field
-        .list_customers(
-            credentials,
-            CustomerQuery {
-                phone: Some(&owner.phone),
-                ..CustomerQuery::default()
-            },
-        )
-        .await?;
-
-    let matched = candidates.into_iter().find(|candidate| {
-        candidate
-            .phone
-            .as_deref()
-            .map(db::phone_key)
-            .is_some_and(|candidate_phone| candidate_phone == phone_key)
-            && name_key(&candidate.name) == owner_name_key
-    });
-
-    Ok(matched)
+    if phone_key.is_empty() {
+        return Err(ApiError::invalid_reception("電話番号を確認してください。"));
+    }
+    const PAGE_SIZE: u32 = 100;
+    const MAX_PAGES: u32 = 20;
+    let mut matched: Option<Customer> = None;
+    for page in 0..MAX_PAGES {
+        let (candidates, has_more) = state
+            .field
+            .customer_candidates_page(
+                credentials,
+                CustomerQuery {
+                    phone: Some(&owner.phone),
+                    limit: Some(PAGE_SIZE),
+                    offset: Some(page * PAGE_SIZE),
+                    ..CustomerQuery::default()
+                },
+            )
+            .await?;
+        if has_more && candidates.len() != PAGE_SIZE as usize {
+            return Err(ApiError::conflict(
+                "顧客候補をすべて確認できません。スタッフにお知らせください。",
+            ));
+        }
+        for candidate in candidates {
+            if candidate
+                .phone
+                .as_deref()
+                .map(db::phone_key)
+                .is_some_and(|value| value == phone_key)
+                && name_key(&candidate.name) == owner_name_key
+            {
+                if confirmed_id.is_some_and(|id| id != candidate.id) {
+                    continue;
+                }
+                if matched.is_some() {
+                    return Err(ApiError::conflict(
+                        "同じ氏名と電話番号の顧客が複数います。顧客情報を確認してください。",
+                    ));
+                }
+                matched = Some(candidate);
+            }
+        }
+        if !has_more {
+            return Ok(matched);
+        }
+    }
+    Err(ApiError::conflict(
+        "顧客候補が多すぎるため、自動で特定できません。",
+    ))
 }
 
 /// 受付番号は営業日ごとの連番で採番する。他端末と競合したら採番からやり直す。
@@ -594,10 +1159,20 @@ pub(crate) async fn persist_with_retry(
     customer: &Customer,
     reception: &ValidReception,
 ) -> Result<ReceptionRecord, ApiError> {
+    persist_with_retry_for_pre_reception(pool, tenant_id, customer, reception, None).await
+}
+
+pub(crate) async fn persist_with_retry_for_pre_reception(
+    pool: &Db,
+    tenant_id: &str,
+    customer: &Customer,
+    reception: &ValidReception,
+    pre_reception_id: Option<u64>,
+) -> Result<ReceptionRecord, ApiError> {
     let mut last_error = None;
 
     for attempt in 1..=MAX_PERSIST_ATTEMPTS {
-        match persist(pool, tenant_id, customer, reception).await {
+        match persist(pool, tenant_id, customer, reception, pre_reception_id).await {
             Ok(record) => return Ok(record),
             Err(error) if db::is_duplicate_entry(&error) && attempt < MAX_PERSIST_ATTEMPTS => {
                 tracing::warn!(attempt, "reception numbering collided, retrying");
@@ -617,6 +1192,7 @@ async fn persist(
     tenant_id: &str,
     customer: &Customer,
     reception: &ValidReception,
+    pre_reception_id: Option<u64>,
 ) -> Result<ReceptionRecord, sqlx::Error> {
     let now = clock::naive_now();
     let business_date = clock::business_date();
@@ -723,6 +1299,16 @@ async fn persist(
             .await?;
     }
 
+    if let Some(pre_reception_id) = pre_reception_id {
+        let updated = sqlx::query("UPDATE pre_receptions SET status = 'confirmed', reception_id = ?, confirmation_snapshot = NULL WHERE id = ? AND tenant_id = ? AND status = 'uncertain'")
+            .bind(reception_id).bind(pre_reception_id).bind(tenant_id).execute(&mut *tx).await?;
+        if updated.rows_affected() != 1 {
+            return Err(sqlx::Error::Protocol(
+                "pre-reception state changed before commit".into(),
+            ));
+        }
+    }
+
     tx.commit().await?;
 
     Ok(ReceptionRecord {
@@ -744,6 +1330,7 @@ async fn persist(
             phone: reception.owner.phone.clone(),
         },
         dogs,
+        meal_voucher_used: false,
     })
 }
 
@@ -850,7 +1437,7 @@ mod field_reception_tests {
             "confirmedRules": ["vaccination", "health", "supervision", "manners"],
             "fieldConsents": [answer()],
         })).unwrap();
-        validate(request).unwrap()
+        validate(request, crate::clock::now()).unwrap()
     }
 
     #[test]
@@ -896,6 +1483,8 @@ mod field_reception_tests {
     struct StubData {
         seen: Vec<(String, Value)>,
         customer: Option<Value>,
+        customer_pages: Vec<Vec<Value>>,
+        omit_customer_pagination: bool,
         subjects: Vec<Value>,
         fail_registration: bool,
         definitions: Vec<Value>,
@@ -910,6 +1499,16 @@ mod field_reception_tests {
         assert_eq!(request.headers()["authorization"], "Bearer reception-test");
         assert_eq!(request.headers()["x-operator-id"], "tn_test");
         let path = request.uri().path().to_owned();
+        let offset = request
+            .uri()
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .find_map(|part| {
+                part.strip_prefix("offset=")
+                    .and_then(|v| v.parse::<usize>().ok())
+            })
+            .unwrap_or(0);
         let entity_type = request
             .uri()
             .query()
@@ -935,7 +1534,14 @@ mod field_reception_tests {
             }
             ("GET", "/v1/erp/membership/consent-items") => json!({"items": [item()]}),
             ("GET", "/v1/storekit/customers") => {
-                json!({"items": data.customer.iter().collect::<Vec<_>>()})
+                if data.omit_customer_pagination {
+                    json!({"items": data.customer.iter().collect::<Vec<_>>()})
+                } else if !data.customer_pages.is_empty() {
+                    let page = offset / 100;
+                    json!({"items": data.customer_pages.get(page).cloned().unwrap_or_default(), "has_more": page + 1 < data.customer_pages.len()})
+                } else {
+                    json!({"items": data.customer.iter().collect::<Vec<_>>(), "has_more": false})
+                }
             }
             ("GET", "/v1/erp/membership/customers/cus_test") => {
                 json!({"customer": data.customer, "subjects": data.subjects})
@@ -998,6 +1604,86 @@ mod field_reception_tests {
             operator_id: "tn_test",
             platform_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn ambiguous_customer_on_a_later_page_never_registers_or_updates() {
+        let (state, stub, server) = state().await;
+        let candidate =
+            json!({"id":"cus_one", "name":"テスト 花子", "phone":"090-1234-5678", "email":""});
+        let mut first = vec![candidate.clone()];
+        first.extend((0..99).map(|i| json!({"id": format!("cus_other_{i}"), "name": "別の方", "phone":"090-1234-5678", "email":""})));
+        stub.lock().unwrap().customer_pages = vec![
+            first,
+            vec![json!({"id":"cus_two", "name":"テスト花子", "phone":"09012345678", "email":""})],
+        ];
+        let error = register_field_reception(&state, credentials(), &reception())
+            .await
+            .unwrap_err();
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), 8192).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("複数"));
+        assert!(!stub
+            .lock()
+            .unwrap()
+            .seen
+            .iter()
+            .any(|(path, body)| path == "/v1/erp/membership/registrations" && !body.is_null()));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn confirmed_customer_selects_exact_match_on_later_page() {
+        let (state, stub, server) = state().await;
+        let mut first = vec![
+            json!({"id":"cus_one", "name":"テスト 花子", "phone":"090-1234-5678", "email":""}),
+        ];
+        first.extend((0..99).map(|i| json!({"id": format!("cus_other_{i}"), "name":"別の方", "phone":"09012345678", "email":""})));
+        stub.lock().unwrap().customer_pages = vec![
+            first,
+            vec![json!({"id":"cus_two", "name":"テスト花子", "phone":"09012345678", "email":""})],
+        ];
+        let matched = find_customer(&state, credentials(), &reception().owner, Some("cus_two"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.id, "cus_two");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn customer_match_on_later_page_is_found() {
+        let (state, stub, server) = state().await;
+        let first = (0..100).map(|i| json!({"id": format!("cus_other_{i}"), "name":"別の方", "phone":"09012345678", "email":""})).collect();
+        stub.lock().unwrap().customer_pages = vec![
+            first,
+            vec![json!({"id":"cus_test", "name":"テスト花子", "phone":"09012345678", "email":""})],
+        ];
+        let matched = find_customer(&state, credentials(), &reception().owner, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.id, "cus_test");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn missing_pagination_metadata_never_registers_a_customer() {
+        let (state, stub, server) = state().await;
+        stub.lock().unwrap().omit_customer_pagination = true;
+        assert!(
+            register_field_reception(&state, credentials(), &reception())
+                .await
+                .is_err()
+        );
+        assert!(!stub
+            .lock()
+            .unwrap()
+            .seen
+            .iter()
+            .any(|(path, body)| path == "/v1/erp/membership/registrations" && !body.is_null()));
+        server.abort();
     }
 
     #[tokio::test]

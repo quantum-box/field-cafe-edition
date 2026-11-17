@@ -1,3 +1,4 @@
+import { onlinePaymentReturn } from './payment-return'
 /**
  * The Field API backend (PLT-3972 / PLT-3994).
  *
@@ -100,9 +101,21 @@ export function fieldOrderingBackend(
 
     async menu(): Promise<Menu> {
       const token = await authorize()
-      return normalizeFieldMenu(
-        await call('/v1/public/order-sessions/current/menu', {}, token),
-      )
+      const items = new Map<string, Menu['items'][number]>()
+      const categories = new Map<string, Menu['categories'][number]>()
+      const pageSize = 100
+      for (let page = 0; page < 20; page++) {
+        const response = await call(`/v1/public/order-sessions/current/menu?limit=${pageSize}&offset=${page * pageSize}`, {}, token)
+        const envelope = response as { products?: { items?: unknown; has_more?: unknown } } | null
+        if (!envelope || !Array.isArray(envelope.products?.items) || typeof envelope.products?.has_more !== 'boolean') {
+          throw new PublicOrderApiError(502, 'invalid_menu', 'メニューを確認できませんでした。')
+        }
+        const normalized = normalizeFieldMenu(response)
+        for (const item of normalized.items) items.set(item.id, item)
+        for (const category of normalized.categories) categories.set(category.id, category)
+        if (!envelope.products.has_more) return { categories: [...categories.values()], items: [...items.values()], appearance: normalized.appearance }
+      }
+      throw new PublicOrderApiError(502, 'menu_too_large', 'メニューの全件を確認できませんでした。スタッフにお声がけください。')
     },
 
     async productSelections(productId: string): Promise<ProductSelections> {
@@ -128,6 +141,7 @@ export function fieldOrderingBackend(
           headers: { 'Idempotency-Key': input.idempotencyKey },
           body: JSON.stringify({
             ...(input.customerName ? { customer_name: input.customerName } : {}),
+            ...(input.paymentMethod === 'online' ? { online_payment: onlinePaymentReturn((await context()).stored.publicToken ?? '') } : {}),
             // `PublicOrderLine`: ids and a note, never a price. The three
             // choice fields are `Option` upstream, so they are sent only when
             // chosen and the body stays what it was for a plain line.

@@ -3,17 +3,23 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, test, vi } from 'vitest'
 import Reception from './Reception'
 import { selectStore } from './auth/session'
-import { RECEPTION, RECEPTION_FORM, defaultRoutes, json, mockApi } from './test/mockApi'
+import { CUSTOMER, PRE_RECEPTION, RECEPTION, RECEPTION_FORM, defaultRoutes, json, mockApi } from './test/mockApi'
 
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   selectStore(null)
+  window.localStorage.clear()
 })
 
 async function renderConnected() {
   render(<Reception />)
   await screen.findByRole('heading', { name: '利用コースを選ぶ' })
+}
+
+async function readCertificatePhoto() {
+  fireEvent.change(screen.getByLabelText('証明書 1 の写真'), { target: { files: [new File(['jpeg'], 'certificate.jpg', { type: 'image/jpeg' })] } })
+  await screen.findByRole('button', { name: '証明書 1 の有効期限' })
 }
 
 const next = () => fireEvent.click(screen.getByRole('button', { name: /次へ進む/ }))
@@ -33,7 +39,7 @@ function fillDog(index = 0) {
   fireEvent.change(screen.getAllByLabelText(/愛犬のお名前 必須/)[index], { target: { value: 'モカ' } })
   fireEvent.change(screen.getAllByLabelText(/犬種 必須/)[index], { target: { value: 'トイプードル' } })
   fireEvent.change(screen.getAllByLabelText(/年齢 必須/)[index], { target: { value: '5' } })
-  fireEvent.change(screen.getAllByLabelText(/性別 必須/)[index], { target: { value: 'female' } })
+  fireEvent.click(screen.getAllByRole('radio', { name: 'メス' })[index])
 }
 
 test('renders the courses and prices published by the API', async () => {
@@ -42,7 +48,7 @@ test('renders the courses and prices published by the API', async () => {
 
   expect(screen.getByText('1,600円')).toBeInTheDocument()
   expect(screen.getByText('2,600円')).toBeInTheDocument()
-  expect(screen.getAllByText('ドッグラン1日利用 + ご飲食利用券')).toHaveLength(2)
+  expect(screen.getAllByText('ドッグラン1日利用 + 飲食割引券650円')).toHaveLength(2)
 })
 
 test('will not advance until a course is chosen', async () => {
@@ -274,6 +280,182 @@ test('explains a code that is not found and lets the guest try again', async () 
   expect(screen.getByRole('heading', { name: '利用コースを選ぶ' })).toBeInTheDocument()
 })
 
+test('uses the explicitly selected free Field plan when confirming a pre-reception', async () => {
+  let body: { reception?: { planId?: string } } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM,
+    receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'plan', label: '会員プラン', enabled: true, required: true }],
+    membershipPlans: [{ id: 'free-plan', name: '無料会員', feeJpy: 0, active: true }, { id: 'paid-plan', name: '有料会員', feeJpy: 500, active: true }],
+  })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { body = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes)
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  await screen.findByRole('radiogroup', { name: '会員プラン' })
+  expect(screen.getByRole('radio', { name: /有料会員/ })).toBeDisabled()
+  fireEvent.click(screen.getByRole('radio', { name: '無料会員' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(body?.reception?.planId).toBe('free-plan')
+})
+
+test('requires explicit customer selection to send a returning member identity', async () => {
+  let body: { reception?: { confirmedCustomerId?: string; confirmedSubjectIds?: (string | null)[] } } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM,
+    receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'plan', label: '会員プラン', enabled: true, required: true }], membershipPlans: [] })])
+  routes.unshift([/\/v1\/customers\?/, () => json({ customers: [{ ...CUSTOMER, customerId: 'cus_verified', name: '佐藤 太郎', phone: '080-9876-5432' }] })])
+  routes.unshift([/\/v1\/reception-membership\/customers\/cus_verified$/, () => json({ activePlan: null, subjects: [{ id: 'dog_verified', subjectType: 'dog', name: 'モカ', archived: false }], credentials: [] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { body = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes)
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  const member = await screen.findByRole('radio', { name: /佐藤 太郎.*5432/ })
+  expect(member).not.toHaveAccessibleName(/cus_verified|080-9876-5432/)
+  expect(member).not.toBeChecked()
+  fireEvent.click(member)
+  await screen.findByRole('radiogroup', { name: /愛犬 .* の登録確認/ })
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  expect(body).toBeUndefined()
+  expect(screen.getByRole('alert')).toHaveTextContent('確認')
+  fireEvent.click(screen.getByRole('radio', { name: 'モカ（dog_verified）' }))
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(body?.reception?.confirmedCustomerId).toBe('cus_verified')
+  expect(body?.reception?.confirmedSubjectIds).toEqual(['dog_verified'])
+})
+
+test('requires staff to choose the existing certificate after choosing its dog', async () => {
+  let body: { reception?: { confirmedSubjectIds?: string[]; confirmedCredentialIds?: string[]; credentialUpdates?: { id: string; expectedUpdatedAt: string; expiresOn: string | null }[] } } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
+  routes.unshift([/\/v1\/customers\?/, () => json({ customers: [{ ...CUSTOMER, customerId: 'cus_verified', name: '佐藤 太郎', phone: '080-9876-5432' }] })])
+  routes.unshift([/\/v1\/reception-membership\/customers\/cus_verified$/, () => json({ activePlan: null, subjects: [{ id: 'dog_verified', subjectType: 'dog', name: 'モカ', archived: false }], credentials: [{ id: 'cert_verified', subjectId: 'dog_verified', kind: 'certificate', label: '混合ワクチン', issuedOn: null, expiresOn: '2027-01-01', verifiedAt: null, archived: false, updatedAt: '2026-10-01T00:00:00Z' }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { body = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes)
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  fireEvent.click(await screen.findByRole('radio', { name: /佐藤 太郎.*5432/ }))
+  fireEvent.click(await screen.findByRole('radio', { name: 'モカ（dog_verified）' }))
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  expect(body).toBeUndefined()
+  expect(screen.getByRole('alert')).toHaveTextContent('証明書')
+  fireEvent.click(screen.getByRole('checkbox', { name: /混合ワクチン.*2027-01-01/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'この証明書を更新' }))
+  fireEvent.click(screen.getByRole('button', { name: '混合ワクチン の更新の有効期限' }))
+  fireEvent.change(screen.getByRole('spinbutton', { name: '年' }), { target: { value: '2028' } })
+  fireEvent.click(screen.getByRole('button', { name: '2028年1月1日' }))
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  expect(body).toBeUndefined()
+  expect(screen.getByRole('alert')).toHaveTextContent('更新する証明書')
+  fireEvent.click(screen.getByLabelText('更新した証明書を確認した'))
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(body?.reception?.confirmedSubjectIds).toEqual(['dog_verified'])
+  expect(body?.reception?.confirmedCredentialIds).toEqual(['cert_verified'])
+  expect(body?.reception?.credentialUpdates?.[0]).toMatchObject({ id: 'cert_verified', expectedUpdatedAt: '2026-10-01T00:00:00Z', expiresOn: '2028-01-01' })
+})
+
+test('staff can enter a new certificate when confirming a pre-reception', async () => {
+  let body: { reception?: { newCredentials?: { dogIndex: number; kind: string; label: string; expiresOn?: string; verified: boolean }[] } } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-credentials\/extract$/, () => json({ issuedOn: '2026-01-10', expiresOn: '2027-01-10', expiryAbsent: true })])
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { body = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes)
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  fireEvent.click(await screen.findByRole('button', { name: '証明書を追加する' }))
+  expect(screen.queryByLabelText('証明書 1 の種類コード')).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('証明書 1 の名前')).not.toBeInTheDocument()
+  await readCertificatePhoto()
+  fireEvent.click(screen.getByLabelText('証明書を確認した'))
+  await waitFor(() => expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(body?.reception?.newCredentials).toEqual([{ dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', issuedOn: '2026-01-10', expiresOn: '2027-01-10', verified: true }])
+})
+
+test('stages direct staff certificate registration and retains the code if confirmation fails', async () => {
+  let stages = 0
+  let codeStoredAtConfirm = false
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-credentials\/extract$/, () => json({ issuedOn: '2026-01-10', expiresOn: '2027-01-10', expiryAbsent: true })])
+  routes.unshift([/\/v1\/customers\?/, () => json({ customers: [] })])
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
+  routes.unshift([/\/v1\/pre-receptions$/, (_url, init) => { if (init?.method === 'POST') { stages++; return json({ code: '123456' }, 201) }; return json({ preReceptions: [] }) }])
+  routes.unshift([/\/v1\/pre-receptions\/123456\/confirm$/, () => { codeStoredAtConfirm = window.localStorage.getItem('field-cafe.pending-staff.tn_test') === '123456'; return json({ message: '結果を確認してください' }, 502) }])
+  mockApi(routes)
+  selectStore({ id: 'tn_test', name: 'テスト店舗' })
+  await renderConnected()
+  chooseCourse(1); fillOwner(); next(); fillDog(); next()
+  fireEvent.click(await screen.findByRole('button', { name: '証明書を追加する' }))
+  await readCertificatePhoto()
+  screen.getAllByRole('checkbox').forEach(checkbox => { if (!(checkbox as HTMLInputElement).checked) fireEvent.click(checkbox) })
+  await waitFor(() => expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  expect(await screen.findByText(/前回の受付コード 123456/)).toBeInTheDocument()
+  expect(codeStoredAtConfirm).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await waitFor(() => expect(screen.getByText('前回の受付結果を確認してください。')).toBeInTheDocument())
+  expect(stages).toBe(1)
+})
+
+test('restores a completed receipt after a lost confirmation response without another write', async () => {
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/pre-receptions\/123456\/result$/, (_url, init) => {
+    expect(init?.method ?? 'GET').toBe('GET')
+    return json({ status: 'confirmed', reception: RECEPTION })
+  }])
+  mockApi(routes)
+  selectStore({ id: 'tn_test', name: 'テスト店舗' })
+  window.localStorage.setItem('field-cafe.pending-staff.tn_test', '123456')
+  await renderConnected()
+  fireEvent.click(await screen.findByRole('button', { name: '受付結果を確認' }))
+  expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
+  expect(window.localStorage.getItem('field-cafe.pending-staff.tn_test')).toBeNull()
+})
+
+test('a different device can retrieve an already confirmed receipt by code', async () => {
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/pre-receptions\/123456$/, () => json({ message: '受付済みです' }, 409)])
+  routes.unshift([/\/v1\/pre-receptions\/123456\/result$/, () => json({ status: 'confirmed', reception: RECEPTION })])
+  mockApi(routes)
+  selectStore({ id: 'tn_test', name: 'テスト店舗' })
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '123456' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
+})
+
+test('direct staff reception stages a free plan and clears the recovery code on success', async () => {
+  let confirmed: { reception?: { planId?: string } } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/customers\?/, () => json({ customers: [] })])
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'plan', label: '会員プラン', enabled: true, required: true }], membershipPlans: [{ id: 'free-plan', name: '無料会員', feeJpy: 0, active: true }] })])
+  routes.unshift([/\/v1\/pre-receptions$/, () => json({ code: '654321' }, 201)])
+  routes.unshift([/\/v1\/pre-receptions\/654321\/confirm$/, (_url, init) => { confirmed = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes); selectStore({ id: 'tn_test', name: 'テスト店舗' })
+  await renderConnected(); chooseCourse(1); fillOwner(); next(); fillDog(); next()
+  fireEvent.click(await screen.findByRole('radio', { name: '無料会員' }))
+  screen.getAllByRole('checkbox').forEach(checkbox => fireEvent.click(checkbox))
+  await waitFor(() => expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(confirmed?.reception?.planId).toBe('free-plan')
+  expect(window.localStorage.getItem('field-cafe.pending-staff.tn_test')).toBeNull()
+})
+
 const fieldConsentItem = {
   consentKey: 'facility_terms', label: '施設利用規約に同意する', body: 'サンプル施設の利用規約です。',
   required: true, termsVersion: 'v2', active: true,
@@ -366,7 +548,7 @@ test('uses Field labels, visibility and typed custom answers in the registration
   fireEvent.change(screen.getByLabelText(/お名前 必須/), { target: { value: 'サンプル 太郎' } })
   next()
   expect(screen.getByRole('alert')).toHaveTextContent('連絡可否')
-  fireEvent.change(screen.getByLabelText(/連絡可否 必須/), { target: { value: 'false' } })
+  fireEvent.click(screen.getByRole('radio', { name: 'いいえ' }))
   next()
   fireEvent.change(screen.getByLabelText(/わんちゃんのお名前/), { target: { value: 'モカ' } })
   fireEvent.change(screen.getByLabelText(/犬種 必須/), { target: { value: '柴犬' } })
@@ -374,7 +556,7 @@ test('uses Field labels, visibility and typed custom answers in the registration
   expect(screen.queryByLabelText(/性別/)).not.toBeInTheDocument()
   next()
   expect(screen.getByRole('alert')).toHaveTextContent('愛犬のサイズ')
-  fireEvent.change(screen.getByLabelText(/愛犬のサイズ/), { target: { value: '小型' } })
+  fireEvent.click(screen.getByRole('radio', { name: '小型' }))
   next()
   for (const rule of RECEPTION_FORM.rules) fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(rule.title) }))
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
@@ -402,7 +584,7 @@ test('allows selection when a postal code has multiple addresses', async () => {
   await renderConnected()
   chooseCourse(1)
   fireEvent.change(screen.getByLabelText('郵便番号'), { target: { value: '1000001' } })
-  fireEvent.change(await screen.findByLabelText('住所の候補'), { target: { value: '1' } })
+  fireEvent.click(await screen.findByRole('radio', { name: '東京都千代田区別の町' }))
   expect(screen.getByLabelText('番地')).toHaveValue('別の町')
 })
 
@@ -447,4 +629,79 @@ test('hides postal lookup when Field disables the address field', async () => {
   chooseCourse(1)
   expect(screen.queryByLabelText('郵便番号')).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '郵便番号から再検索' })).not.toBeInTheDocument()
+})
+
+test('finds the next pricing boundary in Japan time', async () => {
+  const { msUntilNextPricingBoundary } = await import('./Reception')
+  // 14:59 JST → 1 minute to the evening course.
+  expect(msUntilNextPricingBoundary(new Date('2026-11-08T05:59:00Z'))).toBe(60_000)
+  // 15:00 JST → next switch is midnight JST, 9 hours later.
+  expect(msUntilNextPricingBoundary(new Date('2026-11-08T06:00:00Z'))).toBe(9 * 3_600_000)
+  // 23:30 JST → 30 minutes.
+  expect(msUntilNextPricingBoundary(new Date('2026-11-08T14:30:00Z'))).toBe(30 * 60_000)
+})
+
+test('manual certificates can be submitted unverified for later staff review', async () => {
+  let sent: { reception?: { newCredentials?: unknown[] } } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes)
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  fireEvent.click(await screen.findByRole('button', { name: '証明書を追加する' }))
+  fireEvent.click(screen.getByRole('button', { name: '手入力する' }))
+  fireEvent.change(screen.getByLabelText('証明書 1 の接種日'), { target: { value: '2026-11-10' } })
+  fireEvent.click(screen.getByRole('checkbox', { name: '証明書に有効期限の記載がない' }))
+  expect(screen.getByLabelText('証明書 1 の有効期限')).toHaveValue('2027-11-10')
+  expect(screen.getByRole('region', { name: 'スタッフの目視確認' })).toBeInTheDocument()
+  expect(screen.queryByRole('checkbox', { name: /原本で目視確認しました/ })).not.toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('証明書 1 の有効期限'), { target: { value: '2027-12-01' } })
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(sent?.reception?.newCredentials).toEqual([{ dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', issuedOn: '2026-11-10', expiresOn: '2027-12-01', verified: false }])
+})
+
+
+test('automatically restores a staged certificate when staff opens a saved code', async () => {
+  let sent: { reception?: { newCredentials?: unknown[] } } | undefined
+  const draft = { owner: PRE_RECEPTION.owner, dogs: PRE_RECEPTION.dogs, confirmedRules: PRE_RECEPTION.confirmedRules, newCredentials: [{ dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', issuedOn: '2026-11-10', expiresOn: '2027-11-10', verified: false }] }
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913$/, () => json({ ...PRE_RECEPTION, reception: draft })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes)
+  render(<Reception initialCode="482913" />)
+  expect(await screen.findByRole('heading', { name: '事前受付内容を確認する' })).toBeInTheDocument()
+  expect(await screen.findByLabelText('証明書 1 の有効期限')).toHaveValue('2027-11-10')
+  expect(screen.getByLabelText('証明書 1 の接種日')).toHaveValue('2026-11-10')
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(sent?.reception?.newCredentials).toEqual(draft.newCredentials)
+})
+
+test('restores staged certificates after matching an existing customer', async () => {
+  const draft = { owner: { name: CUSTOMER.name, nameKana: CUSTOMER.nameKana, phone: CUSTOMER.phone }, dogs: PRE_RECEPTION.dogs, confirmedRules: PRE_RECEPTION.confirmedRules, confirmedCustomerId: CUSTOMER.customerId, confirmedSubjectIds: [null], newCredentials: [{ dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', issuedOn: '2026-11-10', expiresOn: '2027-11-10', verified: false }] }
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913$/, () => json({ ...PRE_RECEPTION, owner: draft.owner, reception: draft })])
+  routes.unshift([/\/v1\/reception-membership\/customers\//, () => json({ activePlan: null, subjects: [], credentials: [] })])
+  const fetch = mockApi(routes)
+  render(<Reception initialCode="482913" />)
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining(`/reception-membership/customers/${CUSTOMER.customerId}`), expect.anything()))
+  expect(await screen.findByLabelText('証明書 1 の有効期限')).toHaveValue('2027-11-10')
+})
+
+
+test('does not restore acceptance when the consent terms changed after staging', async () => {
+  const consent = { consentKey: 'terms', termsVersion: 'v2', label: '新しい利用規約', body: '新しい内容', required: true, active: true }
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, fieldConsentItems: [consent] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913$/, () => json({ ...PRE_RECEPTION, reception: { owner: PRE_RECEPTION.owner, dogs: PRE_RECEPTION.dogs, confirmedRules: PRE_RECEPTION.confirmedRules, fieldConsents: [{ ...consent, termsVersion: 'v1', accepted: true }] } })])
+  mockApi(routes)
+  render(<Reception initialCode="482913" />)
+  expect(await screen.findByRole('checkbox', { name: /新しい利用規約/ })).not.toBeChecked()
+  expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeDisabled()
 })

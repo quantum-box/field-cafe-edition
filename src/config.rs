@@ -36,7 +36,24 @@ pub struct RuntimeConfig {
     /// 愛犬と来場受付の保存先。Tachyon が払い出す TiDB を想定する。
     /// お客さま本体は Field 側にあるため、ここには保存しない。
     pub database_url: Option<String>,
+    /// Set only after the configured Field deployment is verified to enforce
+    /// requestKey idempotency for membership registration.
+    pub field_membership_replay_verified: bool,
+    /// True only when the configured Field deployment enforces planIfAbsent.
+    pub field_plan_guard_verified: bool,
+    pub field_existing_plan_verified: bool,
+    /// True only for a Field deployment verified to reject duplicate subjects.
+    pub field_subject_guard_verified: bool,
+    /// True only after Field validates selected existing subjects transactionally.
+    pub field_existing_subject_verified: bool,
+    pub field_existing_credential_verified: bool,
+    pub field_credential_guard_verified: bool,
+    pub field_credential_update_verified: bool,
+    /// Field の定額クーポン（飲食割引券）のコード。未設定なら自動値引きしない。
+    pub meal_voucher_coupon_code: Option<String>,
     pub(crate) allowed_origins: Vec<String>,
+    /// Pins the clock used for course pricing. Tests only; `None` reads the wall clock.
+    pub fixed_now: Option<chrono::DateTime<chrono::FixedOffset>>,
 }
 
 impl std::fmt::Debug for RuntimeConfig {
@@ -82,7 +99,38 @@ impl RuntimeConfig {
             // Tachyon が払い出す接続情報は DATABASE_URL で渡されることがある。
             database_url: non_empty_var("FIELD_CAFE_DATABASE_URL")
                 .or_else(|| non_empty_var("DATABASE_URL")),
+            field_membership_replay_verified: non_empty_var(
+                "FIELD_CAFE_MEMBERSHIP_REPLAY_VERIFIED",
+            )
+            .as_deref()
+                == Some("true"),
+            field_plan_guard_verified: non_empty_var("FIELD_CAFE_PLAN_GUARD_VERIFIED").as_deref()
+                == Some("true"),
+            field_existing_plan_verified: non_empty_var("FIELD_CAFE_EXISTING_PLAN_VERIFIED")
+                .as_deref()
+                == Some("true"),
+            field_subject_guard_verified: non_empty_var("FIELD_CAFE_SUBJECT_GUARD_VERIFIED")
+                .as_deref()
+                == Some("true"),
+            field_existing_subject_verified: non_empty_var("FIELD_CAFE_EXISTING_SUBJECT_VERIFIED")
+                .as_deref()
+                == Some("true"),
+            field_existing_credential_verified: non_empty_var(
+                "FIELD_CAFE_EXISTING_CREDENTIAL_VERIFIED",
+            )
+            .as_deref()
+                == Some("true"),
+            field_credential_guard_verified: non_empty_var("FIELD_CAFE_CREDENTIAL_GUARD_VERIFIED")
+                .as_deref()
+                == Some("true"),
+            field_credential_update_verified: non_empty_var(
+                "FIELD_CAFE_CREDENTIAL_UPDATE_VERIFIED",
+            )
+            .as_deref()
+                == Some("true"),
+            meal_voucher_coupon_code: non_empty_var("FIELD_CAFE_MEAL_VOUCHER_COUPON_CODE"),
             allowed_origins: parse_csv_list(non_empty_var("FIELD_CAFE_ALLOWED_ORIGINS")),
+            fixed_now: None,
         })
     }
 
@@ -111,6 +159,11 @@ impl RuntimeConfig {
 
     /// Config pointing at a particular Field and platform. The bind address and
     /// origin list keep their built-in defaults.
+    /// The JST time that decides the dog-run course (day or evening).
+    pub fn now(&self) -> chrono::DateTime<chrono::FixedOffset> {
+        self.fixed_now.unwrap_or_else(crate::clock::now)
+    }
+
     pub fn for_upstreams(field_api_base_url: String, auth_api_base_url: String) -> Self {
         Self {
             field_api_base_url,
@@ -130,7 +183,17 @@ impl Default for RuntimeConfig {
             auth_api_base_url: DEFAULT_AUTH_API_BASE_URL.to_owned(),
             platform_id: None,
             database_url: None,
+            field_membership_replay_verified: false,
+            field_plan_guard_verified: false,
+            field_existing_plan_verified: false,
+            field_subject_guard_verified: false,
+            field_existing_subject_verified: false,
+            field_existing_credential_verified: false,
+            field_credential_guard_verified: false,
+            field_credential_update_verified: false,
+            meal_voucher_coupon_code: None,
             allowed_origins: Vec::new(),
+            fixed_now: None,
         }
     }
 }

@@ -12,6 +12,10 @@ export interface Course {
   amount: number
   title: string
   note: string
+  /** `day` until 15:00 JST, `evening` from then; the API sends only the current one. */
+  period: 'day' | 'evening'
+  /** Meal discount voucher included with the course, in yen. */
+  mealVoucherAmount: number
 }
 
 export interface Rule {
@@ -72,6 +76,7 @@ export interface CustomFieldDefinition {
 export interface ReceptionForm {
   receptionFields: ReceptionField[]
   customFieldDefinitions: CustomFieldDefinition[]
+  membershipPlans?: { id: string; name: string; feeJpy: number | null; active: boolean }[]
   fieldConsentItems?: FieldConsentItem[]
   courses: Course[]
   rules: Rule[]
@@ -109,8 +114,32 @@ export interface ReceptionDogInput {
   sex: DogSex | ''
 }
 
+export interface NewReceptionCredential {
+  dogIndex: number
+  kind: string
+  label: string
+  issuedOn?: string
+  expiresOn?: string
+  verified: boolean
+}
+
+export interface ReceptionCredentialUpdate {
+  id: string
+  expectedUpdatedAt: string
+  label: string
+  issuedOn: string | null
+  expiresOn: string | null
+  verified: boolean | null
+}
+
 export interface CreateReceptionInput {
   fieldConsents?: FieldConsentAnswer[]
+  planId?: string
+  confirmedCustomerId?: string
+  confirmedSubjectIds?: (string | null)[]
+  confirmedCredentialIds?: string[]
+  newCredentials?: NewReceptionCredential[]
+  credentialUpdates?: ReceptionCredentialUpdate[]
   owner: ReceptionOwnerInput
   dogs: ReceptionDogInput[]
   confirmedRules: string[]
@@ -142,6 +171,8 @@ export interface ReceptionRecord {
   confirmedRules: string[]
   customer: ReceptionGuest
   dogs: DogRecord[]
+  /** 飲食割引券を注文で使い済みか。 */
+  mealVoucherUsed?: boolean
 }
 
 export interface CreateReceptionResponse extends ReceptionRecord {
@@ -191,6 +222,7 @@ export interface PreReceptionDog {
  * 居らず、店頭端末で受付コードを入力したときにはじめて登録される。
  */
 export interface PreReceptionSummary {
+  reception?: CreateReceptionInput
   code: string
   status: string
   createdAt: string
@@ -220,13 +252,24 @@ export const publicReceptionUrl = (storeId: string) =>
 const configuredBaseUrl = import.meta.env.VITE_FIELD_CAFE_API_BASE_URL?.replace(/\/$/, '')
 const apiBaseUrl = configuredBaseUrl ?? (import.meta.env.DEV ? '/api' : 'http://127.0.0.1:8080')
 
+/** 在庫が足りなくて Field に断られたとき、どの商品がいくつ足りないか。 */
+export interface StockShortage {
+  productId?: string
+  available: number
+  requested: number
+}
+
+export class HttpApiError extends Error {
+  constructor(public status: number, message: string, public code?: string, public stock?: StockShortage) { super(message) }
+}
+
 async function apiError(response: Response): Promise<Error> {
   const fallback = `受付サービスがエラーを返しました (${response.status})`
   try {
-    const body = (await response.json()) as { message?: string }
-    return new Error(body.message ?? fallback)
+    const body = (await response.json()) as { message?: string; error?: string; stock?: StockShortage }
+    return new HttpApiError(response.status, body.message ?? fallback, body.error, body.stock)
   } catch {
-    return new Error(fallback)
+    return new HttpApiError(response.status, fallback)
   }
 }
 
@@ -262,6 +305,46 @@ async function request<T>(path: string, init?: RequestInit, includeStore = true,
   if (!response.ok) throw await apiError(response)
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
+}
+
+export interface TableQr {
+  id: string
+  storeId?: string | null
+  storeName: string
+  tableName: string | null
+  tableNumber: string | null
+  mode: string
+  enabled: boolean
+  requireStoreOrderingSettings?: boolean
+}
+export interface CreatedTableQr extends TableQr { publicToken: string }
+export interface PhysicalOrderStore { id: string; name: string }
+export interface OrderingInterval { weekday: number; start_minute: number; end_minute: number }
+export interface StoreOrderingSettings { paused: boolean; timezone: string; intervals: OrderingInterval[]; revision: number }
+export function getStoreOrderingSettings(storeId: string): Promise<StoreOrderingSettings | null> {
+  return request(`/v1/order-stores/${encodeURIComponent(storeId)}/ordering-settings`)
+}
+export function putStoreOrderingSettings(storeId: string, settings: Omit<StoreOrderingSettings, 'revision'> & { expected_revision: number }): Promise<StoreOrderingSettings> {
+  return request(`/v1/order-stores/${encodeURIComponent(storeId)}/ordering-settings`, { method: 'PUT', body: JSON.stringify(settings) })
+}
+export function listPhysicalOrderStores(): Promise<PhysicalOrderStore[]> { return request('/v1/order-stores') }
+export function listTableQrs(): Promise<TableQr[]> { return request('/v1/table-qrs') }
+export function createTableQr(input: { storeId: string; tableName: string; tableNumber: string }): Promise<CreatedTableQr> {
+  return request('/v1/table-qrs', { method: 'POST', body: JSON.stringify(input) })
+}
+export function tableQrUrl(token: string): string {
+  if (!/^[A-Za-z0-9_-]{22,512}$/u.test(token)) throw new Error('発行された QR の情報が正しくありません。')
+  return `${configuredPublicAppUrl ?? 'https://fieldcafe.txcloud.app'}/o/${encodeURIComponent(token)}`
+}
+export function inspectTableVisitById(entryPointId: string): Promise<TableVisit> {
+  return request('/api/order-staff/inspect', { method: 'POST', body: JSON.stringify({ entryPointId }) }, true, configuredPublicAppUrl ?? 'https://fieldcafe.txcloud.app')
+}
+export function endTableVisitById(entryPointId: string, visitId: string): Promise<{ ok: true }> {
+  return request('/api/order-staff/end', { method: 'POST', body: JSON.stringify({ entryPointId, visitId }) }, true, configuredPublicAppUrl ?? 'https://fieldcafe.txcloud.app')
+}
+
+export function maintainTableQr(entryPointId: string, action: 'stop' | 'reissue' | 'recover'): Promise<{ ok?: true; publicToken?: string; warning?: string }> {
+  return request(`/api/order-staff/${action}`, { method: 'POST', body: JSON.stringify({ entryPointId }) }, true, configuredPublicAppUrl ?? 'https://fieldcafe.txcloud.app')
 }
 
 export interface TableVisit {
@@ -329,6 +412,24 @@ export async function fetchReceptions(
   return body.receptions
 }
 
+export async function fetchReceptionPage(params: { limit?: number; date?: string; query?: string; beforeReceivedAt?: string; beforeId?: number }, signal?: AbortSignal): Promise<{ receptions: ReceptionRecord[]; hasMore: boolean }> {
+  return request(withQuery('/v1/receptions', params), { signal })
+}
+
+export interface OrderCustomerAssignment { customerId: string | null; version: number }
+export interface OrderCustomerChange { id: number; requestKey: string; expectedVersion: number; resultVersion: number; previousCustomerId: string | null; customerId: string | null; actorId: string; changed: boolean; createdAt: string }
+export interface OrderCustomerHistory { items: OrderCustomerChange[]; hasMore: boolean }
+export interface AssignOrderCustomerInput { confirmedReceptionId: number | null; expectedVersion: number; requestKey: string }
+export function fetchOrderCustomer(orderId: string, signal?: AbortSignal): Promise<OrderCustomerAssignment> {
+  return request(`/v1/orders/${encodeURIComponent(orderId)}/customer`, { signal })
+}
+export function fetchOrderCustomerHistory(orderId: string, beforeId?: number, signal?: AbortSignal): Promise<OrderCustomerHistory> {
+  return request(withQuery(`/v1/orders/${encodeURIComponent(orderId)}/customer-history`, { limit: 50, beforeId }), { signal })
+}
+export function assignOrderCustomer(orderId: string, input: AssignOrderCustomerInput): Promise<OrderCustomerChange> {
+  return request(`/v1/orders/${encodeURIComponent(orderId)}/customer`, { method: 'PUT', body: JSON.stringify(input) })
+}
+
 export async function fetchCustomers(
   params: { query?: string; limit?: number } = {},
   signal?: AbortSignal,
@@ -348,6 +449,11 @@ export function fetchDashboard(signal?: AbortSignal): Promise<DashboardResponse>
   return request<DashboardResponse>('/v1/dashboard', { signal })
 }
 
+/** Staff-only: persist a recoverable pending reception before a Field write. */
+export function stageStaffReception(reception: CreateReceptionInput): Promise<{ code: string }> {
+  return request('/v1/pre-receptions', { method: 'POST', body: JSON.stringify(reception) })
+}
+
 /** この店舗で受付を待っている事前受付。 */
 export async function fetchPreReceptions(signal?: AbortSignal): Promise<PreReceptionSummary[]> {
   const body = await request<{ preReceptions: PreReceptionSummary[] }>('/v1/pre-receptions', {
@@ -358,6 +464,10 @@ export async function fetchPreReceptions(signal?: AbortSignal): Promise<PreRecep
 
 export function fetchPreReception(code: string, signal?: AbortSignal): Promise<PreReceptionSummary> {
   return request<PreReceptionSummary>(`/v1/pre-receptions/${encodeURIComponent(code)}`, { signal })
+}
+
+export function fetchPreReceptionResult(code: string): Promise<{ status: string; reception: ReceptionRecord | null }> {
+  return request(`/v1/pre-receptions/${encodeURIComponent(code)}/result`)
 }
 
 /**
@@ -371,17 +481,24 @@ export function confirmPreReception(code: string, fieldConsents: FieldConsentAns
   })
 }
 
+export function recoverPreReception(code: string): Promise<CreateReceptionResponse> {
+  return request<CreateReceptionResponse>(`/v1/pre-receptions/${encodeURIComponent(code)}/recover`, { method: 'POST' })
+}
+
 export interface MenuCategory {
   id: string
   name: string
 }
 
 export interface MenuEntry {
+  imageUrls?: string[]
   id: string
   name: string
   description: string | null
   price: number
   categoryId: string | null
+  /** False when Field counts this item's stock and none is left (在庫切れ). Missing means orderable. */
+  orderable?: boolean
 }
 
 export interface Menu {
@@ -404,9 +521,21 @@ export interface PlaceOrderLine {
 export interface PlaceOrderInput {
   sessionId: string
   channel: OrderChannel
+  fulfillmentMethod?: 'dine_in' | 'pickup'
   tableNumber?: string
   customerName?: string
+  confirmedReceptionId?: number
+  /** 受付の飲食割引券を使うか。省略時は使う。 */
+  applyMealVoucher?: boolean
   items: PlaceOrderLine[]
+  /** 客層（性別×年齢層ごとの人数）。スタッフの注文でだけ送る。 */
+  guestCounts?: GuestCount[]
+}
+
+export interface GuestCount {
+  gender: 'male' | 'female'
+  ageBand: 'child' | '10s' | '20s' | '30s' | '40s' | '50s' | '60plus'
+  count: number
 }
 
 export interface OrderItem {
@@ -423,12 +552,20 @@ export interface OrderItem {
 
 export interface Order {
   orderId: string
+  orderNumber?: string
   status: string
   paymentStatus: string
+  fulfillmentMethod?: 'dine_in' | 'pickup' | null
   channel: OrderChannel | null
   tableNumber: string | null
   customerName: string | null
+  customerId?: string | null
+  customerLinkStatus?: 'confirmed' | 'unconfirmed'
   totalAmount: number
+  /** Field のクーポン値引き額（円）。 */
+  discountAmount?: number
+  /** 飲食割引券: applied=値引き済み, used=使用済み, expired=受付日以外。 */
+  mealVoucherStatus?: 'applied' | 'used' | 'expired'
   placedAt: string
   /** When Field last touched it; the queue polls for anything newer. */
   updatedAt: string
@@ -464,18 +601,33 @@ export interface ProductSelections {
   optionGroups: SelectionGroup[]
 }
 
-/** What the menu screen registers. Ids are Field's to assign. */
+/** Editable ERP choices; IDs are distinct from storefront IDs. */
 export interface OptionGroupInput {
+  id?: string
   name: string
   selectionType: 'single' | 'multiple'
   required: boolean
-  options: { name: string; priceDelta: number }[]
+  minSelect?: number
+  maxSelect?: number
+  status?: string
+  options: { id?: string; name: string; priceDelta: number; currency?: string | null; status?: string }[]
+}
+
+export interface EditableOptionGroup {
+  id: string
+  name: string
+  selectionType: 'single' | 'multiple'
+  minSelect: number
+  maxSelect: number
+  status: string
+  options: { id: string; name: string; priceDelta: number; currency: string | null; status: string }[]
 }
 
 // Field's pickup lifecycle, in the order a cafe walks through it.
-export type OrderTransition = 'confirm' | 'prepare' | 'ready' | 'pickup' | 'cancel'
+export type OrderTransition = 'confirm' | 'prepare' | 'ready' | 'pickup' | 'cancel' | 'refund'
 
 export interface MenuItem {
+  imageUrls?: string[]
   id: string
   name: string
   description: string | null
@@ -501,6 +653,25 @@ export interface MenuItemInput {
    * with their own ids, so a save that includes them replaces the set.
    */
   optionGroups?: OptionGroupInput[]
+}
+
+export interface ProductAvailability { soldOut: boolean }
+
+function validateProductAvailability(value: unknown): ProductAvailability {
+  if (!value || typeof value !== 'object' || typeof (value as ProductAvailability).soldOut !== 'boolean') {
+    throw new Error('売切れ設定を読み取れませんでした。')
+  }
+  return value as ProductAvailability
+}
+
+export async function getProductAvailability(productId: string): Promise<ProductAvailability> {
+  return validateProductAvailability(await request(`/v1/menu/products/${encodeURIComponent(productId)}/availability`))
+}
+
+export async function putProductAvailability(productId: string, soldOut: boolean): Promise<ProductAvailability> {
+  return validateProductAvailability(await request(`/v1/menu/products/${encodeURIComponent(productId)}/availability`, {
+    method: 'PUT', body: JSON.stringify({ soldOut }),
+  }))
 }
 
 export function fetchMenu(signal?: AbortSignal): Promise<Menu> {
@@ -543,10 +714,13 @@ export function fetchProductSelections(productId: string, signal?: AbortSignal):
 }
 
 /** The choices a master row currently offers, for the menu screen to edit. */
-export function fetchMenuItemSelections(itemId: string, signal?: AbortSignal): Promise<ProductSelections> {
-  return request<ProductSelections>(`/v1/menu/items/${encodeURIComponent(itemId)}/selections`, {
-    signal,
-  }).then(normalizeSelections)
+export function fetchMenuItemSelections(itemId: string, signal?: AbortSignal): Promise<EditableOptionGroup[]> {
+  return request<EditableOptionGroup[]>(`/v1/menu/items/${encodeURIComponent(itemId)}/selections`, { signal }).then((groups) => {
+    if (!Array.isArray(groups) || groups.some((group) => !group.id || !Array.isArray(group.options) || group.options.some((option) => !option.id))) {
+      throw new Error('選択肢のデータを読み取れませんでした。もう一度編集してください。')
+    }
+    return groups
+  })
 }
 
 export function advanceOrder(orderId: string, transition: OrderTransition): Promise<Order> {
@@ -568,6 +742,37 @@ export function updateMenuItem(itemId: string, input: MenuItemInput): Promise<Me
   })
 }
 
+type UploadedPhoto = { itemId: string; storeId: string | undefined; storageKey: string }
+const uploadedPhotos = new WeakMap<File, UploadedPhoto>()
+
+/** Keep confirmed PUTs for retrying confirmation without uploading a second copy. */
+export async function uploadMenuPhoto(itemId: string, photo: File): Promise<MenuItem> {
+  if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(photo.type) || photo.size === 0 || photo.size > 10 * 1024 * 1024) {
+    throw new Error('写真は10MB以下のJPEG・PNG・WebP・GIFを選んでください。')
+  }
+  const storeId = currentStore()?.id
+  const path = `/v1/menu/items/${encodeURIComponent(itemId)}/images`
+  let uploaded = uploadedPhotos.get(photo)
+  if (!uploaded || uploaded.itemId !== itemId || uploaded.storeId !== storeId) {
+    const pending = await request<{ uploadUrl: string; storageKey: string }>(`${path}/upload-url`, {
+      method: 'POST', body: JSON.stringify({ contentType: photo.type, size: photo.size }),
+    })
+    // Signed storage URLs authenticate themselves. Do not send the user token to storage.
+    const response = await fetch(pending.uploadUrl, {
+      method: 'PUT', headers: { 'Content-Type': photo.type }, body: photo, credentials: 'omit',
+    })
+    if (!response.ok) throw new Error('写真をアップロードできませんでした。もう一度保存してください。')
+    uploaded = { itemId, storeId, storageKey: pending.storageKey }
+    uploadedPhotos.set(photo, uploaded)
+  }
+  if (currentStore()?.id !== storeId) throw new Error('店舗が切り替わりました。元の店舗で写真を追加し直してください。')
+  const item = await request<MenuItem>(`${path}/confirm`, {
+    method: 'POST', body: JSON.stringify({ storageKey: uploaded.storageKey }),
+  })
+  uploadedPhotos.delete(photo)
+  return item
+}
+
 export function deleteMenuItem(itemId: string): Promise<void> {
   return request<void>(`/v1/menu/items/${itemId}`, { method: 'DELETE' })
 }
@@ -581,4 +786,85 @@ export interface PostalAddress {
 export async function fetchPostalAddresses(postalCode: string, signal: AbortSignal): Promise<PostalAddress[]> {
   const response = await request<{ items: PostalAddress[] }>(withQuery('/v1/postal-code-addresses', { postalCode }), { signal })
   return response.items.map(({ state, city, address1 }) => ({ state, city, address1 }))
+}
+
+export interface ReceptionMembershipView {
+  activePlan: { id: string; name: string; description: string | null; active: boolean } | null
+  subjects: { id: string; subjectType: string; name: string; archived: boolean }[]
+  credentials: { id: string; subjectId: string | null; kind: string; label: string; issuedOn: string | null; expiresOn: string | null; verifiedAt: string | null; archived: boolean; updatedAt?: string | null }[]
+}
+export function fetchReceptionMembership(customerId: string, signal?: AbortSignal): Promise<ReceptionMembershipView> {
+  return request(`/v1/reception-membership/customers/${encodeURIComponent(customerId)}`, { signal })
+}
+
+export function reviewReceptionCredential(customerId: string, credentialId: string, input: {
+  expectedUpdatedAt: string
+  issuedOn: string | null
+  expiresOn: string
+}, signal?: AbortSignal): Promise<ReceptionMembershipView> {
+  return request(`/v1/reception-membership/customers/${encodeURIComponent(customerId)}/credentials/${encodeURIComponent(credentialId)}/review`, {
+    method: 'POST', body: JSON.stringify(input), signal,
+  })
+}
+
+/** One menu line read off a photo. Every field is a candidate to confirm. */
+export interface ExtractedMenuItem {
+  name: string
+  price: number | null
+  category: string | null
+  description: string | null
+}
+
+/** Sends the photo as the raw body; Field's OCR reads it as the staff member. */
+export function extractMenuItems(photo: Blob): Promise<ExtractedMenuItem[]> {
+  return request<{ candidates: ExtractedMenuItem[] }>('/v1/menu/extract', {
+    method: 'POST',
+    body: photo,
+    headers: { 'Content-Type': photo.type || 'image/jpeg' },
+  }).then((body) => body.candidates)
+}
+
+export interface CounterOrder {
+  storeId: string; counterMethod?: 'cash' | 'card' | 'other' | null;
+  version: number; total: number; refunded: number; paymentStatus: string; paymentMethod: string | null; status: string
+  items: { itemId: string; productId: string; name: string; quantity: number; unitPrice: number }[]
+  change?: number
+}
+export interface CounterCommand {
+  requestKey: string; expectedVersion: number; reason: string; amount: number; method?: 'cash' | 'card' | 'other'
+  items?: { itemId: string; quantity: number }[]
+}
+export interface CounterDay { date: string; cash: number; other: number; refundCash: number; refundOther: number; netCash: number; netTotal: number; paymentCount: number; closed: boolean; countedCash: number | null }
+export const getCounterOrder = (id: string): Promise<CounterOrder> => request(`/v1/orders/${encodeURIComponent(id)}/counter`)
+export const commandCounterOrder = (id: string, action: 'amend' | 'counter-payment' | 'counter-refund', body: CounterCommand): Promise<CounterOrder> => request(`/v1/orders/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify(body) })
+export const getCounterDay = (date: string, storeId = ''): Promise<CounterDay> => request(`/v1/counter/day?date=${encodeURIComponent(date)}&store_id=${encodeURIComponent(storeId)}`)
+export const closeCounterDay = (body: { date: string; storeId: string; requestKey: string; countedCash: number; reason: string }): Promise<CounterDay> => request('/v1/counter/close', { method: 'POST', body: JSON.stringify(body) })
+
+export const fetchCounterOrders = (): Promise<{ orders: Order[] }> => request('/v1/counter/orders')
+
+export interface CredentialDates {
+  issuedOn: string | null
+  expiresOn: string | null
+  expiryAbsent: boolean
+}
+
+export function extractCredentialDates(photo: Blob, signal?: AbortSignal): Promise<CredentialDates> {
+  return request('/v1/reception-credentials/extract', {
+    method: 'POST',
+    body: photo,
+    headers: { 'Content-Type': photo.type || 'image/jpeg' },
+    signal,
+  })
+}
+
+export interface OrderAppearanceSettings {
+  layout: 'cards' | 'list' | 'categories' | 'large'
+  palette: 'standard' | 'warm' | 'forest' | 'blue'
+  revision: number
+}
+export function fetchOrderAppearance(signal?: AbortSignal): Promise<OrderAppearanceSettings> {
+  return request('/v1/order-appearance', { signal, cache: 'no-store' })
+}
+export function putOrderAppearance(settings: Omit<OrderAppearanceSettings, 'revision'> & { expectedRevision: number }): Promise<OrderAppearanceSettings> {
+  return request('/v1/order-appearance', { method: 'PUT', body: JSON.stringify(settings) })
 }

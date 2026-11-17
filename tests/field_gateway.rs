@@ -43,7 +43,20 @@ struct StubState {
 async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>) {
     let (seen, received) = mpsc::unbounded_channel();
     let router = Router::new()
+        .route("/v1/erp/membership/plans", get(stub_membership_plans))
+        .route(
+            "/v1/erp/membership/credentials/{id}",
+            axum::routing::put(stub_review_registration),
+        )
+        .route(
+            "/v1/erp/membership/customers/{customer_id}",
+            get(stub_membership_customer),
+        )
         .route("/v1/storekit/products", get(stub_products))
+        .route(
+            "/v1/public/storefront/{tenant_id}/products",
+            get(stub_public_products),
+        )
         .route(
             "/v1/storekit/products/{product_id}/selections",
             get(stub_selections),
@@ -53,6 +66,18 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
         .route("/v1/storekit/carts/{cart_id}/items", post(stub_add_item))
         .route("/v1/storekit/checkout_sessions", post(stub_checkout))
         .route("/v1/storekit/orders", get(stub_orders))
+        .route("/v1/storekit/orders/{id}/counter", get(stub_counter_get))
+        .route("/v1/storekit/orders/{id}/amend", post(stub_counter_post))
+        .route(
+            "/v1/storekit/orders/{id}/counter-payment",
+            post(stub_counter_post),
+        )
+        .route(
+            "/v1/storekit/orders/{id}/counter-refund",
+            post(stub_counter_post),
+        )
+        .route("/v1/storekit/counter-day", get(stub_counter_get))
+        .route("/v1/storekit/counter-day/close", post(stub_counter_post))
         .route("/v1/storekit/orders/{order_id}", get(stub_order))
         .route(
             "/v1/storekit/checkout_sessions/{order_id}/{action}",
@@ -63,10 +88,35 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             post(stub_advance),
         )
         .route(
+            "/v1/field/order-entry-points/stores",
+            get(stub_physical_stores),
+        )
+        .route(
+            "/v1/field/order-entry-points/stores/{store_id}/ordering-settings",
+            get(stub_ordering_settings_get).put(stub_ordering_settings_put),
+        )
+        .route(
+            "/v1/field/order-entry-points/products/{product_id}/availability",
+            get(stub_availability_get).put(stub_availability_put),
+        )
+        .route(
+            "/v1/field/order-entry-points",
+            get(stub_table_qrs).post(stub_create_table_qr),
+        )
+        .route(
             "/v1/order/products",
             get(stub_menu_items).post(stub_create_menu_item),
         )
         .route("/v1/order/products/{product_id}", get(stub_menu_item))
+        .route(
+            "/v1/order/products/{product_id}/images/{action}",
+            post(stub_product_image),
+        )
+        .route("/v1/field/ocr/product/draft", post(stub_menu_ocr))
+        .route(
+            "/v1/order/products/{product_id}/option-groups",
+            get(stub_option_groups),
+        )
         .with_state(StubState {
             seen,
             orders: Arc::default(),
@@ -81,6 +131,32 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
     });
 
     (address, received)
+}
+
+async fn stub_menu_ocr(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Json<Value> {
+    let text = String::from_utf8_lossy(&body).into_owned();
+    record(
+        &state,
+        &headers,
+        "/v1/field/ocr/product/draft",
+        json!({
+            "content_type": headers.get("content-type").and_then(|v| v.to_str().ok()),
+            "has_photo": text.contains("PHOTO-BYTES") && text.contains("name=\"file\""),
+            "has_items_schema": text.contains("name=\"schema\"") && text.contains("\"itemFields\""),
+        }),
+    );
+    Json(json!({
+        "fields": { "items": [
+            { "name": "カフェラテ", "price": "550", "category": "ドリンク", "description": null },
+            { "name": null, "price": "100", "category": null, "description": null }
+        ]},
+        "warnings": [],
+        "manualApprovalRequired": true
+    }))
 }
 
 fn record(state: &StubState, headers: &HeaderMap, path: &str, body: Value) {
@@ -98,6 +174,98 @@ fn record(state: &StubState, headers: &HeaderMap, path: &str, body: Value) {
     });
 }
 
+async fn stub_physical_stores(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        "/v1/field/order-entry-points/stores",
+        Value::Null,
+    );
+    Json(json!([{"id": "bst_test", "name": "本店", "private_note": "must-not-leak"}]))
+}
+
+async fn stub_ordering_settings_get(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        "/v1/field/order-entry-points/stores/bst_test/ordering-settings",
+        Value::Null,
+    );
+    Json(json!({"paused": true, "timezone": "Asia/Tokyo", "intervals": [], "revision": 2}))
+}
+
+async fn stub_availability_get(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/field/order-entry-points/products/{id}/availability"),
+        Value::Null,
+    );
+    Json(json!({"sold_out": false}))
+}
+
+async fn stub_availability_put(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/field/order-entry-points/products/{id}/availability"),
+        body.clone(),
+    );
+    Json(body)
+}
+
+async fn stub_ordering_settings_put(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        "/v1/field/order-entry-points/stores/bst_test/ordering-settings",
+        body,
+    );
+    Json(json!({"paused": true, "timezone": "Asia/Tokyo", "intervals": [], "revision": 3}))
+}
+
+async fn stub_table_qrs(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        "/v1/field/order-entry-points",
+        Value::Null,
+    );
+    Json(json!([
+        {"id":"poe_test", "store_name":"本店", "table_name":"窓際", "table_number":"5", "mode":"qr", "enabled":true, "public_token":"must-not-leak"},
+        {"id":"poe_kiosk", "store_name":"本店", "table_name":null, "table_number":null, "mode":"kiosk", "enabled":true}
+    ]))
+}
+async fn stub_create_table_qr(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    record(&state, &headers, "/v1/field/order-entry-points", body);
+    (
+        StatusCode::CREATED,
+        Json(
+            json!({"id":"poe_new", "store_id":"bst_test", "store_name":"本店", "table_name":"窓際", "table_number":"5", "mode":"qr", "enabled":true, "public_token":"one-time-token"}),
+        ),
+    )
+}
+
 async fn stub_products(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
     record(&state, &headers, "/v1/storekit/products", Value::Null);
     Json(json!({
@@ -112,6 +280,16 @@ async fn stub_products(State(state): State<StubState>, headers: HeaderMap) -> Js
             "image_ids": [],
             "category_id": "cat_drink"
         }],
+        "limit": 100,
+        "offset": 0,
+        "has_more": false
+    }))
+}
+
+/// Field's public listing: the only one that says whether stock allows an order.
+async fn stub_public_products() -> Json<Value> {
+    Json(json!({
+        "items": [{ "id": "pd_latte", "name": "internal-latte", "orderable": false }],
         "limit": 100,
         "offset": 0,
         "has_more": false
@@ -172,6 +350,22 @@ async fn stub_orders(
         "offset": 0,
         "has_more": false
     }))
+}
+
+async fn stub_option_groups(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(product_id): Path<String>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/order/products/{product_id}/option-groups"),
+        Value::Null,
+    );
+    Json(
+        json!([{"id":"opg_milk","name":"ミルク","selectionType":"single","minSelect":1,"maxSelect":1,"status":"ACTIVE","options":[{"id":"opo_oat","name":"オーツミルク","priceDelta":80,"currency":"JPY","status":"ACTIVE"}]}]),
+    )
 }
 
 async fn stub_selections(
@@ -357,6 +551,7 @@ fn cart_json() -> Value {
 fn order_json(status: &str) -> Value {
     json!({
         "id": format!("co_{status}"),
+        "order_number": format!("SK-reference-{status}"),
         "tenant_id": OPERATOR_ID,
         "status": status,
         "payment_status": "unpaid",
@@ -430,12 +625,26 @@ fn staff_headers(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
 }
 
 async fn call(address: SocketAddr, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    call_with_review(address, method, path, body, false).await
+}
+
+async fn call_with_review(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    enabled: bool,
+) -> (u16, Value) {
     let auth_address = start_auth_stub().await;
+    let mut config = RuntimeConfig::for_upstreams(
+        format!("http://{address}"),
+        format!("http://{auth_address}"),
+    );
+    config.field_credential_update_verified = enabled;
+    config.field_existing_credential_verified = enabled;
+    config.field_membership_replay_verified = enabled;
     let state = AppState::new(
-        RuntimeConfig::for_upstreams(
-            format!("http://{address}"),
-            format!("http://{auth_address}"),
-        ),
+        config,
         FieldClient::new(format!("http://{address}")).expect("client should build"),
         TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
         // メニューと注文は Field だけを使うので、データベースへは接続しない。
@@ -467,6 +676,131 @@ async fn call(address: SocketAddr, method: &str, path: &str, body: Option<Value>
 }
 
 #[tokio::test]
+async fn table_qrs_require_staff_and_only_creation_returns_the_token() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, body) = call(field, "GET", "/v1/table-qrs", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body.as_array().unwrap().len(), 1);
+    assert_eq!(body[0]["tableName"], "窓際");
+    assert!(body[0].get("publicToken").is_none());
+    let list = seen.recv().await.unwrap();
+    assert_eq!(list.authorization.as_deref(), Some("Bearer staff-token"));
+    assert_eq!(list.operator_id.as_deref(), Some(OPERATOR_ID));
+    let (status, body) = call(
+        field,
+        "POST",
+        "/v1/table-qrs",
+        Some(json!({"storeId":"bst_test", "tableName":"窓際", "tableNumber":"5"})),
+    )
+    .await;
+    assert_eq!(status, 201);
+    assert_eq!(body["publicToken"], "one-time-token");
+    assert_eq!(body["storeId"], "bst_test");
+    let stores = seen.recv().await.unwrap();
+    assert_eq!(stores.path, "/v1/field/order-entry-points/stores");
+    assert_eq!(stores.operator_id.as_deref(), Some(OPERATOR_ID));
+    let created = seen.recv().await.unwrap();
+    assert_eq!(created.body["mode"], "qr");
+    assert_eq!(created.body["table_number"], "5");
+    assert_eq!(created.body["store_id"], "bst_test");
+    assert_eq!(created.body["store_name"], "本店");
+    assert_eq!(created.body["require_store_ordering_settings"], true);
+    let (status, body) = call(field, "GET", "/v1/order-stores", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body[0]["id"], "bst_test");
+    assert!(body[0].get("private_note").is_none());
+    seen.recv().await.unwrap();
+    let (status, _) = call(
+        field,
+        "POST",
+        "/v1/table-qrs",
+        Some(json!({"storeId":"bst_foreign", "tableName":"窓際", "tableNumber":"5"})),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        seen.recv().await.unwrap().path,
+        "/v1/field/order-entry-points/stores"
+    );
+    assert!(seen.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn product_availability_forwards_staff_tenant_and_translates_the_contract() {
+    let (field, mut seen) = start_field_stub().await;
+    let path = "/v1/menu/products/pd_latte/availability";
+    let (status, body) = call(field, "GET", path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["soldOut"], false);
+    let read = seen.recv().await.unwrap();
+    assert_eq!(
+        read.path,
+        "/v1/field/order-entry-points/products/pd_latte/availability"
+    );
+    assert_eq!(read.authorization.as_deref(), Some("Bearer staff-token"));
+    assert_eq!(read.operator_id.as_deref(), Some(OPERATOR_ID));
+    let (status, body) = call(field, "PUT", path, Some(json!({"soldOut": true}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["soldOut"], true);
+    let write = seen.recv().await.unwrap();
+    assert_eq!(write.body, json!({"sold_out": true}));
+    assert_eq!(write.operator_id.as_deref(), Some(OPERATOR_ID));
+}
+
+#[tokio::test]
+async fn ordering_settings_forward_staff_identity_and_revision() {
+    let (field, mut seen) = start_field_stub().await;
+    let path = "/v1/order-stores/bst_test/ordering-settings";
+    let (status, body) = call(field, "GET", path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["revision"], 2);
+    let read = seen.recv().await.unwrap();
+    assert_eq!(read.authorization.as_deref(), Some("Bearer staff-token"));
+    assert_eq!(read.operator_id.as_deref(), Some(OPERATOR_ID));
+    let (status, body) = call(field, "PUT", path, Some(json!({"paused": true, "timezone": "Asia/Tokyo", "intervals": [], "expected_revision": 2}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["revision"], 3);
+    let write = seen.recv().await.unwrap();
+    assert_eq!(
+        write.path,
+        "/v1/field/order-entry-points/stores/bst_test/ordering-settings"
+    );
+    assert_eq!(write.body["expected_revision"], 2);
+    assert_eq!(write.operator_id.as_deref(), Some(OPERATOR_ID));
+}
+
+#[tokio::test]
+async fn anonymous_physical_store_requests_never_reach_field() {
+    let (field, mut seen) = start_field_stub().await;
+    let auth_address = start_auth_stub().await;
+    let state = AppState::new(
+        RuntimeConfig::for_upstreams(format!("http://{field}"), format!("http://{auth_address}")),
+        FieldClient::new(format!("http://{field}")).expect("client should build"),
+        TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
+        db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let app_address = listener.local_addr().expect("port");
+    tokio::spawn(async move {
+        axum::serve(listener, app(state)).await.expect("app served");
+    });
+
+    for path in [
+        "/v1/order-stores",
+        "/v1/table-qrs",
+        "/v1/order-stores/bst_test/ordering-settings",
+    ] {
+        let response = reqwest::Client::new()
+            .get(format!("http://{app_address}{path}"))
+            .send()
+            .await
+            .expect("the app should answer");
+        assert_eq!(response.status(), 401, "{path}");
+        assert!(seen.try_recv().is_err(), "Field must not have been called");
+    }
+}
+
+#[tokio::test]
 async fn a_guest_reads_the_menu_field_publishes() {
     let (field, _seen) = start_field_stub().await;
 
@@ -480,6 +814,8 @@ async fn a_guest_reads_the_menu_field_publishes() {
     assert_eq!(body["items"][0]["name"], "カフェラテ");
     assert_eq!(body["items"][0]["price"], 560);
     assert_eq!(body["items"][0]["categoryId"], "cat_drink");
+    // Field counts this item's stock and has none: the menu says so up front.
+    assert_eq!(body["items"][0]["orderable"], false);
 }
 
 #[tokio::test]
@@ -508,6 +844,7 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
 
     assert_eq!(status, 201);
     assert_eq!(body["orderId"], "co_placed");
+    assert_eq!(body["orderNumber"], "SK-reference-placed");
     assert_eq!(body["totalAmount"], 560);
     assert_eq!(body["tableNumber"], "12");
     assert_eq!(body["channel"], "self");
@@ -542,6 +879,81 @@ async fn a_self_order_becomes_a_field_cart_then_a_checkout() {
     // The route rides in the detail; the seat goes to Field's own column
     // (tachyonfield#1138) instead of being folded in as `self/table:12`.
     assert_eq!(checkout.body["sales_channel_detail"], "self");
+    assert_eq!(checkout.body["table_number"], "12");
+}
+
+#[tokio::test]
+async fn guest_counts_ride_on_the_field_checkout_only_when_entered() {
+    for (counts, expected) in [
+        (
+            json!([{ "gender": "female", "ageBand": "30s", "count": 2 }]),
+            json!([{ "gender": "female", "age_band": "30s", "count": 2 }]),
+        ),
+        (json!([]), Value::Null),
+    ] {
+        let (field, mut seen) = start_field_stub().await;
+        let (status, _) = call(
+            field,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "sessionId": "staff-session", "channel": "staff", "fulfillmentMethod": "dine_in",
+                "guestCounts": counts, "items": [{"productId":"pd_latte", "quantity":1}]
+            })),
+        )
+        .await;
+        assert_eq!(status, 201);
+        let _cart = seen.recv().await.expect("the cart call");
+        let _item = seen.recv().await.expect("the item call");
+        let checkout = seen.recv().await.expect("the checkout call");
+        assert_eq!(checkout.body["guest_counts"], expected);
+    }
+}
+
+#[tokio::test]
+async fn staff_orders_send_formal_channel_and_selected_fulfillment() {
+    for (method, expected_table) in [("dine_in", json!("12")), ("pickup", Value::Null)] {
+        let (field, mut seen) = start_field_stub().await;
+        let (status, _) = call(
+            field,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "sessionId": "staff-session", "channel": "staff", "fulfillmentMethod": method,
+                "tableNumber": "12", "items": [{"productId":"pd_latte", "quantity":1}]
+            })),
+        )
+        .await;
+        assert_eq!(status, 201);
+        seen.recv().await.expect("cart");
+        seen.recv().await.expect("item");
+        let checkout = seen.recv().await.expect("checkout");
+        assert_eq!(checkout.body["order_entry_mode"], "staff");
+        assert_eq!(checkout.body["sales_channel_detail"], Value::Null);
+        assert_eq!(checkout.body["fulfillment_method"], method);
+        assert_eq!(checkout.body["table_number"], expected_table);
+    }
+}
+
+#[tokio::test]
+async fn older_staff_clients_keep_their_table_and_legacy_attribution() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, _) = call(
+        field,
+        "POST",
+        "/v1/orders",
+        Some(json!({
+            "sessionId": "staff-session", "channel": "staff", "tableNumber": "12",
+            "items": [{"productId":"pd_latte", "quantity":1}]
+        })),
+    )
+    .await;
+    assert_eq!(status, 201);
+    seen.recv().await.unwrap();
+    seen.recv().await.unwrap();
+    let checkout = seen.recv().await.unwrap();
+    assert_eq!(checkout.body["order_entry_mode"], Value::Null);
+    assert_eq!(checkout.body["sales_channel_detail"], "staff");
     assert_eq!(checkout.body["table_number"], "12");
 }
 
@@ -593,13 +1005,18 @@ async fn an_anonymous_request_is_refused_before_field_is_asked() {
         axum::serve(listener, app(state)).await.expect("app served");
     });
 
-    let response = reqwest::Client::new()
-        .get(format!("http://{app_address}/v1/menu"))
-        .send()
-        .await
-        .expect("the app should answer");
-
-    assert_eq!(response.status(), 401);
+    for path in [
+        "/v1/menu",
+        "/v1/reception-membership/plans",
+        "/v1/reception-membership/customers/cus_test",
+    ] {
+        let response = reqwest::Client::new()
+            .get(format!("http://{app_address}{path}"))
+            .send()
+            .await
+            .expect("the app should answer");
+        assert_eq!(response.status(), 401, "{path}");
+    }
     assert!(seen.try_recv().is_err(), "Field must not have been called");
 }
 
@@ -621,15 +1038,20 @@ async fn acting_as_someone_elses_store_is_refused() {
         axum::serve(listener, app(state)).await.expect("app served");
     });
 
-    let response = reqwest::Client::new()
-        .get(format!("http://{app_address}/v1/menu"))
-        .header("authorization", "Bearer staff-token")
-        .header("x-operator-id", "tn_01someoneelsesstore00000000")
-        .send()
-        .await
-        .expect("the app should answer");
-
-    assert_eq!(response.status(), 403);
+    for path in [
+        "/v1/menu",
+        "/v1/reception-membership/plans",
+        "/v1/reception-membership/customers/cus_test",
+    ] {
+        let response = reqwest::Client::new()
+            .get(format!("http://{app_address}{path}"))
+            .header("authorization", "Bearer staff-token")
+            .header("x-operator-id", "tn_01someoneelsesstore00000000")
+            .send()
+            .await
+            .expect("the app should answer");
+        assert_eq!(response.status(), 403, "{path}");
+    }
     assert!(seen.try_recv().is_err(), "Field must not have been called");
 }
 
@@ -641,6 +1063,7 @@ async fn the_counter_queue_hides_orders_it_has_finished() {
     assert_eq!(status, 200);
     assert_eq!(open["orders"].as_array().expect("orders").len(), 1);
     assert_eq!(open["orders"][0]["status"], "placed");
+    assert_eq!(open["orders"][0]["orderNumber"], "SK-reference-placed");
 
     let (_, all) = call(field, "GET", "/v1/orders?scope=all", None).await;
     assert_eq!(all["orders"].as_array().expect("orders").len(), 2);
@@ -685,33 +1108,19 @@ async fn the_menu_screen_says_which_items_a_guest_can_actually_order() {
     assert_eq!(soup["storefrontProductId"], Value::Null);
 }
 
-/// The choices behind a menu item are read through its storefront twin,
-/// and come back in yen for the screen to add up.
+/// The editor reads ERP identities even when the product is not published.
 #[tokio::test]
-async fn the_menu_screen_reads_an_items_choices_through_its_storefront_twin() {
+async fn the_menu_screen_reads_editable_erp_choices() {
     let (field, mut seen) = start_field_stub().await;
-
-    let (status, body) = call(field, "GET", "/v1/menu/items/prod_latte/selections", None).await;
-
-    assert_eq!(status, 200);
-    assert_eq!(body["variants"][0]["name"], "Lサイズ");
-    assert_eq!(body["variants"][0]["priceDelta"], 80);
-    let milk = &body["optionGroups"][0];
-    assert_eq!(milk["name"], "ミルク");
-    assert_eq!(milk["required"], true);
-    assert_eq!(milk["options"][1]["name"], "オーツミルク");
-    assert_eq!(milk["options"][1]["priceDelta"], 80);
-
-    let master = seen.recv().await.expect("the master read");
-    assert_eq!(master.path, "/v1/order/products/prod_latte");
-    let selections = seen.recv().await.expect("the selections read");
-    assert_eq!(selections.path, "/v1/storekit/products/pd_latte/selections");
-
-    // A row Field has not projected has no twin to ask, and no choices.
     let (status, body) = call(field, "GET", "/v1/menu/items/prod_tart/selections", None).await;
     assert_eq!(status, 200);
-    assert_eq!(body["variants"], json!([]));
-    assert_eq!(body["optionGroups"], json!([]));
+    assert_eq!(body[0]["id"], "opg_milk");
+    assert_eq!(body[0]["options"][0]["id"], "opo_oat");
+    assert_eq!(body[0]["options"][0]["priceDelta"], 80);
+    let call = seen.recv().await.expect("the ERP choices read");
+    assert_eq!(call.path, "/v1/order/products/prod_tart/option-groups");
+    assert!(call.authorization.is_some());
+    assert_eq!(call.operator_id.as_deref(), Some(OPERATOR_ID));
 }
 
 /// The order screens ask by storefront id, the one the cart will send back.
@@ -849,10 +1258,10 @@ async fn the_console_may_name_its_store_on_a_cross_origin_request() {
     let response = reqwest::Client::new()
         .request(
             reqwest::Method::OPTIONS,
-            format!("http://{app_address}/v1/menu/items"),
+            format!("http://{app_address}/v1/order-stores/sto_test/ordering-settings"),
         )
         .header("origin", "http://127.0.0.1:5173")
-        .header("access-control-request-method", "POST")
+        .header("access-control-request-method", "PUT")
         .header(
             "access-control-request-headers",
             "authorization,content-type,x-operator-id",
@@ -862,6 +1271,15 @@ async fn the_console_may_name_its_store_on_a_cross_origin_request() {
         .expect("the app should answer the preflight");
 
     assert_eq!(response.status().as_u16(), 200);
+    let methods = response
+        .headers()
+        .get("access-control-allow-methods")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    assert!(
+        methods.split(',').any(|method| method.trim() == "PUT"),
+        "PUT preflight must be allowed, got {methods}"
+    );
     let allowed = response
         .headers()
         .get("access-control-allow-headers")
@@ -934,5 +1352,330 @@ async fn readback_failure_does_not_replay_a_successful_order_action() {
         seen.recv().await.unwrap().path,
         "/v1/storekit/orders/co_readback_failure"
     );
+    assert!(seen.try_recv().is_err());
+}
+
+async fn stub_membership_plans(State(state): State<StubState>, headers: HeaderMap) -> Json<Value> {
+    record(&state, &headers, "/v1/erp/membership/plans", Value::Null);
+    Json(json!({"items":[
+        {"id":"mpl_active", "name":"会員", "description":null, "active":true, "feeJpy":1000},
+        {"id":"mpl_old", "name":"旧プラン", "description":null, "active":false}
+    ]}))
+}
+async fn stub_membership_customer(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/erp/membership/customers/{id}"),
+        Value::Null,
+    );
+    Json(
+        json!({"customer":{"id":id}, "activePlan":{"id":"mpl_active", "name":"会員", "description":null, "active":true},
+            "subjects":[{"id":"csj_dog", "subjectType":"dog", "name":"ポチ", "archived":false}],
+            "credentials":[{"id":"cred_1", "subjectId":"csj_dog", "kind":"vaccine", "label":"混合ワクチン", "issuedOn":"2026-01-01", "expiresOn":"2027-01-01", "verifiedAt":null, "updatedAt":"2026-11-10T00:00:00Z", "archived":false, "note":"private"}]
+        }),
+    )
+}
+
+#[tokio::test]
+async fn staff_reads_active_membership_plans_and_existing_credentials_from_field() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, plans) = call(field, "GET", "/v1/reception-membership/plans", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(plans["items"].as_array().unwrap().len(), 1);
+    assert_eq!(plans["items"][0]["id"], "mpl_active");
+    assert!(plans["items"][0].get("feeJpy").is_none());
+    let first = seen.recv().await.unwrap();
+    assert!(first.authorization.is_some());
+    assert_eq!(first.operator_id.as_deref(), Some(OPERATOR_ID));
+    let (status, view) = call(
+        field,
+        "GET",
+        "/v1/reception-membership/customers/cus_test",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(view["activePlan"]["id"], "mpl_active");
+    assert_eq!(view["subjects"][0]["name"], "ポチ");
+    assert_eq!(view["credentials"][0]["expiresOn"], "2027-01-01");
+    assert!(view["credentials"][0].get("note").is_none());
+    let second = seen.recv().await.unwrap();
+    assert_eq!(second.path, "/v1/erp/membership/customers/cus_test");
+    assert_eq!(second.operator_id, first.operator_id);
+    let (status, _) = call(
+        field,
+        "GET",
+        "/v1/reception-membership/customers/invalid",
+        None,
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(seen.try_recv().is_err());
+}
+
+/// A photo goes to Field's OCR as the caller, with the menu schema, and
+/// comes back as candidates; nothing is written to the product master.
+#[tokio::test]
+async fn a_menu_photo_is_read_by_field_ocr_as_the_staff_member() {
+    let (field, mut seen) = start_field_stub().await;
+    let auth_address = start_auth_stub().await;
+    let state = AppState::new(
+        RuntimeConfig::for_upstreams(format!("http://{field}"), format!("http://{auth_address}")),
+        FieldClient::new(format!("http://{field}")).expect("client should build"),
+        TachyonAuth::new(format!("http://{auth_address}")).expect("auth client should build"),
+        db::lazy("mysql://root@127.0.0.1:1/field_cafe").expect("pool should build"),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let app_address = listener.local_addr().expect("port");
+    tokio::spawn(async move {
+        axum::serve(listener, app(state)).await.expect("app served");
+    });
+    let client = reqwest::Client::new();
+
+    // Larger than the app-wide 64 KiB limit, so the route's own limit is what admits it.
+    let mut photo = b"PHOTO-BYTES".to_vec();
+    photo.resize(200 * 1024, 0);
+    let response = staff_headers(client.post(format!("http://{app_address}/v1/menu/extract")))
+        .header("content-type", "image/jpeg")
+        .body(photo)
+        .send()
+        .await
+        .expect("the app should answer");
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.expect("json");
+    assert_eq!(
+        body,
+        json!({ "candidates": [
+            { "name": "カフェラテ", "price": 550, "category": "ドリンク", "description": null }
+        ]})
+    );
+    let call = seen.recv().await.expect("an upstream call");
+    assert_eq!(call.path, "/v1/field/ocr/product/draft");
+    assert_eq!(call.authorization.as_deref(), Some("Bearer staff-token"));
+    assert_eq!(call.operator_id.as_deref(), Some(OPERATOR_ID));
+    assert!(call.body["content_type"]
+        .as_str()
+        .is_some_and(|value| value.starts_with("multipart/form-data")));
+    assert_eq!(call.body["has_photo"], true);
+    assert_eq!(call.body["has_items_schema"], true);
+
+    let rejected = staff_headers(client.post(format!("http://{app_address}/v1/menu/extract")))
+        .header("content-type", "application/pdf")
+        .body("x")
+        .send()
+        .await
+        .expect("the app should answer");
+    assert_eq!(rejected.status(), 400);
+}
+
+async fn stub_counter_get(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+) -> Json<Value> {
+    record(&state, &headers, uri.path(), Value::Null);
+    Json(json!({"version":7}))
+}
+async fn stub_counter_post(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(&state, &headers, uri.path(), body);
+    Json(json!({"version":8,"change":1000000}))
+}
+#[tokio::test]
+async fn counter_operations_forward_staff_identity_and_the_exact_retry_body() {
+    let (field, mut seen) = start_field_stub().await;
+    let input = json!({"requestKey":"fixed-request","expectedVersion":7,"amount":600000000,"method":"cash","reason":"received"});
+    for action in ["amend", "counter-payment", "counter-refund"] {
+        let (status, body) = call(
+            field,
+            "POST",
+            &format!("/v1/orders/co_test/{action}"),
+            Some(input.clone()),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["version"], 8);
+        let upstream = seen.recv().await.unwrap();
+        assert_eq!(upstream.body, input);
+        assert_eq!(
+            upstream.path,
+            format!("/v1/storekit/orders/co_test/{action}")
+        );
+        assert_eq!(
+            upstream.authorization.as_deref(),
+            Some("Bearer staff-token")
+        );
+        assert_eq!(upstream.operator_id.as_deref(), Some(OPERATOR_ID));
+    }
+    let (status, _) = call(
+        field,
+        "GET",
+        "/v1/counter/day?date=2026-11-05&store_id=sto_test",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let upstream = seen.recv().await.unwrap();
+    assert_eq!(upstream.path, "/v1/storekit/counter-day");
+}
+
+async fn stub_review_registration(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        "/v1/erp/membership/credentials/cred_1",
+        body,
+    );
+    Json(json!({"id":"cred_1"}))
+}
+
+#[tokio::test]
+async fn staff_review_checks_version_and_customer_before_updating_only_dates() {
+    let (field, mut seen) = start_field_stub().await;
+    let path = "/v1/reception-membership/customers/cus_test/credentials/cred_1/review";
+    let input = json!({"expectedUpdatedAt":"2026-11-10T00:00:00Z", "issuedOn":"2026-11-10", "expiresOn":"2027-11-10"});
+    assert_eq!(
+        call_with_review(field, "POST", path, Some(input.clone()), false)
+            .await
+            .0,
+        503
+    );
+    assert!(seen.try_recv().is_err());
+    assert_eq!(
+        call_with_review(field, "POST", path, Some(input.clone()), true)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        seen.recv().await.unwrap().path,
+        "/v1/erp/membership/customers/cus_test"
+    );
+    let write = seen.recv().await.unwrap();
+    assert_eq!(write.operator_id.as_deref(), Some(OPERATOR_ID));
+    assert_eq!(write.path, "/v1/erp/membership/credentials/cred_1");
+    assert_eq!(
+        write.body,
+        json!({"issuedOn":"2026-11-10", "expiresOn":"2027-11-10", "verified":true})
+    );
+    assert_eq!(
+        seen.recv().await.unwrap().path,
+        "/v1/erp/membership/customers/cus_test"
+    );
+    let mut invalid = input.clone();
+    invalid["expiresOn"] = json!("2027-02-30");
+    assert_eq!(
+        call_with_review(field, "POST", path, Some(invalid), true)
+            .await
+            .0,
+        400
+    );
+    assert!(seen.try_recv().is_err());
+    let unknown = path.replace("cred_1", "cred_other_customer");
+    assert_eq!(
+        call_with_review(field, "POST", &unknown, Some(input.clone()), true)
+            .await
+            .0,
+        404
+    );
+    seen.recv().await.unwrap();
+    assert!(seen.try_recv().is_err());
+    let mut stale = input;
+    stale["expectedUpdatedAt"] = json!("stale");
+    assert_eq!(
+        call_with_review(field, "POST", path, Some(stale), true)
+            .await
+            .0,
+        409
+    );
+    seen.recv().await.unwrap();
+    assert!(seen.try_recv().is_err());
+}
+
+async fn stub_product_image(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path((product_id, action)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/order/products/{product_id}/images/{action}"),
+        body,
+    );
+    if action == "upload-url" {
+        return Json(
+            json!({"uploadUrl":"https://storage.example/upload", "storageKey":"photo-key", "expiresAt":"2026-11-10T12:00:00Z"}),
+        );
+    }
+    let mut item = menu_item_json(&product_id, "カフェラテ", "PUBLIC", Some("pd_latte"));
+    item["imageUrls"] = json!(["https://field.example/latte.jpg"]);
+    Json(item)
+}
+
+#[tokio::test]
+async fn product_photo_upload_and_confirmation_forward_the_staff_identity() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, upload) = call(
+        field,
+        "POST",
+        "/v1/menu/items/prod_latte/images/upload-url",
+        Some(json!({"contentType":"image/jpeg", "size":5})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(upload["storageKey"], "photo-key");
+    let request = seen.recv().await.unwrap();
+    assert_eq!(request.authorization.as_deref(), Some("Bearer staff-token"));
+    assert_eq!(request.operator_id.as_deref(), Some(OPERATOR_ID));
+    assert_eq!(request.body, json!({"contentType":"image/jpeg", "size":5}));
+    let (status, item) = call(
+        field,
+        "POST",
+        "/v1/menu/items/prod_latte/images/confirm",
+        Some(json!({"storageKey":"photo-key"})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(item["imageUrls"][0], "https://field.example/latte.jpg");
+    let request = seen.recv().await.unwrap();
+    assert_eq!(
+        request.body,
+        json!({"storageKey":"photo-key", "primary":true})
+    );
+    assert_eq!(request.authorization.as_deref(), Some("Bearer staff-token"));
+}
+
+#[tokio::test]
+async fn product_photo_rejects_unsupported_type_and_size_before_field() {
+    let (field, mut seen) = start_field_stub().await;
+    for input in [
+        json!({"contentType":"application/pdf", "size":5}),
+        json!({"contentType":"image/jpeg", "size":10485761}),
+        json!({"contentType":"image/jpeg", "size":0}),
+    ] {
+        let (status, _) = call(
+            field,
+            "POST",
+            "/v1/menu/items/prod_latte/images/upload-url",
+            Some(input),
+        )
+        .await;
+        assert_eq!(status, 400);
+    }
     assert!(seen.try_recv().is_err());
 }

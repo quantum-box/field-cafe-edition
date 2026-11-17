@@ -29,7 +29,6 @@ const isEmailLike = (value: string) => /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(va
 /** The first thing still missing, or `null` when the owner is complete. */
 export function validateOwner(owner: OwnerInput, limits: Limits): string | null {
   if (!owner.name.trim()) return 'お名前を入力してください。'
-  if (!owner.nameKana.trim()) return 'ふりがなを入力してください。'
   if (!owner.phone.trim()) return '電話番号を入力してください。'
 
   const digits = digitsOf(owner.phone).length

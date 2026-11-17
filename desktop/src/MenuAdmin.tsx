@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { ChoiceSelect } from './ChoiceSelect'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import MenuPhotoImport from './MenuPhotoImport'
+import OrderAppearanceSettings from './OrderAppearanceSettings'
+import MenuProductPhoto from './MenuProductPhoto'
+import ProductAvailabilityControl from './ProductAvailabilityControl'
+import { navigatePath, usePathname, viewPath } from './routing'
+import { matchesSearch } from './searchText'
 import {
   createMenuItem,
   deleteMenuItem,
@@ -8,15 +15,19 @@ import {
   type MenuItem,
   type MenuItemInput,
   type OptionGroupInput,
-  type ProductSelections,
+  type EditableOptionGroup,
 } from './api'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
+const UNCATEGORIZED = 'カテゴリなし'
+const categoryOf = (item: MenuItem) => item.category?.trim() || UNCATEGORIZED
+
 interface Draft {
   name: string
   description: string
-  price: number
+  /** Kept as typed so the field can be cleared; parsed on save. */
+  price: string
   category: string
   published: boolean
   optionGroups: OptionGroupInput[]
@@ -31,7 +42,7 @@ interface Draft {
 const EMPTY_DRAFT: Draft = {
   name: '',
   description: '',
-  price: 0,
+  price: '',
   category: '',
   published: true,
   optionGroups: [],
@@ -45,13 +56,12 @@ const NEW_GROUP: OptionGroupInput = {
   options: [{ name: '', priceDelta: 0 }],
 }
 
-/** What the storefront offers, as something the editor can change. */
-function draftGroups(selections: ProductSelections): OptionGroupInput[] {
-  return selections.optionGroups.map((group) => ({
-    name: group.name,
-    selectionType: group.selectionType,
-    required: group.required,
-    options: group.options.map((option) => ({ name: option.name, priceDelta: option.priceDelta })),
+/** Keep ERP IDs and fields that the editor does not change. */
+function draftGroups(groups: EditableOptionGroup[]): OptionGroupInput[] {
+  return groups.map((group) => ({
+    ...group,
+    required: group.minSelect > 0,
+    options: group.options.map((option) => ({ ...option })),
   }))
 }
 
@@ -65,13 +75,87 @@ function draftGroups(selections: ProductSelections): OptionGroupInput[] {
  * is saved once more.
  */
 export default function MenuAdmin() {
+  const pathname = usePathname()
+  const menuPath = viewPath('menu')
+  const isNew = pathname.replace(/\/+$/, '') === `${menuPath}/new`
+  const editMatch = /^(.+)\/([^/]+)\/edit\/?$/.exec(pathname)
+  const routeItemId = editMatch?.[1] === menuPath ? editMatch[2] : null
+  const isEditor = isNew || routeItemId !== null
   const [items, setItems] = useState<MenuItem[]>([])
   const [error, setError] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [uploadingPhoto, setUploadingPhoto] = useState(false)
   const [loadingChoices, setLoadingChoices] = useState(false)
+  const [choicesFailed, setChoicesFailed] = useState(false)
+  const editingRequest = useRef(0)
+  const [query, setQuery] = useState('')
+  const [activeCategory, setActiveCategory] = useState<string | null>(null)
+  const formRef = useRef<HTMLFormElement>(null)
+  const showForm = isNew || editingId !== null
+
+  const closeForm = () => {
+    editingRequest.current++
+    setLoadingChoices(false)
+    setChoicesFailed(false)
+    setEditingId(null)
+    setDraft(EMPTY_DRAFT)
+    navigatePath(menuPath)
+    setError(null)
+  }
+
+  useEffect(() => {
+    if (showForm) formRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  }, [showForm, editingId])
+
+  const categories = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const entry of items) {
+      const key = categoryOf(entry)
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return [...counts.entries()]
+  }, [items])
+
+  const groups = useMemo(() => {
+    const grouped = new Map<string, MenuItem[]>()
+    for (const entry of items) {
+      const key = categoryOf(entry)
+      if (!matchesSearch(query, entry.name, entry.description)) continue
+      grouped.set(key, [...(grouped.get(key) ?? []), entry])
+    }
+    return [...grouped.entries()]
+  }, [items, query])
+
+  // スクロール位置に合わせて、いま見ているカテゴリのチップを光らせる。
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return
+    const sections = [...document.querySelectorAll<HTMLElement>('[data-menu-category]')]
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries.filter((entry) => entry.isIntersecting)
+        if (visible.length > 0) setActiveCategory(visible[0].target.getAttribute('data-menu-category'))
+      },
+      { rootMargin: '-80px 0px -70% 0px' },
+    )
+    sections.forEach((section) => observer.observe(section))
+    return () => observer.disconnect()
+  }, [groups, isEditor])
+
+  const jumpTo = (name: string) => {
+    setActiveCategory(name)
+    document
+      .querySelector<HTMLElement>(`[data-menu-category="${CSS.escape(name)}"]`)
+      // 60件を超える一覧を滑らかに流すと数秒かかる。すぐ飛ぶ。
+      ?.scrollIntoView?.({ behavior: 'auto', block: 'start' })
+  }
+
+  const addTo = (name: string) => {
+    const category = name === UNCATEGORIZED ? '' : name
+    navigatePath(`${menuPath}/new?category=${encodeURIComponent(category)}`)
+  }
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -93,23 +177,28 @@ export default function MenuAdmin() {
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (uploadingPhoto) return
     if (!draft.name.trim()) {
       setError('メニュー名を入力してください。')
+      return
+    }
+    const price = Number(draft.price)
+    if (draft.price.trim() === '' || !Number.isInteger(price) || price < 0) {
+      setError('価格を0以上の整数で入力してください。')
       return
     }
     const groups = draft.optionGroups.map((group) => ({
       ...group,
       name: group.name.trim(),
       options: group.options
-        .map((option) => ({ name: option.name.trim(), priceDelta: Math.trunc(option.priceDelta) || 0 }))
-        .filter((option) => option.name !== ''),
+        .map((option) => ({ ...option, name: option.name.trim(), priceDelta: Math.trunc(option.priceDelta) || 0 })),
     }))
     const nameless = groups.find((group) => group.name === '')
     if (nameless) {
       setError('選択肢のグループ名を入力してください。')
       return
     }
-    const empty = groups.find((group) => group.options.length === 0)
+    const empty = groups.find((group) => group.options.length === 0 || group.options.some((option) => !option.name))
     if (empty) {
       setError(`「${empty.name}」に選択肢を1つ以上入力してください。`)
       return
@@ -119,7 +208,7 @@ export default function MenuAdmin() {
     const input: MenuItemInput = {
       name: draft.name.trim(),
       description: draft.description.trim() || null,
-      price: draft.price,
+      price,
       category: draft.category.trim() || null,
       published: draft.published,
       ...(draft.optionGroupsTouched ? { optionGroups: groups } : {}),
@@ -135,6 +224,7 @@ export default function MenuAdmin() {
       )
       setDraft(EMPTY_DRAFT)
       setEditingId(null)
+      navigatePath(menuPath)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'メニューを保存できませんでした')
     } finally {
@@ -143,32 +233,50 @@ export default function MenuAdmin() {
   }
 
   const edit = async (item: MenuItem) => {
+    const requestId = ++editingRequest.current
+    setChoicesFailed(false)
     setEditingId(item.id)
     setDraft({
       name: item.name,
       description: item.description ?? '',
-      price: item.price,
+      price: String(item.price),
       category: item.category ?? '',
       published: item.published,
       optionGroups: [],
       optionGroupsTouched: false,
     })
     setError(null)
-    // The choices come from the storefront twin; a row Field has not
-    // projected has none, and the editor starts empty either way.
-    if (!item.storefrontProductId) return
     setLoadingChoices(true)
     try {
       const selections = await fetchMenuItemSelections(item.id)
-      setDraft((current) =>
-        current.optionGroupsTouched ? current : { ...current, optionGroups: draftGroups(selections) },
-      )
+      if (requestId === editingRequest.current) {
+        setDraft((current) => ({ ...current, optionGroups: draftGroups(selections) }))
+      }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : '選択肢を取得できませんでした')
+      if (requestId === editingRequest.current) {
+        setChoicesFailed(true)
+        setError(caught instanceof Error ? caught.message : '選択肢を取得できませんでした')
+      }
     } finally {
-      setLoadingChoices(false)
+      if (requestId === editingRequest.current) setLoadingChoices(false)
     }
   }
+
+  useEffect(() => {
+    editingRequest.current++
+    setEditingId(null)
+    setDraft({ ...EMPTY_DRAFT, category: isNew ? new URLSearchParams(window.location.search).get('category') ?? '' : '' })
+    setLoadingChoices(false)
+    setChoicesFailed(false)
+    if (!routeItemId || !loaded) setError(null)
+    if (routeItemId && loaded) {
+      const item = items.find((entry) => encodeURIComponent(entry.id) === routeItemId)
+      if (item) void edit(item)
+      else setError((current) => current ?? '指定されたメニューが見つかりません。')
+    }
+    return () => { editingRequest.current++ }
+    // Initialize on navigation and initial load, preserving the draft during item updates.
+  }, [pathname, loaded])
 
   const togglePublished = async (item: MenuItem) => {
     setError(null)
@@ -187,14 +295,12 @@ export default function MenuAdmin() {
   }
 
   const remove = async (item: MenuItem) => {
+    if (!window.confirm(`「${item.name}」を削除します。元に戻せません。よろしいですか？`)) return
     setError(null)
     try {
       await deleteMenuItem(item.id)
       setItems((current) => current.filter((entry) => entry.id !== item.id))
-      if (editingId === item.id) {
-        setEditingId(null)
-        setDraft(EMPTY_DRAFT)
-      }
+      if (editingId === item.id) closeForm()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'メニューを削除できませんでした')
     }
@@ -231,12 +337,54 @@ export default function MenuAdmin() {
       <section className="page-intro">
         <div>
           <p className="section-code">Menu master</p>
-          <h1>メニュー管理</h1>
+          <h1>{isEditor ? (isNew ? 'メニューを追加' : 'メニューを編集') : 'メニュー管理'}</h1>
         </div>
-        <p>メニューは TACHYON Field の商品マスタに保存され、他のアプリからも同じ内容が見えます。</p>
+        <p>商品名・価格・写真・公開状況を管理します。</p>
       </section>
 
-      <form className="menu-form" onSubmit={save} noValidate>
+      {!isEditor && <>
+      <p className="menu-admin-note">店舗全体の注文受付は、<a href={viewPath('table-qrs')}>卓上 QR 管理で店舗を選んで停止・再開</a>できます。</p>
+
+      <div className="menu-admin-tools"><OrderAppearanceSettings />
+      <MenuPhotoImport onRegistered={() => void load()} /></div>
+
+      <div className="menu-toolbar">
+        <input
+          type="search"
+          className="menu-search"
+          placeholder="名前で探す"
+          aria-label="メニューを検索"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        {!showForm && (
+          <button type="button" className="primary-button" onClick={() => navigatePath(`${menuPath}/new`)}>
+            ＋ メニューを追加
+          </button>
+        )}
+      </div>
+      {groups.length > 1 && (
+        <nav className="menu-category-filter" aria-label="カテゴリへ移動">
+          {groups.map(([name, groupItems]) => (
+            <button
+              key={name}
+              type="button"
+              aria-current={activeCategory === name ? 'true' : undefined}
+              onClick={() => jumpTo(name)}
+            >
+              {name} <small>{groupItems.length}</small>
+            </button>
+          ))}
+        </nav>
+      )}
+
+      </>}
+
+      {isEditor && <button type="button" className="back-button" onClick={closeForm}>メニュー一覧に戻る</button>}
+      {isEditor && !showForm && error && <p className="step-error" role="alert">{error}</p>}
+
+      {showForm && (
+      <form className="menu-form" onSubmit={save} noValidate ref={formRef}>
         <h2>{editingId ? 'メニューを編集' : 'メニューを追加'}</h2>
         <div className="field-grid">
           <label className="field">
@@ -259,7 +407,8 @@ export default function MenuAdmin() {
                 min="0"
                 inputMode="numeric"
                 value={draft.price}
-                onChange={(event) => setDraft({ ...draft, price: Number(event.target.value) })}
+                placeholder="480"
+                onChange={(event) => setDraft({ ...draft, price: event.target.value })}
               />
               円
             </span>
@@ -272,7 +421,15 @@ export default function MenuAdmin() {
               value={draft.category}
               onChange={(event) => setDraft({ ...draft, category: event.target.value })}
               placeholder="ドリンク"
+              list="menu-category-options"
             />
+            <datalist id="menu-category-options">
+              {categories
+                .filter(([name]) => name !== UNCATEGORIZED)
+                .map(([name]) => (
+                  <option key={name} value={name} />
+                ))}
+            </datalist>
           </label>
           <label className="field field-wide">
             <span>
@@ -294,7 +451,15 @@ export default function MenuAdmin() {
           </label>
         </div>
 
-        <fieldset className="option-editor">
+        <MenuProductPhoto
+          key={editingId ?? 'new'}
+          item={items.find(item => item.id === editingId)}
+          disabled={saving}
+          onBusyChange={setUploadingPhoto}
+          onUploaded={saved => setItems(current => current.map(item => item.id === saved.id ? saved : item))}
+        />
+
+        <fieldset className="option-editor" disabled={loadingChoices || choicesFailed}>
           <legend>
             選択肢 <em>任意</em>
           </legend>
@@ -315,23 +480,22 @@ export default function MenuAdmin() {
                 </label>
                 <label className="field field-compact">
                   <span>選び方</span>
-                  <select
+                  <ChoiceSelect
+                    label="選び方"
                     value={group.selectionType}
-                    onChange={(event) =>
-                      updateGroup(groupIndex, {
-                        selectionType: event.target.value === 'multiple' ? 'multiple' : 'single',
-                      })
-                    }
-                  >
-                    <option value="single">1つだけ</option>
-                    <option value="multiple">いくつでも</option>
-                  </select>
+                    onChange={(value) => updateGroup(groupIndex, {
+                      selectionType: value === 'multiple' ? 'multiple' : 'single',
+                      maxSelect: value === 'multiple' ? undefined : 1,
+                      minSelect: group.required ? 1 : 0,
+                    })}
+                    options={[{ value: 'single', label: '1つだけ' }, { value: 'multiple', label: 'いくつでも' }]}
+                  />
                 </label>
                 <label className="field field-inline">
                   <input
                     type="checkbox"
                     checked={group.required}
-                    onChange={(event) => updateGroup(groupIndex, { required: event.target.checked })}
+                    onChange={(event) => updateGroup(groupIndex, { required: event.target.checked, minSelect: event.target.checked ? 1 : 0 })}
                   />
                   <span>必須</span>
                 </label>
@@ -408,34 +572,54 @@ export default function MenuAdmin() {
         )}
 
         <footer className="step-actions">
-          {editingId ? (
-            <button
-              type="button"
-              className="back-button"
-              onClick={() => {
-                setEditingId(null)
-                setDraft(EMPTY_DRAFT)
-              }}
-            >
-              編集をやめる
+          <span className="menu-form-secondary">
+            <button type="button" className="back-button" onClick={closeForm}>
+              {editingId ? '編集をやめる' : '閉じる'}
             </button>
-          ) : (
-            <span />
-          )}
-          <button type="submit" className="primary-button" disabled={saving}>
+            {editingId && (
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  const target = items.find((entry) => entry.id === editingId)
+                  if (target) void remove(target)
+                }}
+              >
+                このメニューを削除
+              </button>
+            )}
+          </span>
+          <button type="submit" className="primary-button" disabled={saving || uploadingPhoto || loadingChoices}>
             {saving ? '保存中…' : editingId ? '変更を保存する' : 'メニューに追加する'}
           </button>
         </footer>
       </form>
+      )}
 
+      {!isEditor && <>
+      {error && <p className="step-error" role="alert">{error}</p>}
       {loaded && items.length === 0 && <p className="menu-empty">登録されたメニューがありません。</p>}
 
+      {loaded && items.length > 0 && groups.length === 0 && (
+        <p className="menu-empty">条件に合うメニューがありません。</p>
+      )}
+
+      {groups.map(([groupName, groupItems]) => (
+      <section key={groupName} className="menu-admin-group" data-menu-category={groupName}>
+      <h2 className="menu-admin-group-title">
+        <span>
+          {groupName} <small>{groupItems.length}件</small>
+        </span>
+        <button type="button" className="menu-group-add" onClick={() => addTo(groupName)}>
+          ＋ {groupName}に追加
+        </button>
+      </h2>
       <ul className="menu-admin-list">
-        {items.map((item) => (
-          <li key={item.id} className={item.published ? '' : 'is-unpublished'}>
+        {groupItems.map((item) => (
+          <li key={item.id} className={[item.published ? '' : 'is-unpublished', item.imageUrls?.[0] ? 'has-photo' : ''].filter(Boolean).join(' ')}>
+            {item.imageUrls?.[0] && <img className="menu-product-image" src={item.imageUrls[0]} alt={`${item.name}の商品写真`} loading="lazy" />}
             <div className="menu-admin-body">
               <strong>{item.name}</strong>
-              {item.category && <small>{item.category}</small>}
               <em>{formatYen(item.price)}</em>
               <p className="menu-admin-flags">
                 <span className={item.published ? 'flag-on' : 'flag-off'}>
@@ -452,19 +636,27 @@ export default function MenuAdmin() {
               </p>
             </div>
             <div className="menu-admin-actions">
-              <button type="button" onClick={() => void edit(item)}>
+              {item.published && item.storefrontProductId && <ProductAvailabilityControl productId={item.storefrontProductId} productName={item.name} />}
+              <label className="menu-publish-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label={`${item.name}を公開`}
+                  checked={item.published}
+                  onChange={() => void togglePublished(item)}
+                />
+                公開
+              </label>
+              <button type="button" onClick={() => navigatePath(`${menuPath}/${encodeURIComponent(item.id)}/edit`)}>
                 編集
-              </button>
-              <button type="button" onClick={() => void togglePublished(item)}>
-                {item.published ? '非公開にする' : '公開する'}
-              </button>
-              <button type="button" className="danger" onClick={() => void remove(item)}>
-                削除
               </button>
             </div>
           </li>
         ))}
       </ul>
+      </section>
+      ))}
+      </>}
     </div>
   )
 }

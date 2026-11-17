@@ -38,6 +38,10 @@ export interface Course {
   amount: number
   title: string
   note: string
+  /** `day` until 15:00 JST, `evening` from then; the API sends only the current one. */
+  period: 'day' | 'evening'
+  /** Meal discount voucher included with the course, in yen. */
+  mealVoucherAmount: number
 }
 
 export interface Rule {
@@ -116,6 +120,8 @@ export function normalizeReceptionForm(value: unknown): ReceptionForm {
         amount: Math.max(0, integerValue(course.amount, 0)),
         title: stringValue(course.title),
         note: stringValue(course.note),
+        period: course.period === 'evening' ? ('evening' as const) : ('day' as const),
+        mealVoucherAmount: Math.max(0, integerValue(course.mealVoucherAmount, 0)),
       }
     })
     .filter((course) => course.dogCount > 0 && course.title !== '')

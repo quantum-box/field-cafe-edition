@@ -168,13 +168,14 @@ export function useSharedOrder(enabled: boolean, publicToken: string) {
     }
   }, [busy, sendOperation])
 
-  const checkout = async (customerName: string) => {
+  const checkout = async (customerName: string, expectedRevision?: number, paymentMethod: 'in_store' | 'online' = 'in_store') => {
     const current = latest.current
     if (!current || sending.current || retryOperation.current) throw new Error('カートの同期が完了するまでお待ちください。')
+    if (expectedRevision !== undefined && current.revision !== expectedRevision) throw new Error('カートが変更されました。内容を確認してから注文してください。')
     sending.current = true
     setBusy(true)
     try {
-      const order = await groupApi<unknown>('/checkout', { revision: current.revision, customerName: customerName.trim() || undefined })
+      const order = await groupApi<unknown>('/checkout', { revision: current.revision, customerName: customerName.trim() || undefined, paymentMethod })
       accept(await groupApi<GroupSnapshot>())
       return normalizeFieldOrder(order, customerName || null)
     } finally { sending.current = false; setBusy(false) }

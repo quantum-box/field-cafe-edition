@@ -32,3 +32,38 @@ it('prevents mutations while a shared operation is pending', () => {
   expect(screen.getByRole('button', { name: 'カフェラテを1つ追加' })).toBeDisabled()
   expect(screen.getByRole('button', { name: 'カフェラテを1つ減らす' })).toBeDisabled()
 })
+
+it('shows a sold-out product and prevents adding it while allowing removal', () => {
+  const unavailable = [{ ...groups[0], items: [{ ...groups[0].items[0], orderable: false }] }]
+  render(<MenuStep {...props} groups={unavailable} cart={changeLineQuantity({}, 'coffee', 1)} />)
+  expect(screen.getByText('売切れ')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'カフェラテを1つ追加' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'カフェラテを1つ減らす' })).toBeEnabled()
+})
+
+it('shows the product photo alongside its name and price', () => {
+  const photographed = [{ ...groups[0], items: [{ ...groups[0].items[0], imageUrls: ['https://field.example/photo'] }] }]
+  render(<MenuStep {...props} groups={photographed} />)
+  expect(screen.getByRole('img', { name: 'カフェラテ' })).toHaveAttribute('src', 'https://field.example/photo')
+  expect(screen.getByRole('button', { name: 'カフェラテを1つ追加' })).toBeEnabled()
+})
+
+it('matches hiragana queries and clears filters without changing the cart', () => {
+  render(<MenuStep {...props} />)
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'らて' } })
+  expect(screen.getByRole('heading', { name: 'カフェラテ' })).toBeInTheDocument()
+  expect(screen.queryByRole('heading', { name: 'チーズケーキ' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '条件をクリア' }))
+  expect(screen.getByRole('heading', { name: 'チーズケーキ' })).toBeInTheDocument()
+})
+
+it('applies server appearance changes and ignores old device preferences', () => {
+  localStorage.setItem('field-cafe.order-appearance.v1', JSON.stringify({ layout: 'large', palette: 'blue' }))
+  const { container, rerender } = render(<MenuStep {...props} appearance={{ layout: 'cards', palette: 'forest' }} />)
+  expect(container.querySelector('.menu-browser')).toHaveAttribute('data-design', 'a')
+  rerender(<MenuStep {...props} appearance={{ layout: 'list', palette: 'standard' }} />)
+  expect(container.querySelector('.menu-browser')).toHaveAttribute('data-design', 'b')
+  expect(screen.queryByText('デザイン')).not.toBeInTheDocument()
+  expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
+  localStorage.clear()
+})

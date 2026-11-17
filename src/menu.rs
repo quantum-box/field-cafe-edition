@@ -13,7 +13,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     field::{yen_from_nanodollar, MenuItem, MenuItemInput, ProductSelections, StorefrontProduct},
@@ -43,12 +43,78 @@ pub struct MenuEntryResponse {
     /// Whole yen.
     pub price: i64,
     pub category_id: Option<String>,
+    /// False when Field counts this item's stock and none is left. The order
+    /// screens show it as 在庫切れ and do not let it be added.
+    pub orderable: bool,
+    pub image_urls: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MenuItemListResponse {
     pub items: Vec<MenuItemResponse>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProductAvailability {
+    pub sold_out: bool,
+}
+
+fn product_availability_path(product_id: &str) -> Result<String, ApiError> {
+    if !product_id.starts_with("pd_")
+        || product_id.len() > 34
+        || !product_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(ApiError::bad_request("商品 ID が正しくありません。"));
+    }
+    Ok(format!(
+        "/v1/field/order-entry-points/products/{product_id}/availability"
+    ))
+}
+
+pub async fn get_product_availability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(product_id): Path<String>,
+) -> Result<Json<ProductAvailability>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let path = product_availability_path(&product_id)?;
+    let body: serde_json::Value = state
+        .field
+        .request(reqwest::Method::GET, &path, credentials.as_field(), None)
+        .await?;
+    let sold_out = body
+        .get("sold_out")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| ApiError::bad_gateway("商品状態を読み取れませんでした。"))?;
+    Ok(Json(ProductAvailability { sold_out }))
+}
+
+pub async fn put_product_availability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(product_id): Path<String>,
+    Json(body): Json<ProductAvailability>,
+) -> Result<Json<ProductAvailability>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let path = product_availability_path(&product_id)?;
+    let value: serde_json::Value = state
+        .field
+        .request(
+            reqwest::Method::PUT,
+            &path,
+            credentials.as_field(),
+            Some(serde_json::json!({"sold_out": body.sold_out})),
+        )
+        .await?;
+    let sold_out = value
+        .get("sold_out")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| ApiError::bad_gateway("商品状態を読み取れませんでした。"))?;
+    Ok(Json(ProductAvailability { sold_out }))
 }
 
 #[derive(Debug, Serialize)]
@@ -67,14 +133,13 @@ pub struct MenuItemResponse {
     /// The storefront product this row is sold as, once Field has projected
     /// it. The id the order screens use.
     pub storefront_product_id: Option<String>,
+    pub image_urls: Vec<String>,
 }
 
 /// The choices one product offers, priced in whole yen for the screens.
 ///
-/// One shape for both readers: the order screens ask by storefront id, the
-/// menu screen by master row. Ids here are storefront ids — the ones a cart
-/// sends back — because Field has no route that reads the master's own
-/// (see the Field-side issue in the task document).
+/// The order screen uses storefront IDs, which a cart sends back. The menu
+/// editor reads ERP identities separately.
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectionsResponse {
@@ -134,6 +199,18 @@ pub async fn get_menu_with_credentials(
     )
     .await;
     let products = products?;
+    // 在庫が読めなくてもメニューは出す。断られたときは注文時のエラーで分かる。
+    let orderability = match state
+        .field
+        .storefront_orderability(credentials.as_field())
+        .await
+    {
+        Ok(map) => map,
+        Err(error) => {
+            tracing::warn!(%error, "could not read storefront stock; showing every item as orderable");
+            Default::default()
+        }
+    };
     let mut categories = categories?;
     categories.sort_by_key(|category| category.sort_order);
 
@@ -148,11 +225,13 @@ pub async fn get_menu_with_credentials(
         items: products
             .into_iter()
             .map(|product| MenuEntryResponse {
+                orderable: orderability.get(&product.id).copied().unwrap_or(true),
                 name: storefront_display_name(&product).to_owned(),
                 id: product.id,
                 description: product.description,
                 price: product.list_price,
                 category_id: product.category_id,
+                image_urls: displayable_image_urls(product.image_ids),
             })
             .collect(),
     }))
@@ -185,27 +264,19 @@ pub async fn list_menu_items(
     }))
 }
 
-/// The choices a master row currently offers, read back through its
-/// storefront twin. A row Field has not projected yet has none to show.
+/// Read editable ERP choices; storefront IDs cannot be used for updates.
 pub async fn get_menu_item_selections(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(item_id): Path<String>,
-) -> Result<Json<SelectionsResponse>, ApiError> {
+) -> Result<Json<Vec<crate::field::EditableOptionGroup>>, ApiError> {
     let credentials = resolve_credentials(&state, &headers).await?;
-    let item = state
-        .field
-        .get_menu_item(credentials.as_field(), &item_id)
-        .await?;
-    let Some(storefront_id) = item.storefront_product_id.as_deref() else {
-        return Ok(Json(SelectionsResponse::default()));
-    };
-    let selections = state
-        .field
-        .get_product_selections(credentials.as_field(), storefront_id)
-        .await?;
-
-    Ok(Json(into_selections_response(selections)))
+    Ok(Json(
+        state
+            .field
+            .get_menu_option_groups(credentials.as_field(), &item_id)
+            .await?,
+    ))
 }
 
 pub async fn create_menu_item(
@@ -221,6 +292,136 @@ pub async fn create_menu_item(
         .await?;
 
     Ok((StatusCode::CREATED, Json(into_menu_item_response(item))))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImageUploadRequest {
+    content_type: String,
+    size: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageUploadResponse {
+    upload_url: String,
+    storage_key: String,
+    expires_at: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImageConfirmRequest {
+    storage_key: String,
+}
+
+fn image_path(item_id: &str, action: &str) -> Result<String, ApiError> {
+    if !item_id.starts_with("prod_")
+        || item_id.len() > 100
+        || !item_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(ApiError::bad_request("メニューを選び直してください。"));
+    }
+    Ok(format!("/v1/order/products/{item_id}/images/{action}"))
+}
+
+pub async fn create_image_upload_url(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(item_id): Path<String>,
+    Json(input): Json<ImageUploadRequest>,
+) -> Result<Json<ImageUploadResponse>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let path = image_path(&item_id, "upload-url")?;
+    if !matches!(
+        input.content_type.as_str(),
+        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+    ) || input.size == 0
+        || input.size > MENU_PHOTO_MAX_BYTES as u64
+    {
+        return Err(ApiError::bad_request(
+            "写真は10MB以下のJPEG・PNG・WebP・GIFを選んでください。",
+        ));
+    }
+    let response = state
+        .field
+        .request(
+            reqwest::Method::POST,
+            &path,
+            credentials.as_field(),
+            Some(serde_json::json!({"contentType": input.content_type, "size": input.size})),
+        )
+        .await?;
+    Ok(Json(response))
+}
+
+pub async fn confirm_image_upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(item_id): Path<String>,
+    Json(input): Json<ImageConfirmRequest>,
+) -> Result<Json<MenuItemResponse>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let path = image_path(&item_id, "confirm")?;
+    let item = state
+        .field
+        .request(
+            reqwest::Method::POST,
+            &path,
+            credentials.as_field(),
+            Some(serde_json::json!({"storageKey": input.storage_key, "primary": true})),
+        )
+        .await?;
+    Ok(Json(into_menu_item_response(item)))
+}
+
+/// Photos larger than this are refused before Field is asked; the console
+/// downscales before sending, so only an unprocessed upload gets near it.
+pub const MENU_PHOTO_MAX_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Serialize)]
+pub struct ExtractedMenuResponse {
+    pub candidates: Vec<crate::field::ExtractedMenuItem>,
+}
+
+/// `POST /v1/menu/extract`: the raw image is the body, its type the
+/// `Content-Type`. Nothing is written; the candidates come back for review.
+pub async fn extract_menu_items(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<ExtractedMenuResponse>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+    if !matches!(
+        content_type.as_str(),
+        "image/jpeg" | "image/png" | "image/webp" | "image/heic"
+    ) {
+        return Err(ApiError::bad_request(
+            "写真は JPEG・PNG・WebP・HEIC で送ってください",
+        ));
+    }
+    if body.is_empty() {
+        return Err(ApiError::bad_request("写真が空です"));
+    }
+    let candidates = state
+        .field
+        .extract_menu_items(credentials.as_field(), body.to_vec(), &content_type)
+        .await?;
+    Ok(Json(ExtractedMenuResponse { candidates }))
 }
 
 pub async fn update_menu_item(
@@ -295,6 +496,19 @@ fn validate(input: &MenuItemInput) -> Result<(), ApiError> {
     Ok(())
 }
 
+fn displayable_image_urls(urls: Vec<String>) -> Vec<String> {
+    urls.into_iter()
+        .filter(|value| {
+            reqwest::Url::parse(value).is_ok_and(|url| {
+                matches!(url.scheme(), "https" | "http")
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+        })
+        .collect()
+}
+
 fn into_menu_item_response(item: MenuItem) -> MenuItemResponse {
     let published = item.status.eq_ignore_ascii_case("ACTIVE")
         && item.publication_status.eq_ignore_ascii_case("PUBLIC");
@@ -307,6 +521,7 @@ fn into_menu_item_response(item: MenuItem) -> MenuItemResponse {
         price: item.list_price,
         category: item.category,
         storefront_product_id: item.storefront_product_id,
+        image_urls: displayable_image_urls(item.image_urls),
     }
 }
 
@@ -376,6 +591,7 @@ mod tests {
             list_price: 480,
             publication_name: None,
             category_id: None,
+            image_ids: Vec::new(),
         }
     }
 
@@ -394,6 +610,7 @@ mod tests {
             status: status.to_owned(),
             publication_status: publication_status.to_owned(),
             storefront_product_id: storefront_product_id.map(str::to_owned),
+            image_urls: Vec::new(),
         }
     }
 
@@ -467,8 +684,10 @@ mod tests {
                 .map(|option| OptionInput {
                     name: option.to_owned(),
                     price_delta: 0,
+                    ..Default::default()
                 })
                 .collect(),
+            ..Default::default()
         };
 
         assert!(validate(&input(
@@ -552,5 +771,51 @@ mod tests {
         assert_eq!(response.option_groups[0].options[0].name, "牛乳");
         assert_eq!(response.option_groups[0].options[1].price_delta, 80);
         assert_eq!(response.option_groups[1].options[0].price_delta, 50);
+    }
+}
+
+#[cfg(test)]
+mod photo_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_image_ids_do_not_become_broken_photo_urls() {
+        assert_eq!(
+            displayable_image_urls(vec![
+                "img_legacy".into(),
+                "https://field.example/photo".into(),
+                "javascript:alert(1)".into()
+            ]),
+            vec!["https://field.example/photo"]
+        );
+    }
+
+    #[tokio::test]
+    async fn product_photo_routes_require_a_signed_in_caller() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let state = AppState::new(
+            crate::config::RuntimeConfig::default(),
+            crate::field::FieldClient::new("http://127.0.0.1:1".into()).unwrap(),
+            crate::auth::TachyonAuth::new("http://127.0.0.1:1".into()).unwrap(),
+            crate::db::lazy("mysql://root@127.0.0.1:1/field_cafe").unwrap(),
+        );
+        for (action, body) in [
+            ("upload-url", r#"{"contentType":"image/jpeg","size":5}"#),
+            ("confirm", r#"{"storageKey":"test"}"#),
+        ] {
+            let response = crate::app(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/v1/menu/items/prod_latte/images/{action}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
     }
 }

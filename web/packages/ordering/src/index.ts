@@ -7,6 +7,7 @@ export interface OrderEntryPoint {
   idleTimeoutSecs: number
   idleWarningSecs: number
   sessionTtlSecs: number
+  orderingStatus?: 'open' | 'paused' | 'outside_hours' | 'unconfigured' | 'unavailable' | 'unmanaged'
 }
 
 export interface MenuCategory {
@@ -15,14 +16,18 @@ export interface MenuCategory {
 }
 
 export interface MenuItem {
+  imageUrls?: string[]
   id: string
   name: string
   description: string | null
   price: number
   categoryId: string | null
+  /** Explicit false means the current stock cannot be ordered. */
+  orderable?: boolean
 }
 
 export interface Menu {
+  appearance?: { layout: 'cards' | 'list' | 'categories' | 'large'; palette: 'standard' | 'warm' | 'forest' | 'blue' }
   categories: MenuCategory[]
   items: MenuItem[]
 }
@@ -79,8 +84,10 @@ export interface OrderItem {
 
 export interface Order {
   orderId: string
+  orderNumber?: string
   status: string
   paymentStatus: string
+  checkoutUrl?: string | null
   customerName: string | null
   totalAmount: number
   placedAt: string
@@ -97,6 +104,7 @@ export interface PlaceOrderLine {
 
 export interface PlaceOrderInput {
   idempotencyKey: string
+  paymentMethod?: 'in_store' | 'online'
   customerName?: string
   items: PlaceOrderLine[]
 }

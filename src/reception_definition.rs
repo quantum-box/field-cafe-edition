@@ -42,6 +42,7 @@ pub struct CustomField {
 pub struct ReceptionDefinition {
     pub reception_fields: Vec<ReceptionField>,
     pub custom_field_definitions: Vec<CustomField>,
+    pub membership_plans: Vec<crate::field::MembershipPlan>,
 }
 
 #[derive(Deserialize)]
@@ -83,9 +84,19 @@ pub async fn load(
         .collect();
     custom_field_definitions
         .sort_by(|a, b| (a.sort_order, &a.field_key).cmp(&(b.sort_order, &b.field_key)));
+    let plans_enabled = fields
+        .items
+        .iter()
+        .any(|field| field.enabled && field.field_key == "plan");
+    let membership_plans = if plans_enabled {
+        field.membership_plans(credentials).await?
+    } else {
+        Vec::new()
+    };
     Ok(ReceptionDefinition {
         reception_fields: fields.items,
         custom_field_definitions,
+        membership_plans,
     })
 }
 
@@ -97,11 +108,6 @@ impl ReceptionDefinition {
             .any(|f| f.field_key == "subject_name" && f.enabled)
         {
             return Err("Fieldの受付項目で愛犬の対象欄を有効にしてください。ドッグラン受付には愛犬名が必要です。".into());
-        }
-        for f in &self.reception_fields {
-            if f.enabled && f.required && matches!(f.field_key.as_str(), "plan" | "credential") {
-                return Err(format!("「{}」の登録はFieldの会員受付で行ってください。このドッグラン受付では会員プラン・証明書の登録に対応していません。", f.label));
-            }
         }
         for f in &self.custom_field_definitions {
             if !matches!(
@@ -325,11 +331,20 @@ pub async fn save_existing_answers(
                 .await?;
         }
     }
-    for dog in &reception.dogs {
+    for (index, dog) in reception.dogs.iter().enumerate() {
+        let selected_id = reception
+            .confirmed_subject_ids
+            .as_ref()
+            .and_then(|choices| choices.get(index))
+            .and_then(Option::as_deref);
         if let Some(subject) = subjects.iter().find(|s| {
             !s.archived
                 && s.subject_type == "dog"
-                && crate::receptions::name_key(&s.name) == crate::receptions::name_key(&dog.name)
+                && if reception.confirmed_subject_ids.is_some() {
+                    selected_id == Some(s.id.as_str())
+                } else {
+                    crate::receptions::name_key(&s.name) == crate::receptions::name_key(&dog.name)
+                }
         }) {
             merge_values(
                 &state.field,
@@ -435,7 +450,7 @@ mod tests {
             "confirmedRules":["vaccination","health","supervision","manners"]
         }))
         .unwrap();
-        let reception = crate::receptions::validate_dynamic(request).unwrap();
+        let reception = crate::receptions::validate_dynamic(request, crate::clock::now()).unwrap();
         let mut definition = ReceptionDefinition {
             reception_fields: vec![ReceptionField {
                 field_key: "subject_name".into(),
@@ -444,6 +459,7 @@ mod tests {
                 label: "愛犬名".into(),
             }],
             custom_field_definitions: vec![],
+            membership_plans: vec![],
         };
         assert!(definition.validate(&reception).is_ok());
         definition.reception_fields.push(ReceptionField {

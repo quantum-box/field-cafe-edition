@@ -32,6 +32,9 @@ pub struct AppState {
     pub pool: Db,
     /// 匿名の事前受付経路が使う、店舗ごとの屋号キャッシュと書き込み予算（ADR-0004）。
     pub public_reception: PublicReceptionGuard,
+    /// A recovery holds a lock connection while making Field calls and needs a
+    /// second DB connection to persist. Bound concurrent recoveries per pool.
+    pub(crate) pre_reception_recovery_limit: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -42,6 +45,7 @@ impl AppState {
             auth,
             pool,
             public_reception: PublicReceptionGuard::default(),
+            pre_reception_recovery_limit: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
 }
@@ -92,7 +96,10 @@ pub async fn resolve_credentials(
     Ok(CallerCredentials {
         authorization: claim.authorization,
         operator_id: tenant.as_str().to_owned(),
-        platform_id: state.config.platform_id.clone(),
+        platform_id: tenant
+            .platform_id()
+            .map(str::to_owned)
+            .or_else(|| state.config.platform_id.clone()),
     })
 }
 
@@ -100,6 +107,8 @@ pub async fn resolve_credentials(
 struct ErrorBody {
     error: &'static str,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stock: Option<StockShortage>,
 }
 
 /// 来場者が読むのは店頭端末の画面なので、`message` は必ず日本語にする。
@@ -110,6 +119,17 @@ pub struct ApiError {
     code: &'static str,
     message: String,
     source: Option<anyhow::Error>,
+    /// 在庫切れのとき、どの商品が足りないか（画面が商品名を出し、売切れ表示にする）。
+    stock: Option<StockShortage>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StockShortage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+    pub available: i64,
+    pub requested: i64,
 }
 
 impl ApiError {
@@ -119,6 +139,7 @@ impl ApiError {
             code: "invalid_request",
             message: message.into(),
             source: None,
+            stock: None,
         }
     }
 
@@ -129,6 +150,7 @@ impl ApiError {
             code: "invalid_reception",
             message: message.into(),
             source: None,
+            stock: None,
         }
     }
 
@@ -138,6 +160,7 @@ impl ApiError {
             code: "not_found",
             message: message.into(),
             source: None,
+            stock: None,
         }
     }
 
@@ -147,6 +170,7 @@ impl ApiError {
             code: "unauthorized",
             message: message.into(),
             source: None,
+            stock: None,
         }
     }
 
@@ -156,6 +180,7 @@ impl ApiError {
             code: "forbidden",
             message: message.into(),
             source: None,
+            stock: None,
         }
     }
 
@@ -165,7 +190,35 @@ impl ApiError {
             code: "expired",
             message: message.into(),
             source: None,
+            stock: None,
         }
+    }
+
+    /// Field が「在庫が足りない」と断ったとき。英語の生のメッセージは出さない。
+    pub fn out_of_stock(shortage: StockShortage) -> Self {
+        let message = if shortage.available <= 0 {
+            "在庫切れの商品があります。カートから外してから注文してください。".to_owned()
+        } else {
+            format!(
+                "在庫が足りない商品があります（残り{}点）。数量を減らしてから注文してください。",
+                shortage.available
+            )
+        };
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "out_of_stock",
+            message,
+            source: None,
+            stock: Some(shortage),
+        }
+    }
+
+    /// 在庫切れの商品がどれかを添える。
+    pub fn for_product(mut self, product_id: &str) -> Self {
+        if let Some(stock) = self.stock.as_mut() {
+            stock.product_id = Some(product_id.to_owned());
+        }
+        self
     }
 
     pub fn conflict(message: impl Into<String>) -> Self {
@@ -174,6 +227,7 @@ impl ApiError {
             code: "conflict",
             message: message.into(),
             source: None,
+            stock: None,
         }
     }
 
@@ -185,6 +239,7 @@ impl ApiError {
             code: "upstream_unavailable",
             message: message.into(),
             source: None,
+            stock: None,
         }
     }
 
@@ -199,6 +254,7 @@ impl ApiError {
             code: "rate_limited",
             message: message.into(),
             source: None,
+            stock: None,
         }
     }
 
@@ -208,6 +264,7 @@ impl ApiError {
             code: "internal_error",
             message: "サーバ側で問題が発生しました。しばらくしてからもう一度お試しください。"
                 .to_owned(),
+            stock: None,
             source: Some(source.into()),
         }
     }
@@ -226,6 +283,7 @@ impl ApiError {
             code: "field_not_configured",
             message: message.into(),
             source: None,
+            stock: None,
         }
     }
 }
@@ -238,11 +296,15 @@ impl From<sqlx::Error> for ApiError {
 
 impl From<FieldError> for ApiError {
     fn from(error: FieldError) -> Self {
+        if let Some(shortage) = stock_shortage(&error) {
+            return Self::out_of_stock(shortage);
+        }
         let (status, code) = match &error {
             FieldError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "field_unauthorized"),
             FieldError::Forbidden(_) => (StatusCode::FORBIDDEN, "field_forbidden"),
             FieldError::NotFound(_) => (StatusCode::NOT_FOUND, "field_not_found"),
             FieldError::BadRequest(_) => (StatusCode::BAD_REQUEST, "field_rejected_request"),
+            FieldError::Conflict(_) => (StatusCode::CONFLICT, "field_conflict"),
             FieldError::Transport(_) => (StatusCode::BAD_GATEWAY, "field_unavailable"),
         };
 
@@ -251,6 +313,7 @@ impl From<FieldError> for ApiError {
             code,
             message: error.to_string(),
             source: None,
+            stock: None,
         }
     }
 }
@@ -272,6 +335,7 @@ impl IntoResponse for ApiError {
             Json(ErrorBody {
                 error: self.code,
                 message: self.message,
+                stock: self.stock,
             }),
         )
             .into_response()
@@ -358,5 +422,92 @@ mod tests {
         );
 
         assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+    }
+}
+
+/// `Insufficient stock: available=0, requested=1` を読み取る。Field の commerce が
+/// 在庫で断るときの文言（`packages/commerce/src/infrastructure/cart_inventory.rs`）。
+pub fn stock_shortage(error: &FieldError) -> Option<StockShortage> {
+    let (FieldError::BadRequest(message) | FieldError::Conflict(message)) = error else {
+        return None;
+    };
+    let rest = &message[message.find("Insufficient stock")?..];
+    let number = |key: &str| -> Option<i64> {
+        let start = rest.find(key)? + key.len();
+        let digits: String = rest[start..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '-')
+            .collect();
+        digits.parse().ok()
+    };
+    Some(StockShortage {
+        product_id: None,
+        available: number("available=")?,
+        requested: number("requested=")?,
+    })
+}
+
+#[cfg(test)]
+mod stock_tests {
+    use super::*;
+
+    #[test]
+    fn reads_fields_insufficient_stock_message() {
+        let error = FieldError::BadRequest(
+            "BadRequest: Insufficient stock: available=0, requested=1".to_owned(),
+        );
+        let shortage = stock_shortage(&error).unwrap();
+        assert_eq!((shortage.available, shortage.requested), (0, 1));
+        let api = ApiError::from(error).for_product("pd_cola");
+        assert_eq!(api.code, "out_of_stock");
+        assert_eq!(api.status, StatusCode::CONFLICT);
+        assert!(api.message.contains("在庫切れ"));
+        assert_eq!(api.stock.unwrap().product_id.as_deref(), Some("pd_cola"));
+    }
+
+    #[test]
+    fn leaves_other_rejections_alone() {
+        assert!(stock_shortage(&FieldError::BadRequest("Invalid coupon".to_owned())).is_none());
+    }
+}
+
+#[cfg(test)]
+mod platform_scope_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn uses_the_verified_tenants_platform_instead_of_the_deployment_default() {
+        use axum::{routing::get, Json, Router};
+        let tenant = "tn_01m71nq0zj85m6gjgefbfj46se";
+        let platform = "tn_01hjryxysgey07h5jz5wagqj0m";
+        let router = Router::new().route(
+            "/v1/auth/operators/by-user",
+            get(move || async move {
+                Json(serde_json::json!([{"id":tenant,"name":"Demo","platformId":platform}]))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let config = crate::config::RuntimeConfig {
+            platform_id: Some("tn_01hjjn348rn3t49zz6hvmfq67p".into()),
+            ..Default::default()
+        };
+        let state = AppState::new(
+            config,
+            crate::field::FieldClient::new("http://127.0.0.1:1".into()).unwrap(),
+            crate::auth::TachyonAuth::new(format!("http://{address}")).unwrap(),
+            crate::db::lazy("mysql://root@127.0.0.1:1/field_cafe").unwrap(),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer test-user".parse().unwrap());
+        headers.insert("x-operator-id", tenant.parse().unwrap());
+        for _ in 0..2 {
+            let credentials = resolve_credentials(&state, &headers).await.unwrap();
+            assert_eq!(credentials.as_field().operator_id, tenant);
+            assert_eq!(credentials.as_field().platform_id, Some(platform));
+            assert_eq!(credentials.as_field().authorization, "Bearer test-user");
+        }
+        server.abort();
     }
 }

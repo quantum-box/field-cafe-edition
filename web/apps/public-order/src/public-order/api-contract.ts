@@ -23,6 +23,7 @@ export type {
 
 export interface BootstrapData {
   realtime?: boolean
+  visitEnded?: boolean
   entry: OrderEntryPoint
 }
 
@@ -66,11 +67,15 @@ export function normalizeEntry(value: unknown): OrderEntryPoint {
   const object = objectValue(outer.entry ?? outer.data ?? value)
   const rawMode = stringValue(pick(object, 'entryMode', 'entry_mode', 'mode'), 'qr')
   const entryMode: EntryMode = rawMode === 'kiosk' || rawMode === 'staff' ? rawMode : 'qr'
+  const status = pick(object, 'orderingStatus', 'ordering_status')
+  const orderingStatus = typeof status === 'string' && ['open', 'paused', 'outside_hours', 'unconfigured', 'unavailable', 'unmanaged'].includes(status)
+    ? status as NonNullable<OrderEntryPoint['orderingStatus']> : undefined
 
   return {
     storeName: stringValue(pick(object, 'storeName', 'store_name', 'name'), 'Field Cafe'),
     tableName: nullableString(pick(object, 'tableName', 'table_name')),
     entryMode,
+    ...(orderingStatus ? { orderingStatus } : {}),
     idleTimeoutSecs: Math.max(
       1,
       integerValue(pick(object, 'idleTimeoutSecs', 'idle_timeout_secs'), 90),
@@ -102,10 +107,15 @@ export function normalizeMenu(value: unknown): Menu {
   const items = arrayValue(object.items)
     .map((item) => {
       const product = objectValue(item)
+      const images = pick(product, 'imageUrls', 'image_urls', 'image_ids')
       return {
         id: stringValue(pick(product, 'id', 'productId', 'product_id')),
         name: stringValue(pick(product, 'name', 'title')),
         description: nullableString(pick(product, 'description', 'detail')),
+        ...(Array.isArray(images) ? {
+          imageUrls: images.filter((url): url is string =>
+            typeof url === 'string' && /^https?:\/\//.test(url)),
+        } : {}),
         price: Math.max(0, integerValue(pick(product, 'price', 'amount'), 0)),
         categoryId: nullableString(pick(product, 'categoryId', 'category_id')),
       }
@@ -139,6 +149,7 @@ export function normalizeOrder(value: unknown): Order {
 
   return {
     orderId: stringValue(pick(object, 'orderId', 'order_id', 'id')),
+    ...(nullableString(pick(object, 'orderNumber', 'order_number')) ? { orderNumber: nullableString(pick(object, 'orderNumber', 'order_number')) as string } : {}),
     status: stringValue(object.status, 'placed'),
     paymentStatus: stringValue(pick(object, 'paymentStatus', 'payment_status'), 'unpaid'),
     customerName: nullableString(pick(object, 'customerName', 'customer_name')),

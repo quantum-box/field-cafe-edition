@@ -32,6 +32,9 @@ const CARTS_PATH: &str = "/v1/storekit/carts";
 const CHECKOUT_PATH: &str = "/v1/storekit/checkout_sessions";
 const ORDERS_PATH: &str = "/v1/storekit/orders";
 const MENU_ITEMS_PATH: &str = "/v1/order/products";
+const MENU_OCR_PATH: &str = "/v1/field/ocr/product/draft";
+/// A vision read of a whole menu board takes far longer than a CRUD call.
+const OCR_TIMEOUT: Duration = Duration::from_secs(120);
 const CUSTOMERS_PATH: &str = "/v1/storekit/customers";
 /// The public storefront profile. Anonymous, keyed by the tenant in the path;
 /// the same shape Field's own public membership registration relies on.
@@ -79,6 +82,8 @@ pub enum FieldError {
     NotFound(String),
     #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
+    Conflict(String),
     /// Field was reachable but unhappy, or was not reachable at all.
     #[error("{0}")]
     Transport(String),
@@ -92,6 +97,7 @@ impl FieldError {
             StatusCode::UNAUTHORIZED => Self::Unauthorized(detail),
             StatusCode::FORBIDDEN => Self::Forbidden(detail),
             StatusCode::NOT_FOUND => Self::NotFound(detail),
+            StatusCode::CONFLICT => Self::Conflict(detail),
             status if status.is_client_error() => Self::BadRequest(detail),
             _ => Self::Transport(detail),
         }
@@ -128,6 +134,29 @@ impl FieldClient {
         let list: StoreKitList<StorefrontProduct> =
             self.request(Method::GET, &path, credentials, None).await?;
         Ok(list.items)
+    }
+
+    /// Whether each storefront product can be ordered right now, by id.
+    ///
+    /// Only Field's public storefront listing publishes this: `orderable` is
+    /// false when the product counts stock and has none left. The staff
+    /// listing above carries no stock at all, which is why an empty item used
+    /// to look orderable until checkout refused it.
+    pub async fn storefront_orderability(
+        &self,
+        credentials: FieldCredentials<'_>,
+    ) -> Result<std::collections::HashMap<String, bool>, FieldError> {
+        let path = format!(
+            "/v1/public/storefront/{}/products?limit=100&offset=0",
+            credentials.operator_id
+        );
+        let list: StoreKitList<StorefrontOrderability> =
+            self.request(Method::GET, &path, credentials, None).await?;
+        Ok(list
+            .items
+            .into_iter()
+            .map(|item| (item.id, item.orderable))
+            .collect())
     }
 
     pub async fn list_categories(
@@ -181,17 +210,35 @@ impl FieldClient {
         credentials: FieldCredentials<'_>,
         input: &CheckoutInput<'_>,
     ) -> Result<Order, FieldError> {
-        let body = json!({
+        let mut body = json!({
             "cart_id": input.cart_id,
             // The cafe takes payment at the counter, so no payment provider is
             // involved and the order is placed straight away.
             "payment_method": "in_store",
-            "fulfillment_method": "pickup",
+            "fulfillment_method": input.fulfillment_method,
+            "order_entry_mode": input.order_entry_mode,
             "sales_channel": "physical_store",
             "sales_channel_detail": input.sales_channel_detail,
             "table_number": input.table_number,
             "customer_name": input.customer_name,
         });
+        if let Some(customer_id) = input.customer_id {
+            body["customer_id"] = json!(customer_id);
+        }
+        if let Some(coupon_code) = input.coupon_code {
+            body["coupon_code"] = json!(coupon_code);
+        }
+        if !input.guest_counts.is_empty() {
+            body["guest_counts"] = json!(input
+                .guest_counts
+                .iter()
+                .map(|entry| json!({
+                    "gender": entry.gender,
+                    "age_band": entry.age_band,
+                    "count": entry.count,
+                }))
+                .collect::<Vec<_>>());
+        }
         self.request(Method::POST, CHECKOUT_PATH, credentials, Some(body))
             .await
     }
@@ -218,6 +265,31 @@ impl FieldClient {
             )
             .await?;
         Ok(list.items)
+    }
+
+    pub async fn all_counter_orders(
+        &self,
+        credentials: FieldCredentials<'_>,
+    ) -> Result<Vec<Order>, FieldError> {
+        let mut orders = Vec::new();
+        for offset in (0..10_000).step_by(100) {
+            let page: StoreKitList<Order> = self
+                .request(
+                    Method::GET,
+                    &format!("{ORDERS_PATH}?limit=100&offset={offset}"),
+                    credentials,
+                    None,
+                )
+                .await?;
+            let done = page.has_more == Some(false) || page.items.len() < 100;
+            orders.extend(page.items);
+            if done {
+                return Ok(orders);
+            }
+        }
+        Err(FieldError::BadRequest(
+            "注文が10,000件を超えるため一覧を表示できません。注文IDを指定してください。".into(),
+        ))
     }
 
     pub async fn get_order(
@@ -266,6 +338,20 @@ impl FieldClient {
     ) -> Result<MenuItem, FieldError> {
         let path = format!("{MENU_ITEMS_PATH}/{item_id}");
         self.request(Method::GET, &path, credentials, None).await
+    }
+
+    pub async fn get_menu_option_groups(
+        &self,
+        credentials: FieldCredentials<'_>,
+        item_id: &str,
+    ) -> Result<Vec<EditableOptionGroup>, FieldError> {
+        self.request(
+            Method::GET,
+            &format!("{MENU_ITEMS_PATH}/{item_id}/option-groups"),
+            credentials,
+            None,
+        )
+        .await
     }
 
     pub async fn create_menu_item(
@@ -341,6 +427,22 @@ impl FieldClient {
             .request(Method::GET, &customers_path(&query), credentials, None)
             .await?;
         Ok(list.items)
+    }
+
+    /// A page for identity matching. Missing pagination metadata is an error:
+    /// treating a truncated candidate list as complete can merge two people.
+    pub async fn customer_candidates_page(
+        &self,
+        credentials: FieldCredentials<'_>,
+        query: CustomerQuery<'_>,
+    ) -> Result<(Vec<Customer>, bool), FieldError> {
+        let list: StoreKitList<Customer> = self
+            .request(Method::GET, &customers_path(&query), credentials, None)
+            .await?;
+        let has_more = list.has_more.ok_or_else(|| {
+            FieldError::Transport("顧客候補の続きがあるか確認できません。".into())
+        })?;
+        Ok((list.items, has_more))
     }
 
     pub async fn get_customer(
@@ -460,11 +562,80 @@ impl FieldClient {
         credentials: FieldCredentials<'_>,
         body: Option<Value>,
     ) -> Result<T, FieldError> {
+        let mut request = self.authorized(method, path, credentials, UPSTREAM_TIMEOUT);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        Self::send(request).await
+    }
+
+    /// Reads a photographed menu board or paper menu through Field's vision
+    /// OCR. The model and its API key live in Field; this app only forwards
+    /// the staff member's own bearer, so the read is billed and authorised
+    /// as theirs (`order:CreateProduct`).
+    pub async fn extract_menu_items(
+        &self,
+        credentials: FieldCredentials<'_>,
+        photo: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Vec<ExtractedMenuItem>, FieldError> {
+        let extension = match content_type {
+            "image/png" => "png",
+            "image/webp" => "webp",
+            "image/heic" => "heic",
+            _ => "jpg",
+        };
+        let file = reqwest::multipart::Part::bytes(photo)
+            .file_name(format!("menu.{extension}"))
+            .mime_str(content_type)
+            .map_err(|error| FieldError::BadRequest(format!("unsupported image: {error}")))?;
+        let form = reqwest::multipart::Form::new()
+            .part("file", file)
+            .text("schema", menu_ocr_schema().to_string());
+        let request = self
+            .authorized(Method::POST, MENU_OCR_PATH, credentials, OCR_TIMEOUT)
+            .multipart(form);
+        let draft: OcrDraft = Self::send(request).await?;
+        Ok(menu_items_from_draft(draft))
+    }
+
+    pub async fn extract_credential_dates(
+        &self,
+        credentials: FieldCredentials<'_>,
+        photo: Vec<u8>,
+        content_type: &str,
+    ) -> Result<crate::credential_photo::CredentialDates, FieldError> {
+        let file = reqwest::multipart::Part::bytes(photo)
+            .file_name("certificate.jpg")
+            .mime_str(content_type)
+            .map_err(|error| FieldError::BadRequest(error.to_string()))?;
+        let form = reqwest::multipart::Form::new()
+            .part("file", file)
+            .text("schema", crate::credential_photo::ocr_schema().to_string());
+        let request = self
+            .authorized(
+                Method::POST,
+                "/v1/field/ocr/membership_registration/draft",
+                credentials,
+                OCR_TIMEOUT,
+            )
+            .multipart(form);
+        let draft: OcrDraft = Self::send(request).await?;
+        Ok(crate::credential_photo::from_fields(&draft.fields))
+    }
+
+    fn authorized(
+        &self,
+        method: Method,
+        path: &str,
+        credentials: FieldCredentials<'_>,
+        timeout: Duration,
+    ) -> reqwest::RequestBuilder {
         let url = format!("{}{path}", self.base_url);
         let mut request = self
             .http
             .request(method, &url)
-            .timeout(UPSTREAM_TIMEOUT)
+            .timeout(timeout)
             .header(AUTHORIZATION, credentials.authorization)
             .header("x-operator-id", credentials.operator_id)
             .header(
@@ -474,10 +645,12 @@ impl FieldClient {
         if let Some(platform_id) = credentials.platform_id {
             request = request.header("x-platform-id", platform_id);
         }
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
+        request
+    }
 
+    async fn send<T: for<'de> Deserialize<'de>>(
+        request: reqwest::RequestBuilder,
+    ) -> Result<T, FieldError> {
         let response = request
             .send()
             .await
@@ -535,9 +708,36 @@ struct MembershipConsentItems {
 pub struct CustomerMembership {
     pub customer: Customer,
     pub subjects: Vec<MembershipSubject>,
+    #[serde(default)]
+    pub credentials: Vec<crate::reception_membership::MembershipCredential>,
+    #[serde(default, rename = "activePlan")]
+    pub active_plan: Option<MembershipPlan>,
+    #[serde(default, rename = "registrationRequestKey")]
+    pub registration_request_key: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MembershipPlan {
+    pub id: String,
+    pub name: String,
+    pub fee_jpy: Option<i64>,
+    pub active: bool,
+}
+
+impl FieldClient {
+    pub async fn membership_plans(
+        &self,
+        credentials: FieldCredentials<'_>,
+    ) -> Result<Vec<MembershipPlan>, FieldError> {
+        let list: StoreKitList<MembershipPlan> = self
+            .request(Method::GET, "/v1/erp/membership/plans", credentials, None)
+            .await?;
+        Ok(list.items.into_iter().filter(|plan| plan.active).collect())
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MembershipSubject {
     pub id: String,
@@ -575,6 +775,7 @@ pub struct CustomerQuery<'a> {
     pub phone: Option<&'a str>,
     pub email: Option<&'a str>,
     pub limit: Option<u32>,
+    pub offset: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -648,6 +849,9 @@ fn customers_path(query: &CustomerQuery<'_>) -> String {
             pairs.append_pair("email", email);
         }
         pairs.append_pair("limit", &limit.to_string());
+        if let Some(offset) = query.offset {
+            pairs.append_pair("offset", &offset.to_string());
+        }
     }
 
     match url.query() {
@@ -663,6 +867,7 @@ pub enum OrderTransition {
     Ready,
     Pickup,
     Cancel,
+    Refund,
 }
 
 impl OrderTransition {
@@ -673,6 +878,7 @@ impl OrderTransition {
             Self::Ready => "ready",
             Self::Pickup => "pickup",
             Self::Cancel => "cancel",
+            Self::Refund => "refund",
         }
     }
 
@@ -683,6 +889,7 @@ impl OrderTransition {
             "ready" => Some(Self::Ready),
             "pickup" => Some(Self::Pickup),
             "cancel" => Some(Self::Cancel),
+            "refund" => Some(Self::Refund),
             _ => None,
         }
     }
@@ -691,14 +898,18 @@ impl OrderTransition {
 pub struct CheckoutInput<'a> {
     pub cart_id: &'a str,
     pub customer_name: Option<&'a str>,
-    /// Which route took the order: `self`, `staff` or `kiosk`. The storekit
-    /// checkout has no way to state an entry mode for a staff bearer (Field
-    /// resolves `order_entry_mode` only behind a public entry point), so the
-    /// route still rides here until it does. The seat no longer does.
+    pub customer_id: Option<&'a str>,
+    pub fulfillment_method: &'a str,
+    pub order_entry_mode: Option<&'a str>,
+    /// Legacy route marker for old clients; new staff orders use order_entry_mode.
     pub sales_channel_detail: Option<&'a str>,
     /// Seat a dine-in order is served to (tachyonfield#1138). A column of its
     /// own on Field's side; this app used to fold it into the detail above.
     pub table_number: Option<&'a str>,
+    /// 飲食割引券の Field クーポン。スタッフ経路でだけ送る。
+    pub coupon_code: Option<&'a str>,
+    /// 客層（性別×年齢層ごとの人数）。空なら送らない。
+    pub guest_counts: &'a [crate::orders::GuestCount],
 }
 
 /// One cart line as the guest chose it: ids and a note, never a price.
@@ -736,6 +947,8 @@ impl CartLineInput<'_> {
 #[derive(Debug, Deserialize)]
 struct StoreKitList<T> {
     items: Vec<T>,
+    #[serde(default)]
+    has_more: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -747,6 +960,19 @@ pub struct StorefrontProduct {
     pub list_price: i64,
     pub publication_name: Option<String>,
     pub category_id: Option<String>,
+    #[serde(default)]
+    pub image_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StorefrontOrderability {
+    pub id: String,
+    #[serde(default = "always_orderable")]
+    pub orderable: bool,
+}
+
+fn always_orderable() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -764,11 +990,17 @@ pub struct Cart {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Order {
     pub id: String,
+    #[serde(default)]
+    pub order_number: Option<String>,
     pub status: String,
     pub payment_status: String,
+    #[serde(default)]
+    pub fulfillment_method: Option<String>,
     pub customer_name: Option<String>,
-    /// How the order was entered: `qr`, `kiosk`, or `staff`. Field derives it
-    /// from the entry point behind the QR and a caller cannot state it.
+    #[serde(default)]
+    pub customer_id: Option<String>,
+    /// How the order was entered: `qr`, `kiosk`, or `staff`. Public routes
+    /// derive it from the entry point; authenticated staff may supply `staff`.
     ///
     /// Absent on orders placed before Field carried the column, and on a Field
     /// deployment that predates it — hence `default` rather than a hard
@@ -781,6 +1013,9 @@ pub struct Order {
     pub table_number: Option<String>,
     pub sales_channel_detail: Option<String>,
     pub total_nanodollar: i64,
+    /// クーポン値引き額。古い Field 応答にはない。
+    #[serde(default)]
+    pub discount_nanodollar: i64,
     pub created_at: String,
     /// Last change, which is also the cursor a delta poll hands back.
     #[serde(default)]
@@ -870,6 +1105,30 @@ pub struct MenuItem {
     /// the id carts take, and the only link between the two stores.
     #[serde(default)]
     pub storefront_product_id: Option<String>,
+    #[serde(default)]
+    pub image_urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditableOptionGroup {
+    pub id: String,
+    pub name: String,
+    pub selection_type: String,
+    pub min_select: u32,
+    pub max_select: u32,
+    pub status: String,
+    pub options: Vec<EditableOption>,
+}
+
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditableOption {
+    pub id: String,
+    pub name: String,
+    pub price_delta: i64,
+    pub currency: Option<String>,
+    pub status: String,
 }
 
 /// What the menu screen sends. `status` and `publicationStatus` are the two
@@ -883,17 +1142,19 @@ pub struct MenuItemInput {
     pub price: i64,
     pub category: Option<String>,
     pub published: bool,
-    /// Toppings and sizes. `None` leaves whatever Field has untouched; an
-    /// empty list removes every choice. Field has no route that reads these
-    /// back with their ERP ids, so every save replaces the set wholesale —
-    /// see the Field-side issue linked from the task document.
+    /// `None` leaves choices untouched; an empty list removes them.
+    /// Existing ERP IDs identify rows to preserve during replacement.
     #[serde(default)]
     pub option_groups: Option<Vec<OptionGroupInput>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionGroupInput {
+    pub id: Option<String>,
+    pub min_select: Option<u32>,
+    pub max_select: Option<u32>,
+    pub status: Option<String>,
     pub name: String,
     /// `single` (default) or `multiple`.
     #[serde(default)]
@@ -904,9 +1165,12 @@ pub struct OptionGroupInput {
     pub options: Vec<OptionInput>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionInput {
+    pub id: Option<String>,
+    pub currency: Option<String>,
+    pub status: Option<String>,
     pub name: String,
     /// Whole yen added to the unit price; negative is allowed.
     #[serde(default)]
@@ -975,10 +1239,12 @@ fn attach_option_groups(body: &mut Value, input: &MenuItemInput) {
             let multiple = group.selection_type.as_deref() == Some("multiple");
             let option_count = group.options.len() as u32;
             json!({
+                "id": group.id,
+                "status": group.status,
                 "name": group.name,
                 "selectionType": if multiple { "multiple" } else { "single" },
-                "minSelect": u32::from(group.required),
-                "maxSelect": if multiple { option_count.max(1) } else { 1 },
+                "minSelect": group.min_select.unwrap_or(u32::from(group.required)),
+                "maxSelect": group.max_select.unwrap_or(if multiple { option_count.max(1) } else { 1 }),
                 "sortOrder": index as i32,
                 "options": group
                     .options
@@ -986,6 +1252,9 @@ fn attach_option_groups(body: &mut Value, input: &MenuItemInput) {
                     .enumerate()
                     .map(|(index, option)| {
                         json!({
+                            "id": option.id,
+                            "currency": option.currency,
+                            "status": option.status,
                             "name": option.name,
                             "priceDelta": option.price_delta,
                             "sortOrder": index as i32,
@@ -1072,12 +1341,15 @@ mod tests {
                 OptionInput {
                     name: "牛乳".to_owned(),
                     price_delta: 0,
+                    ..Default::default()
                 },
                 OptionInput {
                     name: "オーツミルク".to_owned(),
                     price_delta: 80,
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         }])));
         let group = &body["optionGroups"][0];
         assert_eq!(group["name"], "ミルク");
@@ -1093,6 +1365,26 @@ mod tests {
     }
 
     #[test]
+    fn edited_choices_keep_erp_ids_and_unedited_metadata() {
+        let input: MenuItemInput = serde_json::from_value(json!({
+            "name": "Latte", "price": 500, "published": true,
+            "optionGroups": [{"id": "opg_existing", "name": "Milk", "selectionType": "multiple",
+                "required": true, "minSelect": 1, "maxSelect": 3, "status": "ACTIVE",
+                "options": [{"id": "opo_existing", "name": "Oat", "priceDelta": 80,
+                    "currency": "JPY", "status": "ACTIVE"}]}]
+        }))
+        .unwrap();
+        let body = update_menu_item_body(&input);
+        let group = &body["optionGroups"][0];
+        assert_eq!(group["id"], "opg_existing");
+        assert_eq!(group["minSelect"], 1);
+        assert_eq!(group["maxSelect"], 3);
+        assert_eq!(group["options"][0]["id"], "opo_existing");
+        assert_eq!(group["options"][0]["currency"], "JPY");
+        assert_eq!(group["options"][0]["status"], "ACTIVE");
+    }
+
+    #[test]
     fn a_multiple_choice_group_lets_every_option_be_picked() {
         let body = create_menu_item_body(&plain_input(Some(vec![OptionGroupInput {
             name: "トッピング".to_owned(),
@@ -1102,16 +1394,20 @@ mod tests {
                 OptionInput {
                     name: "ホイップ".to_owned(),
                     price_delta: 50,
+                    ..Default::default()
                 },
                 OptionInput {
                     name: "ショット追加".to_owned(),
                     price_delta: 100,
+                    ..Default::default()
                 },
                 OptionInput {
                     name: "シロップ".to_owned(),
                     price_delta: 30,
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         }])));
         let group = &body["optionGroups"][0];
         assert_eq!(group["minSelect"], 0);
@@ -1244,5 +1540,138 @@ mod address_tests {
         assert_eq!(body["address"]["address1"], "千代田1-1");
         assert!(body["address"].get("postalCode").is_none());
         assert!(CustomerInput::default().to_body().get("address").is_none());
+    }
+}
+
+/// The columns Field's OCR is asked to read: one row per menu line.
+fn menu_ocr_schema() -> Value {
+    json!([{
+        "key": "items",
+        "label": "メニュー",
+        "fieldType": "items",
+        "itemFields": [
+            { "key": "name", "label": "メニュー名", "fieldType": "text" },
+            { "key": "price", "label": "価格（円）", "fieldType": "number" },
+            { "key": "category", "label": "カテゴリ（見出し）", "fieldType": "text" },
+            { "key": "description", "label": "説明", "fieldType": "textarea" },
+        ],
+    }])
+}
+
+#[derive(Debug, Deserialize)]
+struct OcrDraft {
+    #[serde(default)]
+    fields: std::collections::BTreeMap<String, Value>,
+}
+
+/// One line read off the photo. Every value is a candidate the staff member
+/// confirms before anything is written, so unreadable cells stay `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExtractedMenuItem {
+    pub name: String,
+    pub price: Option<i64>,
+    pub category: Option<String>,
+    pub description: Option<String>,
+}
+
+/// Reads a price only when it is plainly one amount in yen (`550`, `¥1,200`,
+/// `５５０円`, `550.00`). Anything else (`550円（税込605円）`, `1.5`) is left
+/// empty for staff to type, rather than guessed into a different number.
+fn yen_from_ocr(price: &str) -> Option<i64> {
+    let normalized: String = price
+        .chars()
+        .filter(|c| !matches!(c, '¥' | '￥' | '円' | ',' | '，') && !c.is_whitespace())
+        .map(|c| match c {
+            '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32).unwrap_or(c),
+            '．' => '.',
+            _ => c,
+        })
+        .collect();
+    let whole = match normalized.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() && fraction.chars().all(|c| c == '0') => {
+            whole
+        }
+        Some(_) => return None,
+        None => normalized.as_str(),
+    };
+    if whole.is_empty() || !whole.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    whole.parse().ok()
+}
+
+fn menu_items_from_draft(draft: OcrDraft) -> Vec<ExtractedMenuItem> {
+    let Some(Value::Array(rows)) = draft.fields.get("items") else {
+        return Vec::new();
+    };
+    let cell = |row: &Value, key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let name = cell(row, "name")?;
+            let price = cell(row, "price").and_then(|price| yen_from_ocr(&price));
+            Some(ExtractedMenuItem {
+                name,
+                price,
+                category: cell(row, "category"),
+                description: cell(row, "description"),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod menu_ocr_tests {
+    use super::*;
+
+    #[test]
+    fn rows_without_a_name_are_dropped_and_prices_keep_only_digits() {
+        let draft: OcrDraft = serde_json::from_value(json!({
+            "fields": { "items": [
+                { "name": " カフェラテ ", "price": "¥550", "category": "ドリンク", "description": null },
+                { "name": null, "price": "300", "category": null, "description": null },
+                { "name": "ドッグクッキー", "price": "?", "category": "", "description": "国産" }
+            ]}
+        }))
+        .unwrap();
+        assert_eq!(
+            menu_items_from_draft(draft),
+            vec![
+                ExtractedMenuItem {
+                    name: "カフェラテ".into(),
+                    price: Some(550),
+                    category: Some("ドリンク".into()),
+                    description: None,
+                },
+                ExtractedMenuItem {
+                    name: "ドッグクッキー".into(),
+                    price: None,
+                    category: None,
+                    description: Some("国産".into()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_single_plain_yen_amount_is_read_as_a_price() {
+        assert_eq!(yen_from_ocr("550"), Some(550));
+        assert_eq!(yen_from_ocr("¥1,200"), Some(1200));
+        assert_eq!(yen_from_ocr("５５０円"), Some(550));
+        assert_eq!(yen_from_ocr("550.00"), Some(550));
+        assert_eq!(yen_from_ocr("550円（税込605円）"), None);
+        assert_eq!(yen_from_ocr("1.5"), None);
+        assert_eq!(yen_from_ocr("時価"), None);
+    }
+
+    #[test]
+    fn a_draft_without_items_reads_as_nothing() {
+        let draft: OcrDraft = serde_json::from_value(json!({ "fields": {} })).unwrap();
+        assert!(menu_items_from_draft(draft).is_empty());
     }
 }

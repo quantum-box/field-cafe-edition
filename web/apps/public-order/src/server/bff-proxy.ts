@@ -37,7 +37,10 @@ export async function inputBody(request: Request, maximumBytes = MAX_BODY): Prom
 export async function proxyOrderRequest(request: Request): Promise<Response> {
   const url = new URL(request.url)
   const websocket = request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
-  if ((request.method !== 'GET' || websocket) && request.headers.get('Origin') !== url.origin) {
+  const origin = request.headers.get('Origin')
+  // The platform proxy forwards the public host to this specific Worker host.
+  const publicProductionOrigin = url.origin === 'https://fieldcafe.quantum-box.workers.dev' && origin === 'https://fieldcafe.txcloud.app'
+  if ((request.method !== 'GET' || websocket) && origin !== url.origin && !publicProductionOrigin) {
     return Response.json({ message: 'この接続元から注文できません。' }, { status: 403 })
   }
   const action = url.pathname.slice('/api/order/group'.length)
@@ -62,11 +65,12 @@ export async function proxyOrderRequest(request: Request): Promise<Response> {
       const input = await inputBody(request)
       if (action === '/checkout') {
         if (!Number.isSafeInteger(input.revision) || Number(input.revision) < 0 ||
+            (input.paymentMethod !== undefined && !['in_store', 'online'].includes(String(input.paymentMethod))) ||
             (input.customerName !== undefined && (typeof input.customerName !== 'string' || input.customerName.length > 100 || /\p{Cc}/u.test(input.customerName))) ||
-            Object.keys(input).some(key => !['revision', 'customerName'].includes(key))) {
+            Object.keys(input).some(key => !['revision', 'customerName', 'paymentMethod'].includes(key))) {
           throw new PublicOrderApiError(400, 'invalid_checkout', '注文内容を確認してください。')
         }
-        result = await sharedCheckout(context, input as { revision: number; customerName?: string })
+        result = await sharedCheckout(context, input as { revision: number; customerName?: string; paymentMethod?: 'in_store' | 'online' })
       } else if (action === '/next') {
         if (!Number.isSafeInteger(input.revision) || Object.keys(input).some(key => key !== 'revision')) {
           throw new PublicOrderApiError(400, 'invalid_revision', '最新の注文内容を確認してください。')

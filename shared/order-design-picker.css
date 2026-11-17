@@ -1,0 +1,12 @@
+.order-design-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 8px 0 12px; }
+.order-design-picker label { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 0; min-height: 76px; padding: 12px; border: 1px solid #cbd5dc; border-left: 5px solid var(--preset-color); border-radius: 8px; color: #172b34; background: #fff; text-align: left; cursor: pointer; }
+.order-design-picker label[data-preset='a'] { --preset-color: #185137; }
+.order-design-picker label[data-preset='b'] { --preset-color: #142b49; }
+.order-design-picker label[data-preset='c'] { --preset-color: #704321; }
+.order-design-picker label[data-preset='d'] { --preset-color: #123cb9; }
+.order-design-picker label.is-selected { outline: 2px solid var(--preset-color); outline-offset: -2px; background: #f2f6f7; }
+.order-design-picker strong { font-size: .875rem; line-height: 1.5; }
+.order-design-picker label > span { color: #52636d; font-size: .75rem; line-height: 1.5; }
+.order-design-picker label:focus-within { outline: 3px solid #2563eb; outline-offset: 3px; }
+
+.order-design-picker input { position: absolute; width: 1px; height: 1px; opacity: 0; }

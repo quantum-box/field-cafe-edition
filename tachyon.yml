@@ -68,6 +68,21 @@ spec:
             engine: mysql
             envVar: FIELD_CAFE_DATABASE_URL
       envVars:
+        # Field 本番で所有者・重複・無効化済み対象の拒否を検証済み。
+        # target 未指定の環境変数は本番向けに適用される。
+        - name: FIELD_CAFE_EXISTING_SUBJECT_VERIFIED
+          value: "true"
+        # Field Cafe 検証テナントで再送・重複拒否・所有者確認・版付き更新を確認済み。
+        - name: FIELD_CAFE_MEMBERSHIP_REPLAY_VERIFIED
+          value: "true"
+        - name: FIELD_CAFE_SUBJECT_GUARD_VERIFIED
+          value: "true"
+        - name: FIELD_CAFE_EXISTING_CREDENTIAL_VERIFIED
+          value: "true"
+        - name: FIELD_CAFE_CREDENTIAL_GUARD_VERIFIED
+          value: "true"
+        - name: FIELD_CAFE_CREDENTIAL_UPDATE_VERIFIED
+          value: "true"
         # Lambda Web Adapter は同一コンテナの 8080 を見る。既定の
         # 127.0.0.1 でも届くが、どこを listen しているかは明示しておく。
         - name: FIELD_CAFE_API_ADDR
@@ -103,6 +118,7 @@ spec:
       tier: standard
       watchPaths:
         - web/**
+        - shared/**
         - tachyon.yml
       build:
         runnerBackend: kubernetes_kata
@@ -123,6 +139,10 @@ spec:
         compatibilityDate: "2026-08-26"
         compatibilityFlags:
           - nodejs_compat
+          - global_fetch_strictly_public
+        services:
+          - binding: TXCLOUD_PROXY
+            service: txcloud-proxy
         observability:
           enabled: true
       # ブラウザの __Host- cookie の裏に Field の session token を置く。
@@ -153,7 +173,7 @@ spec:
           type: credential
           valueFrom:
             secret: fieldcafe/ORDER_SYNC_SECRET
-        # 同じ卓上QRから参加する来店を同期する。Field通信は引き続きUIが担当する。
+        # 共有注文 BFF は Cafe Worker から公開経路で接続する。
         - name: ORDER_BFF_BASE_URL
           value: https://fieldcafe-order-bff.txcloud.app
         # Field通信はUI Workerが担当する。同期有効化時もこの接続先を使う。
@@ -183,8 +203,12 @@ spec:
         - tachyon.yml
       build:
         runnerBackend: kubernetes_kata
-        installCommand: cargo install worker-build --version 0.8.5 --locked
-        command: rustup target add wasm32-unknown-unknown && worker-build --release --locked
+        # worker-build は既定で wasm-bindgen と binaryen（wasm-opt）を GitHub の
+        # リリースから毎回ダウンロードする。そこが 504 を返すとビルドが落ちるので、
+        # wasm-bindgen は crates.io から入れて WASM_BINDGEN_BIN で渡し、wasm-opt は
+        # Cargo.toml で止める。版は Cargo.lock の wasm-bindgen にそろえること。
+        installCommand: cargo install worker-build --version 0.8.5 --locked && cargo install wasm-bindgen-cli --version 0.2.128 --locked
+        command: rustup target add wasm32-unknown-unknown && WASM_BINDGEN_BIN=wasm-bindgen worker-build --release --locked
         outputDirectory: build
       readinessProof:
         path: /healthz
@@ -204,6 +228,7 @@ spec:
             newSqliteClasses:
               - OrderGroup
       environments:
+        production: {}
         preview:
           envVars:
             - name: ORDER_SYNC_SECRET
@@ -235,6 +260,7 @@ spec:
       tier: standard
       watchPaths:
         - desktop/**
+        - shared/**
         - tachyon.yml
       build:
         runnerBackend: kubernetes_kata

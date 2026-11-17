@@ -51,6 +51,20 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 """
 
+[tasks."desktop:env"]
+description = "Create desktop/.env and fill the Cognito app client id (fieldcafe-console-cognito) if it is empty"
+dir = "desktop"
+run = """
+CLIENT_ID="${VITE_FIELD_CAFE_COGNITO_CLIENT_ID:-5ndebnjembgcpv0sv4lvsh9or0}"
+[ -f .env ] || cp .env.example .env
+if grep -q '^VITE_FIELD_CAFE_COGNITO_CLIENT_ID=$' .env; then
+  sed "s/^VITE_FIELD_CAFE_COGNITO_CLIENT_ID=$/VITE_FIELD_CAFE_COGNITO_CLIENT_ID=${CLIENT_ID}/" .env > .env.tmp && mv .env.tmp .env
+  echo "desktop/.env: set VITE_FIELD_CAFE_COGNITO_CLIENT_ID"
+else
+  echo "desktop/.env: VITE_FIELD_CAFE_COGNITO_CLIENT_ID already set, left as is"
+fi
+"""
+
 [tasks."desktop:dev"]
 description = "Start the React/Vite development server"
 dir = "desktop"
