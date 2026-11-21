@@ -35,7 +35,7 @@ use sqlx::FromRow;
 use crate::{
     auth::is_tenant_id,
     clock,
-    field::{FieldClient, FieldError},
+    field::{FieldClient, FieldError, PublicReceptionField},
     gateway::{resolve_credentials, ApiError},
     limits::{Limits, LIMITS},
     pricing::{self, Course},
@@ -87,6 +87,67 @@ pub struct PublicReceptionResponse {
     pub courses: &'static [Course],
     pub rules: &'static [Rule],
     pub limits: Limits,
+    /// 事前受付の画面が尋ねる欄の、その店での設定。空のときは Field が
+    /// まだ設定を返さないので、画面は従来どおりの欄を出す。
+    pub reception_fields: Vec<GuestReceptionField>,
+}
+
+/// 事前受付の画面が尋ねる欄の1つ。`required` はお客さま自身が入力する
+/// ときの必須（Field の「お客様入力で必須」）で、店頭スタッフの必須ではない。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestReceptionField {
+    pub field_key: String,
+    pub enabled: bool,
+    pub label: String,
+    pub required: bool,
+}
+
+/// 事前受付の画面に欄のある項目。ほかの欄（生年月日・愛犬の備考など）は
+/// 事前受付では預からず、店頭で補う。
+const GUEST_FIELD_KEYS: [&str; 4] = [
+    "customer_name_kana",
+    "customer_phone",
+    "customer_email",
+    "customer_address",
+];
+
+fn guest_fields(fields: &[PublicReceptionField]) -> Vec<GuestReceptionField> {
+    fields
+        .iter()
+        .filter(|field| GUEST_FIELD_KEYS.contains(&field.field_key.as_str()))
+        .map(|field| GuestReceptionField {
+            field_key: field.field_key.clone(),
+            enabled: field.enabled,
+            label: field.label.clone(),
+            required: field.enabled && field.required_for_self_entry,
+        })
+        .collect()
+}
+
+/// お客さま自身の入力で空欄を認めない欄が、埋まっているか。
+///
+/// 画面も同じ判断をするが、画面だけの必須はお願いにすぎないので、預かる
+/// 前にここでも確かめる。電話番号は設定に関係なく `validate_public` が
+/// 必須にしている。
+fn validate_guest_requirements(
+    fields: &[GuestReceptionField],
+    reception: &receptions::ValidReception,
+) -> Result<(), String> {
+    let owner = &reception.owner;
+    for field in fields.iter().filter(|field| field.required) {
+        let answered = match field.field_key.as_str() {
+            "customer_name_kana" => !owner.name_kana.is_empty(),
+            "customer_phone" => !owner.phone.is_empty(),
+            "customer_email" => owner.email.is_some(),
+            "customer_address" => owner.address.is_some(),
+            _ => true,
+        };
+        if !answered {
+            return Err(format!("{}を入力してください。", field.label));
+        }
+    }
+    Ok(())
 }
 
 /// `POST /v1/public/reception/{tenant_id}/pre-receptions`。
@@ -255,10 +316,11 @@ const PRE_RECEPTION_SELECT: &str = r"SELECT
 
 // ── 公開経路の門番 ──────────────────────────────────────────────────────
 
-/// 公開経路だけが使う、店舗ごとの状態。屋号のキャッシュと、書き込みの予算。
+/// 公開経路だけが使う、店舗ごとの状態。屋号と受付項目のキャッシュと、書き込みの予算。
 #[derive(Clone, Default)]
 pub struct PublicReceptionGuard {
     store_names: Arc<Mutex<HashMap<String, (Instant, String)>>>,
+    guest_fields: Arc<Mutex<HashMap<String, (Instant, Vec<GuestReceptionField>)>>>,
     budget: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
 }
 
@@ -306,6 +368,48 @@ impl PublicReceptionGuard {
         };
         self.remember_store_name(tenant_id, name.clone());
         Ok(name)
+    }
+
+    /// 事前受付の画面が尋ねる欄の、その店での設定。
+    ///
+    /// 屋号と同じ間隔でキャッシュする。店が設定を変えてから画面に届くまで
+    /// 数分かかることがあるが、店頭での確定時には最新の設定で検証し直す。
+    /// Field がこの設定を知らない（404）ときは空にし、従来どおりの画面にする。
+    pub async fn guest_fields(
+        &self,
+        field: &FieldClient,
+        tenant_id: &str,
+    ) -> Result<Vec<GuestReceptionField>, ApiError> {
+        if let Some(fields) = self.cached_guest_fields(tenant_id) {
+            return Ok(fields);
+        }
+        let fields = match field.public_reception_fields(tenant_id).await {
+            Ok(fields) => guest_fields(&fields),
+            Err(FieldError::NotFound(_)) => Vec::new(),
+            Err(other) => {
+                return Err(ApiError::bad_gateway(
+                    "受付項目を取得できませんでした。しばらくしてからもう一度お試しください。",
+                )
+                .with_source(anyhow::anyhow!(other)))
+            }
+        };
+        let Ok(mut cache) = self.guest_fields.lock() else {
+            return Ok(fields);
+        };
+        if cache.len() >= MAX_CACHED_STORES {
+            cache.retain(|_, (recorded_at, _)| recorded_at.elapsed() < STORE_NAME_TTL);
+            if cache.len() >= MAX_CACHED_STORES {
+                cache.clear();
+            }
+        }
+        cache.insert(tenant_id.to_owned(), (Instant::now(), fields.clone()));
+        Ok(fields)
+    }
+
+    fn cached_guest_fields(&self, tenant_id: &str) -> Option<Vec<GuestReceptionField>> {
+        let cache = self.guest_fields.lock().ok()?;
+        let (recorded_at, fields) = cache.get(tenant_id)?;
+        (recorded_at.elapsed() < STORE_NAME_TTL).then(|| fields.clone())
     }
 
     fn cached_store_name(&self, tenant_id: &str) -> Option<String> {
@@ -363,19 +467,25 @@ pub async fn public_reception(
         .public_reception
         .store_name(&state.field, &tenant_id)
         .await?;
+    let reception_fields = state
+        .public_reception
+        .guest_fields(&state.field, &tenant_id)
+        .await?;
 
     Ok(Json(PublicReceptionResponse {
         store_name,
         courses: pricing::courses_at(state.config.now()),
         rules: &rules::RULES,
         limits: LIMITS,
+        reception_fields,
     }))
 }
 
 /// `POST /v1/public/reception/{tenant_id}/pre-receptions` — 事前受付を預かる。
 ///
-/// 事前受付ではふりがなを任意とし、店舗が必須とする場合は店頭で補う。
-/// 店頭確定時には Field の最新の受付設定で再検証する。
+/// 事前受付で空欄を認めないのは、店舗が「お客様入力で必須」にした欄だけ。
+/// スタッフ入力の必須は店頭で補えるので、ここでは求めない。店頭確定時には
+/// Field の最新の受付設定で再検証する。
 pub async fn create_pre_reception(
     State(state): State<AppState>,
     Path(tenant_id): Path<String>,
@@ -404,6 +514,11 @@ pub async fn create_pre_reception(
         .public_reception
         .store_name(&state.field, &tenant_id)
         .await?;
+    let guest_fields = state
+        .public_reception
+        .guest_fields(&state.field, &tenant_id)
+        .await?;
+    validate_guest_requirements(&guest_fields, &reception).map_err(ApiError::invalid_reception)?;
     state.public_reception.spend(&tenant_id)?;
 
     let (code, expires_at, dog_count) =
@@ -958,6 +1073,66 @@ mod tests {
             .block_on(guard.store_name(&field, "not-a-tenant"))
             .expect_err("refused");
         assert_eq!(error.status(), StatusCode::NOT_FOUND);
+    }
+
+    fn public_field(
+        key: &str,
+        enabled: bool,
+        required_for_self_entry: bool,
+    ) -> PublicReceptionField {
+        PublicReceptionField {
+            field_key: key.to_owned(),
+            enabled,
+            label: format!("{key}の欄"),
+            required_for_self_entry,
+        }
+    }
+
+    #[test]
+    fn only_the_boxes_the_phone_asks_are_passed_on() {
+        let fields = guest_fields(&[
+            public_field("customer_address", true, true),
+            public_field("customer_email", false, true),
+            public_field("subject_note", true, true),
+            public_field("plan", true, false),
+        ]);
+        assert_eq!(
+            fields,
+            vec![
+                GuestReceptionField {
+                    field_key: "customer_address".into(),
+                    enabled: true,
+                    label: "customer_addressの欄".into(),
+                    required: true,
+                },
+                // 用紙に無い欄は、お客さまにも求めない。
+                GuestReceptionField {
+                    field_key: "customer_email".into(),
+                    enabled: false,
+                    label: "customer_emailの欄".into(),
+                    required: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_box_the_guest_must_answer_is_checked_before_the_reception_is_kept() {
+        let request = serde_json::from_value(serde_json::json!({
+            "owner": {"name": "サンプル 太郎", "phone": "090-1234-5678"},
+            "dogs": [{"name":"モカ","breed":"柴犬","ageYears":3,"sex":"male"}],
+            "confirmedRules":["vaccination","health","supervision","manners"]
+        }))
+        .unwrap();
+        let reception = receptions::validate_public(request, clock::now()).unwrap();
+
+        let fields = guest_fields(&[public_field("customer_address", true, true)]);
+        let error = validate_guest_requirements(&fields, &reception).unwrap_err();
+        assert!(error.contains("customer_addressの欄"), "{error}");
+
+        // スタッフ入力だけの必須は、お客さまには求めない。
+        let staff_only = guest_fields(&[public_field("customer_address", true, false)]);
+        assert!(validate_guest_requirements(&staff_only, &reception).is_ok());
     }
 
     #[test]

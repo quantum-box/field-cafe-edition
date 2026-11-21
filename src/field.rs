@@ -39,6 +39,10 @@ const CUSTOMERS_PATH: &str = "/v1/storekit/customers";
 /// The public storefront profile. Anonymous, keyed by the tenant in the path;
 /// the same shape Field's own public membership registration relies on.
 const PUBLIC_STOREFRONT_PATH: &str = "/v1/public/storefront";
+/// Field's anonymous membership pre-registration. Its form carries the
+/// tenant's reception box settings, including which boxes a guest filling in
+/// the sheet themselves must answer.
+const PUBLIC_MEMBERSHIP_PATH: &str = "/v1/public/membership";
 
 /// Field prices storefront products in whole yen and stores order money in
 /// nanodollars, where 1 JPY = 1,000,000 nanodollars
@@ -533,10 +537,29 @@ impl FieldClient {
     /// 存在しないテナントは `NotFound`。Field が公開読み取りの予算を使い切った
     /// 場合（429）は `Transport` として上流の不調に寄せる。
     pub async fn public_store_profile(&self, tenant_id: &str) -> Result<StoreProfile, FieldError> {
-        let url = format!(
-            "{}{PUBLIC_STOREFRONT_PATH}/{tenant_id}/profile",
-            self.base_url
-        );
+        self.public_get(&format!("{PUBLIC_STOREFRONT_PATH}/{tenant_id}/profile"))
+            .await
+    }
+
+    /// 店舗の受付項目の設定のうち、お客さま自身が入力するときの分。認証は
+    /// 要らない（Field の公開会員登録の入力画面と同じ定義）。
+    ///
+    /// まだ設定を返さない Field からは空の一覧になり、従来どおりの入力画面に
+    /// なる。
+    pub async fn public_reception_fields(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<PublicReceptionField>, FieldError> {
+        let form: PublicRegistrationForm = self
+            .public_get(&format!(
+                "{PUBLIC_MEMBERSHIP_PATH}/{tenant_id}/registration-form"
+            ))
+            .await?;
+        Ok(form.reception_fields)
+    }
+
+    async fn public_get<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T, FieldError> {
+        let url = format!("{}{path}", self.base_url);
         let response = self
             .http
             .get(&url)
@@ -679,6 +702,26 @@ pub struct PostalAddress {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct PostalAddressList {
     pub items: Vec<PostalAddress>,
+}
+
+/// `GET /v1/public/membership/{tenant_id}/registration-form` の受付項目1つ。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicReceptionField {
+    pub field_key: String,
+    pub enabled: bool,
+    pub label: String,
+    /// お客さま自身が入力するとき、空欄を受け付けない。スタッフ入力の
+    /// 「必須」とは別の設定で、まだ返さない Field では `false`。
+    #[serde(default)]
+    pub required_for_self_entry: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicRegistrationForm {
+    #[serde(default)]
+    reception_fields: Vec<PublicReceptionField>,
 }
 
 /// `GET /v1/public/storefront/{tenant_id}/profile` のうち、このアプリが読む項目。

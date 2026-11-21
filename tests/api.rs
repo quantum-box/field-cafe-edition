@@ -183,6 +183,24 @@ async fn stub_update(
 
 /// 店舗の公開プロフィール。事前受付の URL が名乗る店舗が実在するかは、これで
 /// 確かめる（ADR-0004）。テストで使う2店舗だけを知っている。
+/// Field の公開会員登録の入力定義。もう一方の店舗だけが、お客さま自身の入力で
+/// 住所を必須にしている（スタッフ入力では任意）。
+async fn stub_registration_form(Path(tenant_id): Path<String>) -> Result<Json<Value>, StatusCode> {
+    let address_for_guests = match tenant_id.as_str() {
+        OPERATOR_ID => false,
+        OTHER_OPERATOR_ID => true,
+        _ => return Err(StatusCode::NOT_FOUND),
+    };
+    Ok(Json(json!({
+        "consentItems": [],
+        "receptionFields": [
+            {"fieldKey": "customer_name_kana", "enabled": true, "label": "ふりがな", "requiredForSelfEntry": false},
+            {"fieldKey": "customer_address", "enabled": true, "label": "ご住所", "requiredForSelfEntry": address_for_guests},
+            {"fieldKey": "subject_note", "enabled": true, "label": "備考", "requiredForSelfEntry": true}
+        ]
+    })))
+}
+
 async fn stub_store_profile(Path(tenant_id): Path<String>) -> Result<Json<Value>, StatusCode> {
     match tenant_id.as_str() {
         OPERATOR_ID => Ok(Json(json!({ "displayName": "Bernard Square" }))),
@@ -463,6 +481,10 @@ async fn start_field_stub() -> (SocketAddr, FieldStub) {
         .route(
             "/v1/public/storefront/{tenant_id}/profile",
             get(stub_store_profile),
+        )
+        .route(
+            "/v1/public/membership/{tenant_id}/registration-form",
+            get(stub_registration_form),
         )
         .with_state(stub.clone());
 
@@ -1537,6 +1559,55 @@ async fn the_phone_can_read_the_reception_form_without_signing_in() {
     assert_eq!(body["courses"][1]["amount"], 2_600);
     assert_eq!(body["rules"].as_array().unwrap().len(), 4);
     assert_eq!(body["limits"]["phoneDigits"]["max"], 11);
+}
+
+/// 画面が尋ねる欄の設定は、お客さま自身が入力するときの必須として渡す。
+/// 事前受付で預からない欄（愛犬の備考など）は渡さない。
+#[tokio::test]
+async fn the_phone_is_told_which_boxes_a_guest_must_fill_in() {
+    let app = test_app!("public_form_guest_fields");
+
+    let (status, body) = app
+        .get_anonymous(&public_reception_url(OTHER_OPERATOR_ID))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["receptionFields"],
+        json!([
+            {"fieldKey": "customer_name_kana", "enabled": true, "label": "ふりがな", "required": false},
+            {"fieldKey": "customer_address", "enabled": true, "label": "ご住所", "required": true}
+        ])
+    );
+}
+
+/// お客さま入力で必須の欄は、空のままでは預からない。スタッフ入力の必須とは別。
+#[tokio::test]
+async fn a_pre_reception_without_an_address_the_store_requires_of_guests_is_refused() {
+    let app = test_app!("pre_reception_guest_required");
+    let url = format!("{}/pre-receptions", public_reception_url(OTHER_OPERATOR_ID));
+
+    let mut request = reception("090-7000-0098", 1);
+    let (status, body) = app.post_anonymous(&url, &request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_reception");
+    assert!(
+        body["message"].as_str().unwrap().contains("ご住所"),
+        "{body}"
+    );
+
+    request["owner"]["address"] = json!({"postalCode": "100-0001", "state": "東京都", "city": "千代田区", "address1": "千代田1-1"});
+    let (status, body) = app.post_anonymous(&url, &request).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // 同じ欄でも、お客さま入力で必須にしていない店舗では空で預かる。
+    let (status, body) = app
+        .post_anonymous(
+            &format!("{}/pre-receptions", public_reception_url(OPERATOR_ID)),
+            &reception("090-7000-0097", 1),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
 /// URL の店舗が Field に無ければ、何も教えずに 404 にする。

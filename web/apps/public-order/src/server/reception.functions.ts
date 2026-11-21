@@ -16,6 +16,7 @@ import {
   normalizePreReception,
   normalizeReceptionForm,
   type DogInput,
+  type OwnerAddressInput,
   type OwnerInput,
   type PreReception,
   type PreReceptionInput,
@@ -84,14 +85,35 @@ function text(value: unknown, label: string): string {
   return trimmed
 }
 
+/**
+ * Passes an address on only in the shape the API takes. Whether the store
+ * requires one is the API's call: it reads the store's settings itself.
+ */
+function validateAddress(value: unknown): OwnerAddressInput | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object') throw new Error('住所の入力内容をご確認ください。')
+  const address = value as Record<string, unknown>
+  const address2 =
+    address.address2 === undefined || address.address2 === null ? '' : text(address.address2, '建物名・部屋番号')
+  return {
+    postalCode: text(address.postalCode, '郵便番号'),
+    state: text(address.state, '都道府県'),
+    city: text(address.city, '市区町村'),
+    address1: text(address.address1, '番地'),
+    ...(address2 ? { address2 } : {}),
+  }
+}
+
 function validateOwner(value: unknown): OwnerInput {
   const owner = value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {}
   const email = owner.email === undefined || owner.email === null ? '' : text(owner.email, 'メールアドレス')
+  const address = validateAddress(owner.address)
   return {
     name: text(owner.name, 'お名前'),
     nameKana: text(owner.nameKana, 'ふりがな'),
     phone: text(owner.phone, '電話番号'),
     ...(email ? { email } : {}),
+    ...(address ? { address } : {}),
   }
 }
 

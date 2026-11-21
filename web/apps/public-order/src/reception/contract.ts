@@ -60,21 +60,49 @@ export interface Limits {
   phoneDigits: Range
 }
 
+/**
+ * One box the guest is asked to fill in, as the store set it up in Field.
+ * `required` is the store's "required when the guest fills it in", which is
+ * set apart from what the staff may leave blank at the counter.
+ */
+export interface GuestBox {
+  shown: boolean
+  required: boolean
+  label: string
+}
+
+/** The boxes on the phone whose presence and requirement the store decides. */
+export interface GuestBoxes {
+  nameKana: GuestBox
+  email: GuestBox
+  address: GuestBox
+}
+
 /** `GET /v1/public/reception/{tenant_id}`. */
 export interface ReceptionForm {
   storeName: string
   courses: Course[]
   rules: Rule[]
   limits: Limits
+  boxes: GuestBoxes
 }
 
 export type DogSex = 'male' | 'female'
+
+export interface OwnerAddressInput {
+  postalCode: string
+  state: string
+  city: string
+  address1: string
+  address2?: string
+}
 
 export interface OwnerInput {
   name: string
   nameKana: string
   phone: string
   email?: string
+  address?: OwnerAddressInput
 }
 
 export interface DogInput {
@@ -107,6 +135,40 @@ function rangeValue(value: unknown, fallback: Range): Range {
   const min = integerValue(object.min, fallback.min)
   const max = integerValue(object.max, fallback.max)
   return max >= min ? { min, max } : fallback
+}
+
+/**
+ * What the phone showed before stores could set the guest's boxes: furigana
+ * and email offered but optional, no address. An API that does not send the
+ * settings yet keeps that form.
+ */
+export const LEGACY_BOXES: GuestBoxes = {
+  nameKana: { shown: true, required: false, label: 'ふりがな' },
+  email: { shown: true, required: false, label: 'メール' },
+  address: { shown: false, required: false, label: '住所' },
+}
+
+const BOX_KEYS: Record<keyof GuestBoxes, string> = {
+  nameKana: 'customer_name_kana',
+  email: 'customer_email',
+  address: 'customer_address',
+}
+
+function normalizeBoxes(value: unknown): GuestBoxes {
+  const entries = arrayValue(value).map(objectValue)
+  if (entries.length === 0) return LEGACY_BOXES
+  const box = (name: keyof GuestBoxes): GuestBox => {
+    const entry = entries.find((item) => item.fieldKey === BOX_KEYS[name])
+    // The API lists every box it knows; one it left out is not on the sheet.
+    if (!entry) return { ...LEGACY_BOXES[name], shown: false, required: false }
+    const shown = entry.enabled === true
+    return {
+      shown,
+      required: shown && entry.required === true,
+      label: nullableString(entry.label)?.trim() ?? LEGACY_BOXES[name].label,
+    }
+  }
+  return { nameKana: box('nameKana'), email: box('email'), address: box('address') }
 }
 
 export function normalizeReceptionForm(value: unknown): ReceptionForm {
@@ -147,6 +209,7 @@ export function normalizeReceptionForm(value: unknown): ReceptionForm {
       dogAgeYears: rangeValue(limits.dogAgeYears, { min: 0, max: 30 }),
       phoneDigits: rangeValue(limits.phoneDigits, { min: 10, max: 11 }),
     },
+    boxes: normalizeBoxes(object.receptionFields),
   }
 }
 

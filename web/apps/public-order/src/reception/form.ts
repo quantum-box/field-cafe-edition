@@ -8,7 +8,7 @@
  * words. The limits come from `GET /v1/public/reception/{tenant_id}`; nothing
  * here knows a number the API did not send.
  */
-import type { DogInput, DogSex, Limits, OwnerInput } from './contract'
+import { LEGACY_BOXES, type DogInput, type DogSex, type GuestBoxes, type Limits, type OwnerInput } from './contract'
 
 export interface DogForm {
   name: string
@@ -18,7 +18,31 @@ export interface DogForm {
   sex: DogSex | ''
 }
 
-export const EMPTY_OWNER: OwnerInput = { name: '', nameKana: '', phone: '', email: '' }
+/** The owner step as typed. The address is kept as separate lines until sent. */
+export interface OwnerForm {
+  name: string
+  nameKana: string
+  phone: string
+  email?: string
+  postalCode?: string
+  state?: string
+  city?: string
+  address1?: string
+  address2?: string
+}
+
+export const EMPTY_OWNER: OwnerForm = {
+  name: '',
+  nameKana: '',
+  phone: '',
+  email: '',
+  postalCode: '',
+  state: '',
+  city: '',
+  address1: '',
+  address2: '',
+}
+
 
 export const emptyDog = (): DogForm => ({ name: '', breed: '', ageYears: '', sex: '' })
 
@@ -26,9 +50,27 @@ const digitsOf = (value: string) => value.replace(/\D/g, '')
 
 const isEmailLike = (value: string) => /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(value)
 
-/** The first thing still missing, or `null` when the owner is complete. */
-export function validateOwner(owner: OwnerInput, limits: Limits): string | null {
+const ADDRESS_LINES = ['postalCode', 'state', 'city', 'address1', 'address2'] as const
+
+function hasAddress(owner: OwnerForm): boolean {
+  return ADDRESS_LINES.some((line) => (owner[line] ?? '').trim() !== '')
+}
+
+/**
+ * The first thing still missing, or `null` when the owner is complete.
+ *
+ * A box the store made required for guests (`boxes`) has to be filled in;
+ * the staff's own requirement does not apply on the phone.
+ */
+export function validateOwner(
+  owner: OwnerForm,
+  limits: Limits,
+  boxes: GuestBoxes = LEGACY_BOXES,
+): string | null {
   if (!owner.name.trim()) return 'お名前を入力してください。'
+  if (boxes.nameKana.shown && boxes.nameKana.required && !owner.nameKana.trim()) {
+    return `${boxes.nameKana.label}を入力してください。`
+  }
   if (!owner.phone.trim()) return '電話番号を入力してください。'
 
   const digits = digitsOf(owner.phone).length
@@ -36,8 +78,23 @@ export function validateOwner(owner: OwnerInput, limits: Limits): string | null 
     return `電話番号は市外局番からの${limits.phoneDigits.min}桁または${limits.phoneDigits.max}桁を、数字とハイフンで入力してください。`
   }
 
-  const email = owner.email?.trim()
+  const email = boxes.email.shown ? owner.email?.trim() : ''
+  if (boxes.email.shown && boxes.email.required && !email) {
+    return `${boxes.email.label}を入力してください。`
+  }
   if (email && !isEmailLike(email)) return 'メールアドレスの形式をご確認ください。'
+
+  if (boxes.address.shown && (boxes.address.required || hasAddress(owner))) {
+    // The API takes an address only as a whole: postal code, prefecture,
+    // city and street. A building name alone is not an address.
+    if (!(owner.postalCode ?? '').trim()) return '郵便番号を入力してください。'
+    if (!/^\d{3}-?\d{4}$/.test((owner.postalCode ?? '').trim())) {
+      return '郵便番号は7桁の数字で入力してください。'
+    }
+    if (!(owner.state ?? '').trim()) return '都道府県を入力してください。'
+    if (!(owner.city ?? '').trim()) return '市区町村を入力してください。'
+    if (!(owner.address1 ?? '').trim()) return '番地を入力してください。'
+  }
 
   return null
 }
@@ -80,13 +137,24 @@ export function toDogInput(dog: DogForm): DogInput {
   }
 }
 
-export function toOwnerInput(owner: OwnerInput): OwnerInput {
-  return {
+/** What is sent. A box the store does not show is never sent, even if typed earlier. */
+export function toOwnerInput(owner: OwnerForm, boxes: GuestBoxes = LEGACY_BOXES): OwnerInput {
+  const input: OwnerInput = {
     name: owner.name.trim(),
-    nameKana: owner.nameKana.trim(),
+    nameKana: boxes.nameKana.shown ? owner.nameKana.trim() : '',
     phone: owner.phone.trim(),
-    email: owner.email?.trim() || undefined,
+    email: (boxes.email.shown && owner.email?.trim()) || undefined,
   }
+  if (boxes.address.shown && hasAddress(owner)) {
+    input.address = {
+      postalCode: (owner.postalCode ?? '').trim(),
+      state: (owner.state ?? '').trim(),
+      city: (owner.city ?? '').trim(),
+      address1: (owner.address1 ?? '').trim(),
+      address2: (owner.address2 ?? '').trim() || undefined,
+    }
+  }
+  return input
 }
 
 /**
