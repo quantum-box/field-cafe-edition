@@ -242,7 +242,7 @@ spec:
         - name: ORDER_SYNC_SECRET
           type: credential
           valueFrom:
-            secret: fieldcafe/ORDER_SYNC_SECRET
+            secret: fieldcafe-order-bff/ORDER_SYNC_SECRET
 
     # ── 管理コンソール（スタッフ端末の画面）─────────────────────────────
     # desktop/ の React SPA をそのままブラウザへ配る。Tauri 版と同じ
