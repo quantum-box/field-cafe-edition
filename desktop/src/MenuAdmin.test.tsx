@@ -260,3 +260,61 @@ test('opens an edit URL directly and returns to the tenant list after saving', a
   expect(window.location.pathname).toBe('/t/tn_test/menu')
   expect(screen.queryByLabelText(/メニュー名/)).not.toBeInTheDocument()
 })
+
+test('shows a limited item as outside its sale period or as selling until its last day', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    json({
+      items: [
+        item({ id: 'prod_ended', name: '夏のかき氷', saleStartsAt: '2020-06-30T15:00:00+00:00', saleEndsAt: '2020-08-31T15:00:00+00:00' }),
+        item({ id: 'prod_now', name: '季節のラテ', saleStartsAt: '2020-11-30T15:00:00+00:00', saleEndsAt: '2099-12-25T15:00:00+00:00' }),
+        item({ id: 'prod_plain', name: 'ブレンド' }),
+      ],
+    }),
+  )
+  render(<MenuAdmin />)
+
+  expect(await screen.findByText('夏のかき氷')).toBeInTheDocument()
+  expect(screen.getByText('販売期間外')).toBeInTheDocument()
+  expect(screen.getByText('12/25まで')).toBeInTheDocument()
+})
+
+test('saves the sale period as Japan-time days and clears it when emptied', async () => {
+  const fetchMock = mockApi([
+    [/\/v1\/menu\/items\/prod_latte\/selections$/, () => json([])],
+    [/\/v1\/menu\/items\/prod_latte$/, () => json(item())],
+    [/\/v1\/menu\/items$/, () => json({ items: [item({ saleStartsAt: '2026-11-30T15:00:00+00:00', saleEndsAt: '2026-12-25T15:00:00+00:00' })] })],
+  ])
+  render(<MenuAdmin />)
+  await screen.findByText('カフェラテ')
+  fireEvent.click(screen.getByRole('button', { name: '編集' }))
+
+  // 終了日はその日まで販売なので、保存値 (翌日 0:00) の前日が出る。
+  expect(await screen.findByLabelText('販売開始日')).toHaveValue('2026-12-01')
+  expect(screen.getByLabelText('販売終了日（この日まで）')).toHaveValue('2026-12-25')
+  fireEvent.change(screen.getByLabelText('販売終了日（この日まで）'), { target: { value: '2026-12-31' } })
+  fireEvent.change(screen.getByLabelText('販売開始日'), { target: { value: '' } })
+  await waitFor(() => expect(screen.getByRole('button', { name: '変更を保存する' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: '変更を保存する' }))
+
+  await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true))
+  const [, request] = fetchMock.mock.calls.find(([, init]) => init?.method === 'PATCH') ?? []
+  const body = JSON.parse(String(request?.body))
+  expect(body.saleStartsAt).toBeNull()
+  expect(body.saleEndsAt).toBe('2027-01-01T00:00:00+09:00')
+})
+
+test('refuses a sale period that ends before it starts', async () => {
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [] }))
+  render(<MenuAdmin />)
+  await screen.findByText('登録されたメニューがありません。')
+  fireEvent.click(screen.getByRole('button', { name: '＋ メニューを追加' }))
+  fireEvent.change(screen.getByLabelText(/メニュー名/), { target: { value: '季節のタルト' } })
+  fireEvent.change(screen.getByLabelText(/価格/), { target: { value: '620' } })
+  fireEvent.change(screen.getByLabelText('販売開始日'), { target: { value: '2026-12-10' } })
+  fireEvent.change(screen.getByLabelText('販売終了日（この日まで）'), { target: { value: '2026-12-01' } })
+  const calls = fetchMock.mock.calls.length
+  fireEvent.click(screen.getByRole('button', { name: 'メニューに追加する' }))
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('販売終了日は販売開始日以降')
+  expect(fetchMock.mock.calls.length).toBe(calls)
+})

@@ -639,6 +639,10 @@ export interface MenuItem {
   orderable: boolean
   /** The storefront product Field sells this row as, once projected. */
   storefrontProductId: string | null
+  /** 販売開始日時 (RFC 3339)。期間限定メニュー。null・省略は開始の制限なし。 */
+  saleStartsAt?: string | null
+  /** 販売終了日時 (RFC 3339、この時刻を含まない)。null・省略は終了の制限なし。 */
+  saleEndsAt?: string | null
 }
 
 export interface MenuItemInput {
@@ -653,6 +657,9 @@ export interface MenuItemInput {
    * with their own ids, so a save that includes them replaces the set.
    */
   optionGroups?: OptionGroupInput[]
+  /** 販売期間。省略は据え置き、null は制限を外す。 */
+  saleStartsAt?: string | null
+  saleEndsAt?: string | null
 }
 
 export interface ProductAvailability { soldOut: boolean }

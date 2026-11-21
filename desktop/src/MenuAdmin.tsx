@@ -6,6 +6,7 @@ import MenuProductPhoto from './MenuProductPhoto'
 import ProductAvailabilityControl from './ProductAvailabilityControl'
 import { navigatePath, usePathname, viewPath } from './routing'
 import { matchesSearch } from './searchText'
+import { saleEndDate, saleEndsAtFromDate, salePeriodHint, saleStartDate, saleStartsAtFromDate } from './salePeriod'
 import {
   createMenuItem,
   deleteMenuItem,
@@ -37,6 +38,10 @@ interface Draft {
    * mention them — that is how a price change leaves the toppings alone.
    */
   optionGroupsTouched: boolean
+  /** 販売開始日 (YYYY-MM-DD, 日本時間)。空は制限なし。 */
+  saleStartDate: string
+  /** 販売終了日 (この日まで販売)。空は制限なし。 */
+  saleEndDate: string
 }
 
 const EMPTY_DRAFT: Draft = {
@@ -47,6 +52,8 @@ const EMPTY_DRAFT: Draft = {
   published: true,
   optionGroups: [],
   optionGroupsTouched: false,
+  saleStartDate: '',
+  saleEndDate: '',
 }
 
 const NEW_GROUP: OptionGroupInput = {
@@ -203,6 +210,10 @@ export default function MenuAdmin() {
       setError(`「${empty.name}」に選択肢を1つ以上入力してください。`)
       return
     }
+    if (draft.saleStartDate && draft.saleEndDate && draft.saleEndDate < draft.saleStartDate) {
+      setError('販売終了日は販売開始日以降の日付にしてください。')
+      return
+    }
     setSaving(true)
     setError(null)
     const input: MenuItemInput = {
@@ -212,6 +223,9 @@ export default function MenuAdmin() {
       category: draft.category.trim() || null,
       published: draft.published,
       ...(draft.optionGroupsTouched ? { optionGroups: groups } : {}),
+      // 空欄は null で送り、Field 側の期間を外す。
+      saleStartsAt: saleStartsAtFromDate(draft.saleStartDate),
+      saleEndsAt: saleEndsAtFromDate(draft.saleEndDate),
     }
     try {
       const saved = editingId
@@ -244,6 +258,8 @@ export default function MenuAdmin() {
       published: item.published,
       optionGroups: [],
       optionGroupsTouched: false,
+      saleStartDate: saleStartDate(item.saleStartsAt),
+      saleEndDate: saleEndDate(item.saleEndsAt),
     })
     setError(null)
     setLoadingChoices(true)
@@ -451,6 +467,34 @@ export default function MenuAdmin() {
           </label>
         </div>
 
+        <fieldset className="option-editor sale-period-editor">
+          <legend>
+            販売期間 <em>任意</em>
+          </legend>
+          <p className="option-editor-hint">
+            期間限定メニューは、開始日から終了日まで注文を受け付けます（日本時間）。期間外は注文画面に「販売期間外」と表示され、注文できません。空欄は制限なしです。
+          </p>
+          <div className="field-grid">
+            <label className="field field-compact">
+              <span>販売開始日</span>
+              <input
+                type="date"
+                value={draft.saleStartDate}
+                onChange={(event) => setDraft({ ...draft, saleStartDate: event.target.value })}
+              />
+            </label>
+            <label className="field field-compact">
+              <span>販売終了日（この日まで）</span>
+              <input
+                type="date"
+                value={draft.saleEndDate}
+                min={draft.saleStartDate || undefined}
+                onChange={(event) => setDraft({ ...draft, saleEndDate: event.target.value })}
+              />
+            </label>
+          </div>
+        </fieldset>
+
         <MenuProductPhoto
           key={editingId ?? 'new'}
           item={items.find(item => item.id === editingId)}
@@ -615,7 +659,9 @@ export default function MenuAdmin() {
         </button>
       </h2>
       <ul className="menu-admin-list">
-        {groupItems.map((item) => (
+        {groupItems.map((item) => {
+          const salePeriod = salePeriodHint(item)
+          return (
           <li key={item.id} className={[item.published ? '' : 'is-unpublished', item.imageUrls?.[0] ? 'has-photo' : ''].filter(Boolean).join(' ')}>
             {item.imageUrls?.[0] && <img className="menu-product-image" src={item.imageUrls[0]} alt={`${item.name}の商品写真`} loading="lazy" />}
             <div className="menu-admin-body">
@@ -632,6 +678,9 @@ export default function MenuAdmin() {
                   >
                     注文導線に未反映
                   </span>
+                )}
+                {salePeriod && (
+                  <span className={salePeriod.outside ? 'flag-warn' : 'flag-on'}>{salePeriod.label}</span>
                 )}
               </p>
             </div>
@@ -652,7 +701,8 @@ export default function MenuAdmin() {
               </button>
             </div>
           </li>
-        ))}
+          )
+        })}
       </ul>
       </section>
       ))}

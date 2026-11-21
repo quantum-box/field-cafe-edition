@@ -24,6 +24,8 @@ export interface MenuItem {
   categoryId: string | null
   /** Explicit false means the current stock cannot be ordered. */
   orderable?: boolean
+  /** True when the item is unorderable because now is outside its sale period (期間限定). */
+  outsideSalePeriod?: boolean
 }
 
 export interface Menu {

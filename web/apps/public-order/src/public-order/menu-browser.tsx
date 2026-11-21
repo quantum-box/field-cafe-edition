@@ -71,7 +71,7 @@ export function MenuStep({ appearance: configuredAppearance, groups, cart, error
                         <h3>{item.name}</h3>
                         {item.description && <p>{item.description}</p>}
                         <strong>{formatYen(item.price)}</strong>
-                        {item.orderable === false && <p role="status">売切れ</p>}
+                        {item.orderable === false && <p role="status">{item.outsideSalePeriod ? '販売期間外' : '売切れ'}</p>}
                       </div>
                       <div className={`quantity-control${quantity === 0 ? ' is-empty' : ''}`} aria-label={`${item.name}の数量`}>
                         {quantity > 0 && <button

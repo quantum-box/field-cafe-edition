@@ -55,6 +55,18 @@ export function yenFromNanodollar(value: unknown): number {
 }
 
 /**
+ * Field publishes a product's sale period (期間限定メニュー) next to
+ * `orderable`. When an item cannot be ordered and now is outside that period,
+ * the board says 「販売期間外」 rather than 「売切れ」.  The period is
+ * `[sale_starts_at, sale_ends_at)` in UTC.
+ */
+function outsideSalePeriod(startsAt: unknown, endsAt: unknown, now: number): boolean {
+  const start = typeof startsAt === 'string' ? Date.parse(startsAt) : NaN
+  const end = typeof endsAt === 'string' ? Date.parse(endsAt) : NaN
+  return (!Number.isNaN(start) && now < start) || (!Number.isNaN(end) && end <= now)
+}
+
+/**
  * `GET /v1/public/order-sessions/current/menu`.
  *
  * Categories arrive with a `sort_order` the Cafe API used to apply before
@@ -62,7 +74,7 @@ export function yenFromNanodollar(value: unknown): number {
  * `publication_name` is the storefront-facing name when the ERP name differs,
  * which is the same precedence `src/menu.rs` applies.
  */
-export function normalizeFieldMenu(value: unknown): Menu {
+export function normalizeFieldMenu(value: unknown, now: number = Date.now()): Menu {
   const object = objectValue(value)
 
   const categories = arrayValue(object.categories)
@@ -94,6 +106,9 @@ export function normalizeFieldMenu(value: unknown): Menu {
         price: Math.max(0, integerValue(product.list_price, 0)),
         categoryId: nullableString(product.category_id),
         ...(typeof product.orderable === 'boolean' ? { orderable: product.orderable } : {}),
+        ...(product.orderable === false && outsideSalePeriod(product.sale_starts_at, product.sale_ends_at, now)
+          ? { outsideSalePeriod: true }
+          : {}),
       }
     })
     .filter((item) => item.id !== '' && item.name !== '')
