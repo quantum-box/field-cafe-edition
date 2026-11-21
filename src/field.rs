@@ -1107,6 +1107,13 @@ pub struct MenuItem {
     pub storefront_product_id: Option<String>,
     #[serde(default)]
     pub image_urls: Vec<String>,
+    /// 販売開始日時 (RFC 3339)。期間限定メニュー。`None` は開始の制限なし。
+    /// 古い Field はこの項目を返さないので `default`。
+    #[serde(default)]
+    pub sale_starts_at: Option<String>,
+    /// 販売終了日時 (RFC 3339、この時刻を含まない)。`None` は終了の制限なし。
+    #[serde(default)]
+    pub sale_ends_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
@@ -1146,6 +1153,32 @@ pub struct MenuItemInput {
     /// Existing ERP IDs identify rows to preserve during replacement.
     #[serde(default)]
     pub option_groups: Option<Vec<OptionGroupInput>>,
+    /// 販売開始日時 (RFC 3339)。省略は据え置き、`null` は制限を外す。
+    #[serde(default, deserialize_with = "explicit_null")]
+    pub sale_starts_at: Option<Option<String>>,
+    /// 販売終了日時 (RFC 3339、含まない)。省略は据え置き、`null` は制限を外す。
+    #[serde(default, deserialize_with = "explicit_null")]
+    pub sale_ends_at: Option<Option<String>>,
+}
+
+/// 省略 (`None`) と明示の `null` (`Some(None)`) を分ける。販売期間を外す保存と、
+/// 期間に触れない保存（公開スイッチだけ等）を区別するため。
+fn explicit_null<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+/// 画面が販売期間に触れたときだけ Field へ送る。Field も同じく
+/// 「省略は据え置き、`null` は外す」で受ける。
+fn attach_sale_period(body: &mut Value, input: &MenuItemInput) {
+    if let Some(starts_at) = &input.sale_starts_at {
+        body["saleStartsAt"] = json!(starts_at);
+    }
+    if let Some(ends_at) = &input.sale_ends_at {
+        body["saleEndsAt"] = json!(ends_at);
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1201,6 +1234,7 @@ fn create_menu_item_body(input: &MenuItemInput) -> Value {
         "publicationStatus": publication_status(input.published),
     });
     attach_option_groups(&mut body, input);
+    attach_sale_period(&mut body, input);
     body
 }
 
@@ -1223,6 +1257,7 @@ fn update_menu_item_body(input: &MenuItemInput) -> Value {
         body["billingCycle"] = Value::String(MENU_ITEM_BILLING_CYCLE.to_owned());
     }
     attach_option_groups(&mut body, input);
+    attach_sale_period(&mut body, input);
     body
 }
 
@@ -1303,6 +1338,8 @@ mod tests {
             category: Some("ドリンク".to_owned()),
             published: true,
             option_groups: None,
+            sale_starts_at: None,
+            sale_ends_at: None,
         });
 
         assert_eq!(body["status"], "ACTIVE");
@@ -1314,6 +1351,29 @@ mod tests {
         assert_eq!(body["billingCycle"], "ONCE");
     }
 
+    /// 販売期間は、画面が触れたときだけ送る。`null` は Field で制限を外す。
+    #[test]
+    fn the_sale_period_is_sent_only_when_the_screen_mentions_it() {
+        let untouched = update_menu_item_body(&plain_input(None));
+        assert!(untouched.get("saleStartsAt").is_none());
+        assert!(untouched.get("saleEndsAt").is_none());
+
+        let input: MenuItemInput = serde_json::from_value(json!({
+            "name": "季節のラテ", "price": 620, "published": true,
+            "saleStartsAt": "2026-12-01T00:00:00+09:00", "saleEndsAt": null
+        }))
+        .unwrap();
+        let body = update_menu_item_body(&input);
+        assert_eq!(body["saleStartsAt"], "2026-12-01T00:00:00+09:00");
+        assert!(body["saleEndsAt"].is_null());
+        assert!(
+            body.get("saleEndsAt").is_some(),
+            "an explicit null clears the end"
+        );
+        let created = create_menu_item_body(&input);
+        assert_eq!(created["saleStartsAt"], "2026-12-01T00:00:00+09:00");
+    }
+
     fn plain_input(option_groups: Option<Vec<OptionGroupInput>>) -> MenuItemInput {
         MenuItemInput {
             name: "カフェラテ".to_owned(),
@@ -1322,6 +1382,8 @@ mod tests {
             category: None,
             published: true,
             option_groups,
+            sale_starts_at: None,
+            sale_ends_at: None,
         }
     }
 
@@ -1459,6 +1521,8 @@ mod tests {
             category: None,
             published: false,
             option_groups: None,
+            sale_starts_at: None,
+            sale_ends_at: None,
         });
 
         assert_eq!(body["publicationStatus"], "PRIVATE");
@@ -1480,6 +1544,8 @@ mod tests {
             category: None,
             published: true,
             option_groups: None,
+            sale_starts_at: None,
+            sale_ends_at: None,
         });
 
         assert_eq!(body["publicationStatus"], "PUBLIC");

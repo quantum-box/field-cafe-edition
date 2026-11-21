@@ -134,6 +134,10 @@ pub struct MenuItemResponse {
     /// it. The id the order screens use.
     pub storefront_product_id: Option<String>,
     pub image_urls: Vec<String>,
+    /// 販売開始日時 (RFC 3339)。`None` は開始の制限なし。
+    pub sale_starts_at: Option<String>,
+    /// 販売終了日時 (RFC 3339、この時刻を含まない)。`None` は終了の制限なし。
+    pub sale_ends_at: Option<String>,
 }
 
 /// The choices one product offers, priced in whole yen for the screens.
@@ -522,6 +526,8 @@ fn into_menu_item_response(item: MenuItem) -> MenuItemResponse {
         category: item.category,
         storefront_product_id: item.storefront_product_id,
         image_urls: displayable_image_urls(item.image_urls),
+        sale_starts_at: item.sale_starts_at,
+        sale_ends_at: item.sale_ends_at,
     }
 }
 
@@ -611,7 +617,25 @@ mod tests {
             publication_status: publication_status.to_owned(),
             storefront_product_id: storefront_product_id.map(str::to_owned),
             image_urls: Vec::new(),
+            sale_starts_at: None,
+            sale_ends_at: None,
         }
+    }
+
+    #[test]
+    fn the_sale_period_reaches_the_menu_editor_unchanged() {
+        let mut item = master("季節のラテ", "ACTIVE", "PUBLIC", Some("pd_1"));
+        item.sale_starts_at = Some("2026-11-30T15:00:00+00:00".to_owned());
+        item.sale_ends_at = Some("2026-12-25T15:00:00+00:00".to_owned());
+        let response = into_menu_item_response(item);
+        assert_eq!(
+            response.sale_starts_at.as_deref(),
+            Some("2026-11-30T15:00:00+00:00")
+        );
+        assert_eq!(
+            response.sale_ends_at.as_deref(),
+            Some("2026-12-25T15:00:00+00:00")
+        );
     }
 
     #[test]
@@ -661,6 +685,8 @@ mod tests {
             category: None,
             published: true,
             option_groups,
+            sale_starts_at: None,
+            sale_ends_at: None,
         }
     }
 

@@ -41,6 +41,14 @@ it('shows a sold-out product and prevents adding it while allowing removal', () 
   expect(screen.getByRole('button', { name: 'カフェラテを1つ減らす' })).toBeEnabled()
 })
 
+it('says outside the sale period rather than sold out for a limited item', () => {
+  const ended = [{ ...groups[0], items: [{ ...groups[0].items[0], orderable: false, outsideSalePeriod: true }] }]
+  render(<MenuStep {...props} groups={ended} />)
+  expect(screen.getByText('販売期間外')).toBeInTheDocument()
+  expect(screen.queryByText('売切れ')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'カフェラテを1つ追加' })).toBeDisabled()
+})
+
 it('shows the product photo alongside its name and price', () => {
   const photographed = [{ ...groups[0], items: [{ ...groups[0].items[0], imageUrls: ['https://field.example/photo'] }] }]
   render(<MenuStep {...props} groups={photographed} />)

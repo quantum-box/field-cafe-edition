@@ -92,6 +92,31 @@ describe("the Field API's menu response", () => {
   it('answers an unusable body with an empty board rather than throwing', () => {
     expect(normalizeFieldMenu(null)).toEqual({ categories: [], items: [] })
   })
+
+  it('marks an unorderable item outside its sale period, and only that one', () => {
+    const now = Date.parse('2026-12-26T00:00:00Z')
+    const menu = normalizeFieldMenu({
+      categories: [],
+      products: {
+        items: [
+          { id: 'pd_ended', name: '季節のラテ', list_price: 600, orderable: false,
+            sale_starts_at: '2026-11-30T15:00:00+00:00', sale_ends_at: '2026-12-25T15:00:00+00:00' },
+          { id: 'pd_sold_out', name: 'ブレンド', list_price: 400, orderable: false,
+            sale_starts_at: null, sale_ends_at: null },
+          { id: 'pd_upcoming', name: '春のタルト', list_price: 700, orderable: false,
+            sale_starts_at: '2027-02-28T15:00:00+00:00', sale_ends_at: null },
+          { id: 'pd_now', name: '冬のスープ', list_price: 500, orderable: true,
+            sale_starts_at: '2026-11-30T15:00:00+00:00', sale_ends_at: '2027-01-31T15:00:00+00:00' },
+        ],
+      },
+    }, now)
+    expect(menu.items.map((item) => [item.id, item.outsideSalePeriod ?? false])).toEqual([
+      ['pd_ended', true],
+      ['pd_sold_out', false],
+      ['pd_upcoming', true],
+      ['pd_now', false],
+    ])
+  })
 })
 
 describe("the Field API's order response", () => {
