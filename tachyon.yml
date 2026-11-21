@@ -234,7 +234,7 @@ spec:
             - name: ORDER_SYNC_SECRET
               type: credential
               valueFrom:
-                secret: fieldcafe/ORDER_SYNC_PREVIEW_SECRET
+                secret: fieldcafe-order-bff/ORDER_SYNC_PREVIEW_SECRET
             # UI/BFF/Fieldを組で検証する環境を別途指定するまで本番データに触れない。
             - name: ORDER_BFF_DISABLED
               value: "true"
