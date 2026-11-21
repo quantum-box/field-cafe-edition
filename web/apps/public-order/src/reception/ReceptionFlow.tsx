@@ -5,7 +5,7 @@ import { submitPreReception } from '../server/reception.functions'
 import {
   formatExpiry,
   formatYen,
-  type OwnerInput,
+  type GuestBox,
   type PreReception,
   type ReceptionForm,
 } from './contract'
@@ -18,6 +18,7 @@ import {
   validateDogs,
   validateOwner,
   type DogForm,
+  type OwnerForm,
 } from './form'
 import { forgetPreReception, recallPreReception, rememberPreReception } from './storage'
 
@@ -42,7 +43,7 @@ interface ReceptionFlowProps {
 export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
   const [currentStep, setCurrentStep] = useState(0)
   const [dogCount, setDogCount] = useState<number | null>(null)
-  const [owner, setOwner] = useState<OwnerInput>(EMPTY_OWNER)
+  const [owner, setOwner] = useState<OwnerForm>(EMPTY_OWNER)
   const [dogs, setDogs] = useState<DogForm[]>([emptyDog()])
   const [confirmedRules, setConfirmedRules] = useState<string[]>([])
   const [stepError, setStepError] = useState<string | null>(null)
@@ -57,7 +58,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
     if (remembered) setResult(remembered)
   }, [tenantId])
 
-  const { limits } = form
+  const { limits, boxes } = form
   const course = form.courses.find((entry) => entry.dogCount === dogCount) ?? null
   const allRulesConfirmed =
     form.rules.length > 0 && form.rules.every((rule) => confirmedRules.includes(rule.id))
@@ -77,7 +78,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
     setStepError(null)
   }
 
-  const updateOwner = (field: keyof OwnerInput, value: string) => {
+  const updateOwner = (field: keyof OwnerForm, value: string) => {
     setOwner((current) => ({ ...current, [field]: value }))
   }
 
@@ -99,7 +100,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
       return
     }
     if (currentStep === 1) {
-      const error = validateOwner(owner, limits)
+      const error = validateOwner(owner, limits, boxes)
       if (error) {
         setStepError(error)
         return
@@ -118,7 +119,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (dogCount === null) return
-    const error = validateOwner(owner, limits) ?? validateDogs(dogs, limits)
+    const error = validateOwner(owner, limits, boxes) ?? validateDogs(dogs, limits)
     if (error || !allRulesConfirmed) {
       setStepError(error ?? '未入力の項目があります。入力内容をご確認ください。')
       return
@@ -130,7 +131,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
       const created = await submitPreReception({
         data: {
           tenantId,
-          owner: toOwnerInput(owner),
+          owner: toOwnerInput(owner, boxes),
           dogs: dogs.map(toDogInput),
           confirmedRules,
         },
@@ -248,19 +249,48 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
                 <span>お名前 <b>必須</b></span>
                 <input autoComplete="name" value={owner.name} onChange={(event) => updateOwner('name', event.target.value)} placeholder="山田 花子" />
               </label>
-              <label className="rc-field">
-                <span>ふりがな <em>任意</em></span>
-                <input value={owner.nameKana} onChange={(event) => updateOwner('nameKana', event.target.value)} placeholder="やまだ はなこ" />
-                <small>店舗でお伺いする場合があります。</small>
-              </label>
+              {boxes.nameKana.shown && (
+                <label className="rc-field">
+                  <span>{boxes.nameKana.label} <RequiredMark box={boxes.nameKana} /></span>
+                  <input value={owner.nameKana} onChange={(event) => updateOwner('nameKana', event.target.value)} placeholder="やまだ はなこ" />
+                  {!boxes.nameKana.required && <small>店舗でお伺いする場合があります。</small>}
+                </label>
+              )}
               <label className="rc-field">
                 <span>電話番号 <b>必須</b></span>
                 <input type="tel" inputMode="tel" autoComplete="tel" value={owner.phone} onChange={(event) => updateOwner('phone', event.target.value)} placeholder="090-1234-5678" />
               </label>
-              <label className="rc-field">
-                <span>メール <em>任意</em></span>
-                <input type="email" inputMode="email" autoComplete="email" value={owner.email ?? ''} onChange={(event) => updateOwner('email', event.target.value)} placeholder="guest@example.com" />
-              </label>
+              {boxes.email.shown && (
+                <label className="rc-field">
+                  <span>{boxes.email.label} <RequiredMark box={boxes.email} /></span>
+                  <input type="email" inputMode="email" autoComplete="email" value={owner.email ?? ''} onChange={(event) => updateOwner('email', event.target.value)} placeholder="guest@example.com" />
+                </label>
+              )}
+              {boxes.address.shown && (
+                <fieldset className="rc-fields">
+                  <legend>{boxes.address.label} <RequiredMark box={boxes.address} /></legend>
+                  <label className="rc-field">
+                    <span>郵便番号</span>
+                    <input inputMode="numeric" autoComplete="postal-code" value={owner.postalCode ?? ''} onChange={(event) => updateOwner('postalCode', event.target.value)} placeholder="100-0001" />
+                  </label>
+                  <label className="rc-field">
+                    <span>都道府県</span>
+                    <input autoComplete="address-level1" value={owner.state ?? ''} onChange={(event) => updateOwner('state', event.target.value)} placeholder="東京都" />
+                  </label>
+                  <label className="rc-field">
+                    <span>市区町村</span>
+                    <input autoComplete="address-level2" value={owner.city ?? ''} onChange={(event) => updateOwner('city', event.target.value)} placeholder="千代田区" />
+                  </label>
+                  <label className="rc-field">
+                    <span>番地</span>
+                    <input autoComplete="address-line1" value={owner.address1 ?? ''} onChange={(event) => updateOwner('address1', event.target.value)} placeholder="千代田1-1" />
+                  </label>
+                  <label className="rc-field">
+                    <span>建物名・部屋番号 <em>任意</em></span>
+                    <input autoComplete="address-line2" value={owner.address2 ?? ''} onChange={(event) => updateOwner('address2', event.target.value)} />
+                  </label>
+                </fieldset>
+              )}
             </div>
           )}
 
@@ -353,7 +383,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
             <dd>{course ? `${course.title} · ${formatYen(course.amount)}` : '未選択'}</dd>
             {course && currentStep > 0 && <button type="button" onClick={() => moveToStep(0)}>変更</button>}
           </div>
-          <div className={validateOwner(owner, limits) === null ? 'is-filled' : ''}>
+          <div className={validateOwner(owner, limits, boxes) === null ? 'is-filled' : ''}>
             <dt>お客さま</dt>
             <dd>{owner.name.trim() || '入力待ち'}</dd>
             {currentStep > 1 && <button type="button" onClick={() => moveToStep(1)}>変更</button>}
@@ -371,6 +401,11 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
       </section>
     </main>
   )
+}
+
+/** 「必須」か「任意」か。店がお客さま入力で必須にした欄だけが必須になる。 */
+function RequiredMark({ box }: { box: GuestBox }) {
+  return box.required ? <b>必須</b> : <em>任意</em>
 }
 
 function ReceptionHeader({ storeName, badge }: { storeName: string; badge: string }) {

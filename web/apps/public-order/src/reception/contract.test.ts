@@ -22,6 +22,24 @@ describe('the public reception contract', () => {
     expect(form.limits.phoneDigits).toEqual({ min: 10, max: 11 })
   })
 
+  it('keeps the old phone form when the API sends no box settings', () => {
+    const form = normalizeReceptionForm({ storeName: 'Bernard Square' })
+    expect(form.boxes.nameKana).toEqual({ shown: true, required: false, label: 'ふりがな' })
+    expect(form.boxes.address.shown).toBe(false)
+  })
+
+  it('reads which boxes the store asks of guests', () => {
+    const form = normalizeReceptionForm({
+      receptionFields: [
+        { fieldKey: 'customer_name_kana', enabled: false, label: 'ふりがな', required: true },
+        { fieldKey: 'customer_address', enabled: true, label: 'ご住所', required: true },
+      ],
+    })
+    expect(form.boxes.nameKana).toEqual({ shown: false, required: false, label: 'ふりがな' })
+    expect(form.boxes.address).toEqual({ shown: true, required: true, label: 'ご住所' })
+    expect(form.boxes.email.shown).toBe(false)
+  })
+
   it('names the store even when the API left it blank', () => {
     expect(normalizeReceptionForm({ storeName: '  ' }).storeName).toBe('Field Cafe')
   })
