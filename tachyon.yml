@@ -160,7 +160,7 @@ spec:
             - name: ORDER_SYNC_SECRET
               type: credential
               valueFrom:
-                secret: fieldcafe/ORDER_SYNC_PREVIEW_SECRET
+                secret: fieldcafe-shared/ORDER_SYNC_PREVIEW_SECRET
             # 同一PR専用BFFの配備を確認するまでは既存の注文経路を使う。
             - name: ORDER_BFF_BASE_URL
               value: disabled
@@ -172,7 +172,7 @@ spec:
         - name: ORDER_SYNC_SECRET
           type: credential
           valueFrom:
-            secret: fieldcafe/ORDER_SYNC_SECRET
+            secret: fieldcafe-shared/ORDER_SYNC_SECRET
         # 共有注文 BFF は Cafe Worker から公開経路で接続する。
         - name: ORDER_BFF_BASE_URL
           value: https://fieldcafe-order-bff.txcloud.app
@@ -187,6 +187,8 @@ spec:
           value: https://fieldcafe-api.txcloud.app
 
     # 注文BFF。先にこのWorkerの配備と疎通確認を完了してからfieldcafeを切り替える。
+    # ORDER_SYNC_SECRET は fieldcafe と同じ値を共有する。app は他 app の Secret を
+    # 読めない（PLT-6636）ので、どの app 名でもない共有 vault `fieldcafe-shared` に置く。
     # worker.durableObjects/migrationsはPLT-4353の本番反映が前提。
     - name: fieldcafe-order-bff
       repository:
@@ -234,7 +236,7 @@ spec:
             - name: ORDER_SYNC_SECRET
               type: credential
               valueFrom:
-                secret: fieldcafe-order-bff/ORDER_SYNC_PREVIEW_SECRET
+                secret: fieldcafe-shared/ORDER_SYNC_PREVIEW_SECRET
             # UI/BFF/Fieldを組で検証する環境を別途指定するまで本番データに触れない。
             - name: ORDER_BFF_DISABLED
               value: "true"
@@ -242,7 +244,7 @@ spec:
         - name: ORDER_SYNC_SECRET
           type: credential
           valueFrom:
-            secret: fieldcafe/ORDER_SYNC_SECRET
+            secret: fieldcafe-shared/ORDER_SYNC_SECRET
 
     # ── 管理コンソール（スタッフ端末の画面）─────────────────────────────
     # desktop/ の React SPA をそのままブラウザへ配る。Tauri 版と同じ
