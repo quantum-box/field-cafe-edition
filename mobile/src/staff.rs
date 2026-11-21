@@ -185,6 +185,10 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
     let search_input = InputRef::new();
     let table_input = InputRef::new();
     let dragging = signal(false);
+    // テーブル番号を打つあいだは、カートの帯をキーボードの上へ持ち上げる
+    // （そのままだと入力欄と「注文する」がキーボードの下に隠れる）。
+    let keyboard = signal(0.0_f32);
+    let table_focused = signal(false);
     let on_list_scroll = move |event: whisker::event::ScrollEvent| {
         let now = event.detail.is_dragging;
         if now && !dragging.get_untracked() {
@@ -547,21 +551,26 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                 }
             }
             // 下にカートのまとめ。テーブル番号と「注文する」。
+            KeyboardObserver(on_change: move |height: f32| keyboard.set(height))
             Show(when: move || count.get() > 0) {
                 View(
-                    style: css!(
-                        position: PositionKind::Absolute,
-                        left: px(0),
-                        right: px(0),
-                        bottom: px(TAB_BAR_SPACE - 20.0),
-                        display: Display::Flex,
-                        flex_direction: FlexDirection::Column,
-                        gap: px(10),
-                        padding: (px(12), px(16)),
-                        background_color: hex(SYSTEM_BACKGROUND),
-                    )
-                    .border_top(hairline())
-                    .z_index(5),
+                    style: computed(move || {
+                        let k = keyboard.get();
+                        let lifted = table_focused.get() && k > 0.0;
+                        css!(
+                            position: PositionKind::Absolute,
+                            left: px(0),
+                            right: px(0),
+                            bottom: px(if lifted { k } else { TAB_BAR_SPACE - 20.0 }),
+                            display: Display::Flex,
+                            flex_direction: FlexDirection::Column,
+                            gap: px(10),
+                            padding: (px(12), px(16)),
+                            background_color: hex(SYSTEM_BACKGROUND),
+                        )
+                        .border_top(hairline())
+                        .z_index(5)
+                    }),
                 ) {
                     View(
                         style: css!(
@@ -574,6 +583,8 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                         Input(
                             text: table,
                             input_ref: table_input,
+                            on_focus: move |_| table_focused.set(true),
+                            on_blur: move |_| table_focused.set(false),
                             placeholder: "テーブル番号（空ならお持ち帰り）",
                             keyboard_type: KeyboardType::Number,
                             style: css!(
