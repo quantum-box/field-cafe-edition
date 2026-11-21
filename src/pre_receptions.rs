@@ -316,11 +316,14 @@ const PRE_RECEPTION_SELECT: &str = r"SELECT
 
 // ── 公開経路の門番 ──────────────────────────────────────────────────────
 
+/// 受付項目を Field から読んだ時刻と、その内容。
+type CachedGuestFields = (Instant, Vec<GuestReceptionField>);
+
 /// 公開経路だけが使う、店舗ごとの状態。屋号と受付項目のキャッシュと、書き込みの予算。
 #[derive(Clone, Default)]
 pub struct PublicReceptionGuard {
     store_names: Arc<Mutex<HashMap<String, (Instant, String)>>>,
-    guest_fields: Arc<Mutex<HashMap<String, (Instant, Vec<GuestReceptionField>)>>>,
+    guest_fields: Arc<Mutex<HashMap<String, CachedGuestFields>>>,
     budget: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
 }
 
