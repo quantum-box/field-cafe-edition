@@ -154,7 +154,14 @@ spec:
         - binding: PUBLIC_ORDER_SESSIONS
           title: field-cafe-public-order-sessions
       environments:
-        production: {}
+        # 本番用の同期 secret は production にだけ置く。全環境共通の envVars に置くと、
+        # PR preview の IaC plan が「preview から本番用の参照は使えない」と拒否する。
+        production:
+          envVars:
+            - name: ORDER_SYNC_SECRET
+              type: credential
+              valueFrom:
+                secret: fieldcafe/ORDER_SYNC_SECRET
         preview:
           envVars:
             - name: ORDER_SYNC_SECRET
@@ -169,10 +176,6 @@ spec:
           value: https://fieldcafe-console.txcloud.app,tauri://localhost,http://tauri.localhost
         - name: FIELD_CAFE_PLATFORM_ID
           value: tn_01hjjn348rn3t49zz6hvmfq67p
-        - name: ORDER_SYNC_SECRET
-          type: credential
-          valueFrom:
-            secret: fieldcafe/ORDER_SYNC_SECRET
         # 共有注文 BFF は Cafe Worker から公開経路で接続する。
         - name: ORDER_BFF_BASE_URL
           value: https://fieldcafe-order-bff.txcloud.app
@@ -230,7 +233,14 @@ spec:
             newSqliteClasses:
               - OrderGroup
       environments:
-        production: {}
+        # 本番用の同期 secret は production にだけ置く。全環境共通の envVars に置くと、
+        # PR preview の IaC plan が「preview から本番用の参照は使えない」と拒否する。
+        production:
+          envVars:
+            - name: ORDER_SYNC_SECRET
+              type: credential
+              valueFrom:
+                secret: fieldcafe-order-bff/ORDER_SYNC_SECRET
         preview:
           envVars:
             - name: ORDER_SYNC_SECRET
@@ -240,11 +250,6 @@ spec:
             # UI/BFF/Fieldを組で検証する環境を別途指定するまで本番データに触れない。
             - name: ORDER_BFF_DISABLED
               value: "true"
-      envVars:
-        - name: ORDER_SYNC_SECRET
-          type: credential
-          valueFrom:
-            secret: fieldcafe-order-bff/ORDER_SYNC_SECRET
 
     # ── 管理コンソール（スタッフ端末の画面）─────────────────────────────
     # desktop/ の React SPA をそのままブラウザへ配る。Tauri 版と同じ
