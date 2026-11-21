@@ -1,0 +1,101 @@
+# スタッフ用モバイルアプリ（mobile/、Whisker）をビルドして TestFlight に上げる。
+# main への merge で mobile/ が変わったとき、v* タグ、手動で動く。
+# 手順は ~/git/tachyonfield-whisker の testflight.yml と同じ。
+#
+# 最初に一度だけ要るもの:
+# - mobile/credentials/（App Store Connect API キー、age で暗号化済み）。
+#   `whisker credential ios` で作ったもの。
+# - リポジトリの Secret `WHISKER_CREDENTIALS_KEY`：上を復号する AGE-SECRET-KEY-1…。
+# - （あとからでよい）Secret `IOS_DEV_CERT_P12`（"Apple Development" 証明書と秘密鍵の
+#   .p12 を base64 にしたもの）と `IOS_DEV_CERT_PASSWORD`。無くても動くが、ランナーごとに
+#   開発証明書が作られ、続けるとアカウントの上限に当たる。
+# - App Store Connect に bundle id `com.quantumbox.fieldcafe.staff` のアプリ。
+name: Mobile TestFlight
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+    paths:
+      - "mobile/**"
+      - "!mobile/**.md"
+      - ".github/workflows/mobile-testflight.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-testflight
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: mobile
+
+jobs:
+  upload:
+    name: Build and upload
+    # Liquid Glass（UIGlassEffect）に Xcode 26 が要る。
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      # TestFlight は上げるたびに新しいビルド番号が要る。
+      BUILD_NUMBER: ${{ github.run_number }}
+      WHISKER_CREDENTIALS_KEY: ${{ secrets.WHISKER_CREDENTIALS_KEY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mobile
+
+      - name: Install Whisker CLI
+        run: cargo install whisker-cli --version 0.18.0 --locked
+
+      - name: Check credentials
+        run: |
+          test -n "$WHISKER_CREDENTIALS_KEY" || { echo "::error::Secret WHISKER_CREDENTIALS_KEY is not set"; exit 1; }
+          test -f credentials/recipients.txt || { echo "::error::mobile/credentials/ is missing"; exit 1; }
+
+      - name: Install signing certificate
+        env:
+          IOS_DEV_CERT_P12: ${{ secrets.IOS_DEV_CERT_P12 }}
+          IOS_DEV_CERT_PASSWORD: ${{ secrets.IOS_DEV_CERT_PASSWORD }}
+        run: |
+          if [ -z "$IOS_DEV_CERT_P12" ]; then
+            echo "::warning::IOS_DEV_CERT_P12 が無いので、Xcode が開発証明書を新しく作ります（何度も続くとアカウントの上限に当たる）"
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          printf '%s' "$IOS_DEV_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$IOS_DEV_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          rm "$RUNNER_TEMP/cert.p12"
+          curl -fsSL https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/wwdr.cer"
+          security import "$RUNNER_TEMP/wwdr.cer" -k "$keychain" || true
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain"
+
+      - name: Build .ipa
+        run: whisker build ipa --no-tui
+
+      - name: Upload to TestFlight
+        run: whisker submit ios --no-tui
+
+      - name: Remove signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true

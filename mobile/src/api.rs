@@ -1,0 +1,551 @@
+//! Field API と Cognito への呼び出し。
+//!
+//! どれも同期（ブロッキング）呼び出しなので、UI からは必ず
+//! `run_blocking` 経由で別スレッドで呼ぶ。トークンはメモリにだけ持ち、
+//! ディスクには書かない。
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+/// Web クライアント（apps/client/src/platform/auth/auth-config.ts）と同じ公開クライアント。
+const COGNITO_ENDPOINT: &str = "https://cognito-idp.ap-northeast-1.amazonaws.com/";
+const COGNITO_CLIENT_ID: &str = "5n3h0du82ll3t02m99gnr8qj27";
+
+const FIELD_API_BASE_URL: &str = "https://tachyon-field-api.txcloud.app";
+
+/// Cafe Edition のスタッフ向け API（tachyon.yml の fieldcafe-api）。
+/// 注文・メニュー・顧客はここを通す。Field を直接呼ばない（README の方針）。
+const CAFE_API_BASE_URL: &str = "https://fieldcafe-api.txcloud.app";
+
+/// Cafe の店舗が属するプラットフォーム（.env.example の FIELD_CAFE_PLATFORM_ID の既定）。
+/// Field Agent を呼ぶときに使う。
+const CAFE_PLATFORM_ID: &str = "tn_01hjjn348rn3t49zz6hvmfq67p";
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Tenant {
+    pub id: String,
+    pub name: String,
+    pub environment: String,
+    pub platform_id: String,
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(15))
+        .build()
+}
+
+/// サインインの結果。リフレッシュトークンは次回起動時の自動サインインに使う。
+pub struct Session {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+}
+
+/// アクセストークンが切れたときに `describe_error` が返す文言。
+/// 画面側はこれを見て、リフレッシュトークンで取り直す。
+pub const EXPIRED: &str = "サインインの有効期限が切れました。もう一度サインインしてください";
+
+fn cognito(target: &str, body: Value) -> Result<Value, String> {
+    let response = agent()
+        .post(COGNITO_ENDPOINT)
+        .set("Content-Type", "application/x-amz-json-1.1")
+        .set(
+            "X-Amz-Target",
+            &format!("AWSCognitoIdentityProviderService.{target}"),
+        )
+        .send_string(&body.to_string());
+    match response {
+        Ok(response) => response.into_json().map_err(|e| e.to_string()),
+        Err(ureq::Error::Status(_, response)) => {
+            let value: Value = response.into_json().unwrap_or(Value::Null);
+            let kind = value["__type"].as_str().unwrap_or_default();
+            Err(match kind {
+                "NotAuthorizedException" => REJECTED.into(),
+                "UserNotFoundException" => "このアカウントは見つかりません".into(),
+                "UserNotConfirmedException" => "アカウントの確認が終わっていません".into(),
+                _ => value["message"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "サインインに失敗しました".into()),
+            })
+        }
+        Err(error) => Err(format!("通信できません: {error}")),
+    }
+}
+
+fn session_from(value: Value) -> Result<Session, String> {
+    if let Some(challenge) = value["ChallengeName"].as_str() {
+        return Err(format!(
+            "追加の確認（{challenge}）が必要なアカウントです。この試作アプリはまだ対応していません"
+        ));
+    }
+    let result = &value["AuthenticationResult"];
+    let access_token = result["AccessToken"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or("サインイン結果にトークンがありません")?;
+    Ok(Session {
+        access_token,
+        refresh_token: result["RefreshToken"].as_str().map(str::to_owned),
+    })
+}
+
+/// ID とパスワードで Cognito にサインインする。
+pub fn sign_in(username: &str, password: &str) -> Result<Session, String> {
+    session_from(cognito(
+        "InitiateAuth",
+        json!({
+            "AuthFlow": "USER_PASSWORD_AUTH",
+            "ClientId": COGNITO_CLIENT_ID,
+            "AuthParameters": { "USERNAME": username, "PASSWORD": password },
+        }),
+    )?)
+}
+
+/// 保存しておいたリフレッシュトークンで、新しいアクセストークンを取る。
+pub fn refresh(refresh_token: &str) -> Result<Session, String> {
+    session_from(
+        cognito(
+            "InitiateAuth",
+            json!({
+                "AuthFlow": "REFRESH_TOKEN_AUTH",
+                "ClientId": COGNITO_CLIENT_ID,
+                "AuthParameters": { "REFRESH_TOKEN": refresh_token },
+            }),
+        )
+        .map_err(|error| {
+            // 断られた（期限切れ・取り消し済み）ときだけ EXPIRED。通信の失敗はそのまま返す。
+            if error == REJECTED {
+                EXPIRED.to_owned()
+            } else {
+                error
+            }
+        })?,
+    )
+    .map_err(|_| EXPIRED.to_owned())
+}
+
+/// Cognito がトークンやパスワードを受け付けなかったときの文言（`cognito` が返す）。
+const REJECTED: &str = "メールアドレスかパスワードが違います";
+
+/// サインアウト時に、リフレッシュトークンを Cognito 側でも使えなくする。
+pub fn revoke(refresh_token: &str) {
+    let _ = cognito(
+        "RevokeToken",
+        json!({ "ClientId": COGNITO_CLIENT_ID, "Token": refresh_token }),
+    );
+}
+
+fn field_request(
+    method: &str,
+    path: &str,
+    token: &str,
+    operator_id: &str,
+    platform_id: &str,
+) -> ureq::Request {
+    agent()
+        .request(method, &format!("{FIELD_API_BASE_URL}{path}"))
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("x-operator-id", operator_id)
+        .set("x-platform-id", platform_id)
+        .set("Accept", "application/json")
+}
+
+fn describe_error(error: ureq::Error) -> String {
+    match error {
+        ureq::Error::Status(401, _) => EXPIRED.into(),
+        ureq::Error::Status(403, response) => {
+            let body: Value = response.into_json().unwrap_or(Value::Null);
+            match (body["code"].as_str(), body["message"].as_str()) {
+                (Some(code), Some(message)) => format!("この操作の権限がありません（{code}: {message}）"),
+                _ => "この操作の権限がありません".into(),
+            }
+        }
+        ureq::Error::Status(status, response) => {
+            let body: Value = response.into_json().unwrap_or(Value::Null);
+            let message = body["message"]
+                .as_str()
+                .or_else(|| body["error"].as_str())
+                .unwrap_or("");
+            format!("Field API がエラーを返しました（{status}）{message}")
+        }
+        ureq::Error::Transport(transport) => format!("通信できません: {transport}"),
+    }
+}
+
+fn cafe_request(method: &str, path: &str, token: &str, store_id: Option<&str>) -> ureq::Request {
+    let request = agent()
+        .request(method, &format!("{CAFE_API_BASE_URL}{path}"))
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Accept", "application/json");
+    match store_id {
+        Some(id) => request.set("x-operator-id", id),
+        None => request,
+    }
+}
+
+/// サインインした人が扱える店舗（desktop の fetchStores と同じ GET /v1/session）。
+pub fn list_tenants(token: &str) -> Result<Vec<Tenant>, String> {
+    let body: Value = cafe_request("GET", "/v1/session", token, None)
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))?;
+    let mut stores: Vec<Tenant> = body["stores"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|store| {
+            Some(Tenant {
+                id: store["id"].as_str()?.to_owned(),
+                name: store["name"].as_str()?.trim().to_owned(),
+                environment: "production".to_owned(),
+                platform_id: CAFE_PLATFORM_ID.to_owned(),
+            })
+        })
+        .collect();
+    stores.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(stores)
+}
+
+/// 店頭で売っているメニュー（desktop の注文画面と同じ GET /v1/menu）。
+pub fn fetch_menu(token: &str, tenant: &Tenant) -> Result<Value, String> {
+    cafe_request("GET", "/v1/menu", token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// 進行中の注文（GET /v1/orders、scope は既定の open）。
+pub fn fetch_open_orders(token: &str, tenant: &Tenant) -> Result<Vec<Value>, String> {
+    let mut body: Value = cafe_request("GET", "/v1/orders", token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))?;
+    match body["orders"].take() {
+        Value::Array(orders) => Ok(orders),
+        _ => Err("応答の形が想定と違います".into()),
+    }
+}
+
+/// スタッフが入れた注文を出す（POST /v1/orders、channel は staff）。
+pub fn place_order(token: &str, tenant: &Tenant, body: &Value) -> Result<Value, String> {
+    cafe_request("POST", "/v1/orders", token, Some(&tenant.id))
+        .send_json(body.clone())
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// 注文を次の段階へ進める（desktop の OrderQueue と同じ POST /v1/orders/{id}/{transition}）。
+pub fn advance_order(token: &str, tenant: &Tenant, order_id: &str, transition: &str) -> Result<Value, String> {
+    cafe_request("POST", &format!("/v1/orders/{order_id}/{transition}"), token, Some(&tenant.id))
+        .send_json(json!({}))
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// 機能の一覧を取る。応答の `list_key`（`items` など）に入った配列を返す。
+/// 配列がそのまま返る API にも対応する。
+///
+/// 応答に `hasMore: true` があれば `offset` を進めて続きも読み、全部をつなげて返す
+/// （画面の検索は手元の行で絞り込むので、読み残すと見つからなくなる）。
+/// 読みすぎを防ぐため `MAX_PAGES` ページで止める。
+pub fn fetch_list(
+    token: &str,
+    tenant: &Tenant,
+    path: &str,
+    list_key: &str,
+) -> Result<Vec<Value>, String> {
+    const MAX_PAGES: usize = 20;
+    let mut list = Vec::new();
+    for _ in 0..MAX_PAGES {
+        let page_path = if list.is_empty() {
+            path.to_owned()
+        } else {
+            let joiner = if path.contains('?') { '&' } else { '?' };
+            format!("{path}{joiner}offset={}", list.len())
+        };
+        let body: Value = cafe_request("GET", &page_path, token, Some(&tenant.id))
+            .call()
+            .map_err(describe_error)?
+            .into_json()
+            .map_err(|e| format!("応答を読めません: {e}"))?;
+        let (items, has_more) = match body {
+            Value::Array(items) => (items, false),
+            mut body => {
+                let has_more = body["hasMore"]
+                    .as_bool()
+                    .or_else(|| body["has_more"].as_bool());
+                match body[list_key].take() {
+                    Value::Array(items) => (items, has_more.unwrap_or(false)),
+                    _ => return Err("応答の形が想定と違います".into()),
+                }
+            }
+        };
+        let got = items.len();
+        list.extend(items);
+        if !has_more || got == 0 {
+            break;
+        }
+    }
+    Ok(list)
+}
+
+/// 1 件を取り直す（一覧の応答には入っていない項目を詳細で出すため）。
+pub fn fetch_record(token: &str, tenant: &Tenant, path: &str) -> Result<Value, String> {
+    cafe_request("GET", path, token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// Field Agent の execute だけを流す Worker。本番 API は応答をため込む（Lambda）ので、
+/// Web 版（apps/client/src/api/field-stream-url.ts）と同じくこちらへ送る。
+const AGENT_STREAM_BASE_URL: &str = "https://field-agent-stream.txcloud.app";
+
+/// Field Agent から届いた 1 つの知らせ。
+pub enum AgentEvent {
+    /// 返事の文の続き。`kind` が変わったら別の段落として扱う。
+    Text { kind: String, text: String },
+    /// 操作を始めた。
+    ToolStart { id: String, label: String },
+    /// 操作が終わった。
+    ToolDone { id: String, label: String, ok: bool },
+    /// 最後のまとめ（文として流れてこなかったときだけ出す）。
+    Completion(String),
+    /// 途中で失敗した。
+    Failed(String),
+    /// アクセストークンを取り直した。画面側はこれを覚えておく。
+    Renewed(String),
+    /// 添付ファイルを Field へ上げ終えた。次の回からもこの会話で使えるよう覚えておく。
+    Attached(Vec<AgentFile>),
+}
+
+/// Field Agent の会話を 1 つ作り、その ID（`as_…`）を返す。
+pub fn agent_session(token: &str, tenant: &Tenant) -> Result<String, String> {
+    let value: Value = field_request(
+        "POST",
+        "/v1/field/agent/sessions",
+        token,
+        &tenant.id,
+        &tenant.platform_id,
+    )
+    .send_json(json!({}))
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))?;
+    value["session_id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "会話を始められませんでした".into())
+}
+
+/// Field Agent に 1 つ頼み、返事を少しずつ `emit` に渡す（SSE）。
+/// 道具（Field の操作）はサーバー側で実行され、その経過も届く。
+/// `cancel` が立ったら、次の知らせを受けたところで読むのをやめる。
+pub fn agent_stream(
+    token: &str,
+    tenant: &Tenant,
+    session: &str,
+    task: &str,
+    files: &[AgentFile],
+    inline: &[Value],
+    cancel: &std::sync::atomic::AtomicBool,
+    emit: impl Fn(AgentEvent),
+) -> Result<(), String> {
+    use std::io::BufRead;
+    use std::sync::atomic::Ordering;
+
+    // 止められた頼みは、サーバーへ送らない（送ると操作が実行されてしまう）。
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+
+    let response = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        // 操作の実行中は何も届かないことがあるので、1 回の待ちは長めにとる。
+        .timeout_read(Duration::from_secs(150))
+        .build()
+        .post(&format!(
+            "{AGENT_STREAM_BASE_URL}/v1/field/agent/sessions/{session}/execute"
+        ))
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("x-operator-id", &tenant.id)
+        .set("x-platform-id", &tenant.platform_id)
+        .set("Accept", "text/event-stream")
+        .send_json(json!({
+            "task": task,
+            "page": "/mobile",
+            "server_tools": true,
+            "attachments": inline,
+            "files": files,
+            "allowed_jobs": [],
+        }))
+        .map_err(describe_error)?;
+
+    let mut reader = std::io::BufReader::new(response.into_reader());
+    let mut line = String::new();
+    let mut data = String::new();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        line.clear();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("通信が切れました: {e}"))?;
+        if read == 0 {
+            return Ok(());
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(rest) = trimmed.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+            continue;
+        }
+        if !trimmed.is_empty() || data.is_empty() {
+            continue;
+        }
+        let event: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        data.clear();
+        let kind = event["type"].as_str().unwrap_or_default();
+        match kind {
+            "say" | "assistant" | "ask" => {
+                if let Some(text) = event["text"].as_str() {
+                    emit(AgentEvent::Text {
+                        kind: kind.to_owned(),
+                        text: text.to_owned(),
+                    });
+                }
+            }
+            "tool_call_pending" => emit(AgentEvent::ToolStart {
+                id: event["tool_id"].as_str().unwrap_or_default().to_owned(),
+                label: tool_label(&event),
+            }),
+            "field_tool" => emit(AgentEvent::ToolDone {
+                id: event["tool_id"].as_str().unwrap_or_default().to_owned(),
+                label: tool_label(&event),
+                ok: event["state"].as_str() != Some("error"),
+            }),
+            "attempt_completion" => {
+                if let Some(result) = event["result"].as_str() {
+                    emit(AgentEvent::Completion(result.to_owned()));
+                }
+            }
+            "error" => {
+                let reason = event["message"]
+                    .as_str()
+                    .or_else(|| event["error"].as_str())
+                    .unwrap_or_default();
+                emit(AgentEvent::Failed(if reason.is_empty() {
+                    "Field Agent が途中で止まりました".into()
+                } else {
+                    format!("Field Agent が途中で止まりました（{reason}）")
+                }));
+                return Ok(());
+            }
+            "done" => return Ok(()),
+            _ => {}
+        }
+    }
+}
+
+/// 操作の名前を、画面に出す言葉にする（Web 版の toolLabel と同じ考え方。ID は出さない）。
+fn tool_label(event: &Value) -> String {
+    let args = match &event["args"] {
+        Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
+        other => other.clone(),
+    };
+    let arg = |key: &str| args[key].as_str().unwrap_or_default().to_owned();
+    match event["tool_name"].as_str().unwrap_or_default() {
+        "field_search_operations" => format!("操作を探す：{}", arg("query")),
+        "field_describe_operation" => "使い方を確認".into(),
+        "field_read_attachment" => "添付ファイルを読む".into(),
+        "field_upload_attachment" => "添付ファイルを送る".into(),
+        "field_execute_operation" => {
+            let operation = &event["operation"];
+            let summary = operation["summary"].as_str().filter(|s| !s.is_empty());
+            match summary {
+                Some(summary) => summary.to_owned(),
+                None => match operation["method"].as_str().unwrap_or("GET") {
+                    "GET" => "データを読む".into(),
+                    _ => "データを書き込む".into(),
+                },
+            }
+        }
+        "" => "操作".into(),
+        other => other.replace('_', " "),
+    }
+}
+
+/// Agent に渡すファイル。先に Field へ上げておき、その置き場所（id）で渡す。
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct AgentFile {
+    pub id: String,
+    pub name: String,
+    pub content_type: String,
+    pub size: u64,
+}
+
+/// 1 回で送れる大きさ。これより大きいファイルは、預け先の URL を受け取って直接上げる。
+const RELAY_UPLOAD_BYTES: usize = 4_500_000;
+
+/// Agent に渡すファイルを Field に上げ、置き場所の id を返す。
+pub fn upload_attachment(
+    token: &str,
+    tenant: &Tenant,
+    name: &str,
+    content_type: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let request = |method: &str, path: &str| {
+        field_request(method, path, token, &tenant.id, &tenant.platform_id)
+            .timeout(Duration::from_secs(120))
+    };
+    if bytes.len() <= RELAY_UPLOAD_BYTES {
+        let response: Value = request("POST", "/v1/field/agent/attachments/upload")
+            .query("name", name)
+            .query("content_type", content_type)
+            .set("Content-Type", "application/octet-stream")
+            .send_bytes(bytes)
+            .map_err(describe_error)?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        return attachment_id(&response);
+    }
+    let created: Value = request("POST", "/v1/field/agent/attachments")
+        .send_json(json!({ "name": name, "content_type": content_type, "size": bytes.len() }))
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| e.to_string())?;
+    let id = attachment_id(&created)?;
+    let url = created["upload_url"]
+        .as_str()
+        .ok_or("ファイルの預け先が返ってきませんでした")?;
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(300))
+        .build()
+        .put(url)
+        .set("content-type", content_type)
+        .send_bytes(bytes)
+        .map_err(|e| format!("ファイルを上げられませんでした: {e}"))?;
+    request("POST", "/v1/field/agent/attachments/confirm")
+        .send_json(json!({ "attachment_id": id }))
+        .map_err(describe_error)?;
+    Ok(id)
+}
+
+fn attachment_id(response: &Value) -> Result<String, String> {
+    response["attachment_id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "ファイルの置き場所が返ってきませんでした".into())
+}
