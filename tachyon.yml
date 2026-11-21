@@ -187,6 +187,8 @@ spec:
           value: https://fieldcafe-api.txcloud.app
 
     # 注文BFF。先にこのWorkerの配備と疎通確認を完了してからfieldcafeを切り替える。
+    # ORDER_SYNC_SECRET は fieldcafe と同じ値を持つ。app は他 app の Secret を読めない
+    # （PLT-6636）ので、BFF は自分の Secret（fieldcafe-order-bff/…）に同じ値を入れて読む。
     # worker.durableObjects/migrationsはPLT-4353の本番反映が前提。
     - name: fieldcafe-order-bff
       repository:
@@ -242,7 +244,7 @@ spec:
         - name: ORDER_SYNC_SECRET
           type: credential
           valueFrom:
-            secret: fieldcafe/ORDER_SYNC_SECRET
+            secret: fieldcafe-order-bff/ORDER_SYNC_SECRET
 
     # ── 管理コンソール（スタッフ端末の画面）─────────────────────────────
     # desktop/ の React SPA をそのままブラウザへ配る。Tauri 版と同じ
