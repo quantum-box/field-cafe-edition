@@ -1,6 +1,7 @@
 //! スタッフ向けの 2 画面。
 //!
-//! - 注文入力：メニューを押してカートに入れ、テーブル番号を添えて注文を出す
+//! - 注文入力：メニューを押してカートに入れ、テーブル番号を添えて注文を出す。
+//!   上の検索欄とカテゴリのチップで、目当ての商品まで絞り込める
 //!   （desktop の OrderPad をスマホ向けに絞ったもの。サイズやトッピングの選択はまだ無い）。
 //! - 注文ボード：進行中の注文を 5 秒ごとに読み直し、ボタン 1 つで次の段階へ進める
 //!   （desktop の OrderQueue と同じ。開きっぱなしで使う）。
@@ -69,6 +70,11 @@ struct MenuEntry {
     orderable: bool,
 }
 
+/// カテゴリが分からない商品をまとめる見出し。
+const UNCATEGORISED: &str = "その他";
+
+/// `GET /v1/menu` の応答を読む。カテゴリが付いていない商品は `category` を空にしておき、
+/// [`with_categories`] でメニュー管理のカテゴリを当てる。
 fn parse_menu(body: &Value) -> Vec<MenuEntry> {
     let categories: std::collections::HashMap<String, String> = body["categories"]
         .as_array()
@@ -88,11 +94,77 @@ fn parse_menu(body: &Value) -> Vec<MenuEntry> {
                 category: item["categoryId"]
                     .as_str()
                     .and_then(|id| categories.get(id).cloned())
-                    .unwrap_or_else(|| "その他".to_owned()),
+                    .unwrap_or_default(),
                 orderable: item["orderable"].as_bool().unwrap_or(true),
             })
         })
         .collect()
+}
+
+/// 注文用のメニューはカテゴリを持たないことがある。そのときはメニュー管理
+/// （`GET /v1/menu/items`）のカテゴリ名を当てる（desktop の OrderPad と同じ）。
+/// それでも分からない商品は「その他」にして最後へ回し、同じカテゴリの商品が
+/// 続くように並べ直す（カテゴリは出てきた順）。
+fn with_categories(mut menu: Vec<MenuEntry>, admin: &[Value]) -> Vec<MenuEntry> {
+    for entry in &mut menu {
+        if entry.category.is_empty() {
+            entry.category = admin
+                .iter()
+                .find(|item| item["storefrontProductId"].as_str() == Some(entry.id.as_str()))
+                .and_then(|item| item["category"].as_str())
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(UNCATEGORISED)
+                .to_owned();
+        }
+    }
+    let order = category_names(&menu);
+    menu.sort_by_key(|entry| {
+        let position = order.iter().position(|name| *name == entry.category);
+        (entry.category == UNCATEGORISED, position)
+    });
+    menu
+}
+
+/// メニューに出てくるカテゴリ名（出てきた順、重複なし）。
+fn category_names(menu: &[MenuEntry]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for entry in menu {
+        if !names.contains(&entry.category) {
+            names.push(entry.category.clone());
+        }
+    }
+    names
+}
+
+/// 検索語とカテゴリで絞ったメニュー。検索は商品名とカテゴリ名の両方に当てる。
+fn filter_menu(menu: &[MenuEntry], query: &str, category: Option<&str>) -> Vec<MenuEntry> {
+    menu.iter()
+        .filter(|entry| category.is_none_or(|name| entry.category == name))
+        .filter(|entry| search::matches(query, &entry.name) || search::matches(query, &entry.category))
+        .cloned()
+        .collect()
+}
+
+fn chip_style(selected: bool) -> Css {
+    css!(
+        display: Display::Flex,
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::Center,
+        height: px(32),
+        padding: (px(0), px(14)),
+        border_radius: px(16),
+        flex_shrink: 0.0,
+        background_color: hex(if selected { TINT } else { FILL }),
+    )
+}
+
+fn chip_text_style(selected: bool) -> Css {
+    css!(
+        color: if selected { Color::hex(0xFFFFFF) } else { hex(LABEL) },
+        font_size: px(15),
+        font_weight: FontWeight::Numeric(if selected { 600 } else { 400 }),
+    )
 }
 
 #[component]
@@ -105,14 +177,44 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
     let table = signal(String::new());
     let busy = signal(false);
     let placed = signal(String::new());
+    let query = signal(String::new());
+    // 絞り込むカテゴリ名。None は「すべて」。
+    let category = signal(None::<String>);
+    // 一覧を指でスクロールしはじめたら、検索欄とテーブル番号のキーボードを閉じる
+    // （開いたままだと一覧の下半分が隠れる）。
+    let search_input = InputRef::new();
+    let table_input = InputRef::new();
+    let dragging = signal(false);
+    let on_list_scroll = move |event: whisker::event::ScrollEvent| {
+        let now = event.detail.is_dragging;
+        if now && !dragging.get_untracked() {
+            search_input.blur();
+            table_input.blur();
+        }
+        if now != dragging.get_untracked() {
+            dragging.set(now);
+        }
+    };
 
     if let Some(current) = tenant.get_untracked() {
         spawn_local(async move {
-            let result = authed(token, move |access| api::fetch_menu(access, &current)).await;
+            let for_menu = current.clone();
+            let result = authed(token, move |access| api::fetch_menu(access, &for_menu)).await;
             loading.set(false);
-            match result {
-                Ok(body) => menu.set(parse_menu(&body)),
-                Err(message) => error.set(message),
+            let parsed = match result {
+                Ok(body) => parse_menu(&body),
+                Err(message) => return error.set(message),
+            };
+            menu.set(with_categories(parsed.clone(), &[]));
+            // カテゴリが引けなくても注文はできる。見出しが「その他」にまとまるだけ。
+            if parsed.iter().any(|entry| entry.category.is_empty()) {
+                let admin = authed(token, move |access| {
+                    api::fetch_list(access, &current, "/v1/menu/items", "items")
+                })
+                .await;
+                if let Ok(admin) = admin {
+                    menu.set(with_categories(parsed, &admin));
+                }
             }
         });
     }
@@ -181,11 +283,19 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
         });
     };
 
+    let categories = computed(move || menu.with(|menu| category_names(menu)));
+    let filtering = computed(move || !query.get().trim().is_empty() || category.get().is_some());
+    let clear_filters = move || {
+        query.set(String::new());
+        category.set(None);
+    };
+
     // カテゴリごとに見出しを挟む。
     let rows = computed(move || {
         let mut rows: Vec<(String, Option<MenuEntry>)> = Vec::new();
         let mut last = String::new();
-        for entry in menu.get() {
+        let visible = menu.with(|menu| filter_menu(menu, &query.get(), category.get().as_deref()));
+        for entry in visible {
             if entry.category != last {
                 last = entry.category.clone();
                 rows.push((format!("h:{last}"), None));
@@ -204,10 +314,130 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                 action_label: "",
                 on_action: |_| {},
             )
-            ScrollView(style: scroll_style()) {
+            // 検索欄とカテゴリ。一覧をスクロールしても上に残す。
+            View(
+                style: css!(
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                    flex_shrink: 0.0,
+                    gap: px(8),
+                    padding: (px(4), px(0), px(8), px(0)),
+                )
+                .border_bottom(hairline()),
+            ) {
+                View(
+                    style: css!(
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        gap: px(8),
+                        padding: (px(0), px(16)),
+                    ),
+                ) {
+                    Input(
+                        text: query,
+                        input_ref: search_input,
+                        placeholder: "商品名・カテゴリで検索",
+                        return_key: ReturnKey::Search,
+                        auto_capitalize: AutoCapitalize::None,
+                        style: css!(
+                            flex_grow: 1.0,
+                            flex_shrink: 1.0,
+                            height: px(36),
+                            font_size: px(17),
+                            padding: (px(0), px(10)),
+                            border_radius: px(10),
+                            background_color: hex(FILL),
+                            color: hex(LABEL),
+                        ),
+                    )
+                    Show(when: move || !query.get().is_empty()) {
+                        View(
+                            style: css!(
+                                width: px(32),
+                                height: px(32),
+                                border_radius: px(16),
+                                background_color: hex(FILL),
+                                display: Display::Flex,
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                            ),
+                            on_tap: move |_| query.set(String::new()),
+                        ) {
+                            Text(value: "×", style: css!(color: hex(SECONDARY_LABEL), font_size: px(20)))
+                        }
+                    }
+                }
+                Show(when: move || categories.with(|names| names.len() > 1)) {
+                    ScrollView(
+                        axis: ScrollAxis::Horizontal,
+                        style: css!(height: px(32), flex_shrink: 0.0),
+                    ) {
+                        View(
+                            style: css!(
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Row,
+                                gap: px(8),
+                                padding: (px(0), px(16)),
+                            ),
+                        ) {
+                            View(
+                                style: computed(move || chip_style(category.get().is_none())),
+                                on_tap: move |_| category.set(None),
+                            ) {
+                                Text(
+                                    value: "すべて",
+                                    style: computed(move || chip_text_style(category.get().is_none())),
+                                )
+                            }
+                            ForEach(
+                                each: move || categories.get(),
+                                key: |name: &String| name.clone(),
+                                children: move |name: ReadSignal<String>| {
+                                    let name = name.get_untracked();
+                                    let for_style = name.clone();
+                                    let for_text = name.clone();
+                                    let for_tap = name.clone();
+                                    render! {
+                                        View(
+                                            style: computed(move || {
+                                                chip_style(category.get().as_deref() == Some(for_style.as_str()))
+                                            }),
+                                            on_tap: move |_| category.set(Some(for_tap.clone())),
+                                        ) {
+                                            Text(
+                                                value: name,
+                                                max_lines: 1u32,
+                                                style: computed(move || {
+                                                    chip_text_style(category.get().as_deref() == Some(for_text.as_str()))
+                                                }),
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            ScrollView(style: scroll_style(), on_scroll: on_list_scroll) {
                 View(style: scroll_content_style()) {
                     Show(when: move || loading.get()) {
                         Notice(message: "メニューを読み込んでいます…")
+                    }
+                    Show(when: move || filtering.get() && rows.with(Vec::is_empty)) {
+                        Notice(message: "該当する商品がありません")
+                        View(
+                            style: css!(
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Row,
+                                justify_content: JustifyContent::Center,
+                                padding: (px(0), px(16)),
+                            ),
+                            on_tap: move |_| clear_filters(),
+                        ) {
+                            Text(value: "条件をクリア", style: css!(color: hex(TINT), font_size: px(17)))
+                        }
                     }
                     Show(when: move || !error.get().is_empty()) {
                         ErrorNotice(message: computed(move || error.get()))
@@ -343,6 +573,7 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                     ) {
                         Input(
                             text: table,
+                            input_ref: table_input,
                             placeholder: "テーブル番号（空ならお持ち帰り）",
                             keyboard_type: KeyboardType::Number,
                             style: css!(
@@ -636,5 +867,64 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, name: &str, category: &str) -> MenuEntry {
+        MenuEntry { id: id.to_owned(), name: name.to_owned(), price: 500, category: category.to_owned(), orderable: true }
+    }
+
+    fn menu() -> Vec<MenuEntry> {
+        vec![
+            entry("1", "アイスコーヒー", "ドリンク"),
+            entry("2", "抹茶ラテ", "ドリンク"),
+            entry("3", "パンケーキ", "フード"),
+            entry("4", "コーヒーゼリー", "デザート"),
+        ]
+    }
+
+    fn ids(entries: &[MenuEntry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.id.as_str()).collect()
+    }
+
+    #[test]
+    fn categories_keep_menu_order_without_duplicates() {
+        assert_eq!(category_names(&menu()), ["ドリンク", "フード", "デザート"]);
+    }
+
+    #[test]
+    fn missing_categories_come_from_menu_management() {
+        let menu = vec![
+            entry("1", "ガトーショコラ", ""),
+            entry("2", "カフェラテ", ""),
+            entry("3", "謎の商品", ""),
+            entry("4", "チーズケーキ", ""),
+            entry("5", "季節のパフェ", "期間限定"),
+        ];
+        let admin = vec![
+            json!({ "storefrontProductId": "1", "category": "デザート" }),
+            json!({ "storefrontProductId": "2", "category": " ドリンク " }),
+            json!({ "storefrontProductId": "3", "category": "" }),
+            json!({ "storefrontProductId": "4", "category": "デザート" }),
+        ];
+        let menu = with_categories(menu, &admin);
+        assert_eq!(ids(&menu), ["1", "4", "2", "5", "3"]);
+        assert_eq!(category_names(&menu), ["デザート", "ドリンク", "期間限定", "その他"]);
+    }
+
+    #[test]
+    fn filters_by_query_and_category() {
+        let menu = menu();
+        assert_eq!(ids(&filter_menu(&menu, "", None)), ["1", "2", "3", "4"]);
+        assert_eq!(ids(&filter_menu(&menu, "こーひー", None)), ["1", "4"]);
+        assert_eq!(ids(&filter_menu(&menu, "こーひー", Some("ドリンク"))), ["1"]);
+        assert_eq!(ids(&filter_menu(&menu, "", Some("フード"))), ["3"]);
+        // カテゴリ名でも引ける。
+        assert_eq!(ids(&filter_menu(&menu, "でざーと", None)), ["4"]);
+        assert!(filter_menu(&menu, "紅茶", None).is_empty());
     }
 }

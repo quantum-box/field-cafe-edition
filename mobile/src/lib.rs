@@ -12,6 +12,7 @@ mod attachments;
 mod cache;
 mod features;
 mod markdown;
+mod search;
 mod staff;
 mod storage;
 
