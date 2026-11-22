@@ -75,17 +75,16 @@ struct MenuEntry {
 const MAX_MEMO_CHARS: u32 = 200;
 
 /// 注文の本文（`POST /v1/orders`）。テーブル番号が空ならお持ち帰りにする。
-/// Field の注文には全体のメモが無いので、メモは 1 品目めの備考として送る
-/// （注文ボードと伝票では、その品目の下に出る）。
+/// Field の注文には全体のメモが無いので、メモは全品目の備考として送る
+/// （注文ボードと伝票では、それぞれの品目の下に出る）。
 fn order_body(session_id: &str, cart: &[(String, u32)], table: &str, memo: &str) -> Value {
     let table = table.trim();
     let memo = memo.trim();
     let items: Vec<Value> = cart
         .iter()
-        .enumerate()
-        .map(|(index, (id, quantity))| {
+        .map(|(id, quantity)| {
             let mut line = json!({ "productId": id, "quantity": quantity });
-            if index == 0 && !memo.is_empty() {
+            if !memo.is_empty() {
                 line["note"] = json!(memo);
             }
             line
@@ -1069,13 +1068,14 @@ mod tests {
         assert_eq!(body["fulfillmentMethod"], "dine_in");
         assert_eq!(body["tableNumber"], "12");
         assert_eq!(body["items"][0]["note"], "氷少なめ");
-        assert!(body["items"][1].get("note").is_none());
+        assert_eq!(body["items"][1]["note"], "氷少なめ");
 
         // テーブル番号が空ならお持ち帰り。メモが空なら備考は付けない。
         let body = order_body("s", &cart, "", "  ");
         assert_eq!(body["fulfillmentMethod"], "pickup");
         assert!(body["tableNumber"].is_null());
         assert!(body["items"][0].get("note").is_none());
+        assert!(body["items"][1].get("note").is_none());
     }
 
     #[test]
