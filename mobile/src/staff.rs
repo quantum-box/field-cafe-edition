@@ -630,7 +630,7 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                 }
             }
             // 下にカートのまとめと「決定」。テーブル番号とメモはダイアログで聞く。
-            // タブと同じく、一覧の上に浮いた角丸の板にする。
+            // タブと同じく、一覧の上に浮いた Liquid Glass の板にする。
             Show(when: move || count.get() > 0) {
                 View(
                     style: css!(
@@ -644,11 +644,19 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                         gap: px(12),
                         padding: (px(8), px(8), px(8), px(20)),
                         border_radius: px(32),
-                        background_color: drawer_color(),
                     )
-                    .box_shadow(px(0), px(0), px(24), px(0), Color::rgba(0, 0, 0, 0.16))
                     .z_index(5),
                 ) {
+                    Glass(
+                        corner_radius: 32.0_f32,
+                        style: css!(
+                            position: PositionKind::Absolute,
+                            top: px(0),
+                            bottom: px(0),
+                            left: px(0),
+                            right: px(0),
+                        ),
+                    )
                     Text(
                         value: computed(move || format!("{}点 {}", count.get(), yen(total.get()))),
                         style: css!(
