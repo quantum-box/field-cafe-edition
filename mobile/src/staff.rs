@@ -99,6 +99,26 @@ fn order_body(session_id: &str, cart: &[(String, u32)], table: &str, memo: &str)
     })
 }
 
+/// ダイアログに出す品目の行数の上限（多いとキーボードに隠れる）。
+const SUMMARY_LINES: usize = 5;
+
+/// 送信の前に見せる注文の中身。「商品名 × 個数」を 1 行ずつ、入れた順に並べる。
+/// 多いときは先頭だけ出して、残りは「ほか N 品目」にまとめる。
+fn cart_summary(menu: &[MenuEntry], cart: &[(String, u32)]) -> String {
+    let mut lines: Vec<String> = cart
+        .iter()
+        .take(SUMMARY_LINES)
+        .map(|(id, quantity)| {
+            let name = menu.iter().find(|m| m.id == *id).map_or("（不明な商品）", |m| m.name.as_str());
+            format!("{name} × {quantity}")
+        })
+        .collect();
+    if cart.len() > SUMMARY_LINES {
+        lines.push(format!("ほか {} 品目", cart.len() - SUMMARY_LINES));
+    }
+    lines.join("\n")
+}
+
 fn dialog_input_style() -> Css {
     css!(
         height: px(44),
@@ -686,12 +706,17 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                                 text_align: TextAlign::Center,
                             ),
                         )
+                        // 送る前に、選んだ品目と合計を確かめられるようにする。
                         Text(
-                            value: computed(move || format!("{}点 {}", count.get(), yen(total.get()))),
+                            value: computed(move || menu.with(|menu| cart_summary(menu, &cart.get()))),
+                            style: css!(color: hex(LABEL), font_size: px(15)),
+                        )
+                        Text(
+                            value: computed(move || format!("合計 {}点 {}", count.get(), yen(total.get()))),
                             style: css!(
                                 color: hex(SECONDARY_LABEL),
                                 font_size: px(15),
-                                text_align: TextAlign::Center,
+                                text_align: TextAlign::Right,
                             ),
                         )
                         Input(
@@ -1076,6 +1101,17 @@ mod tests {
         assert!(body["tableNumber"].is_null());
         assert!(body["items"][0].get("note").is_none());
         assert!(body["items"][1].get("note").is_none());
+    }
+
+    #[test]
+    fn cart_summary_lists_items_and_folds_the_rest() {
+        let cart = vec![("2".to_owned(), 2), ("3".to_owned(), 1)];
+        assert_eq!(cart_summary(&menu(), &cart), "抹茶ラテ × 2\nパンケーキ × 1");
+
+        let many: Vec<(String, u32)> = (0..7).map(|i| (format!("x{i}"), 1)).collect();
+        let summary = cart_summary(&menu(), &many);
+        assert_eq!(summary.lines().count(), SUMMARY_LINES + 1);
+        assert!(summary.ends_with("ほか 2 品目"));
     }
 
     #[test]
