@@ -702,11 +702,21 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                             flex_direction: FlexDirection::Column,
                             gap: px(12),
                             padding: (px(20), px(16), px(16), px(16)),
-                            border_radius: px(16),
-                            background_color: hex(SYSTEM_BACKGROUND),
+                            border_radius: px(28),
                         ),
                         on_tap_catch: |_| {},
                     ) {
+                        // カートの板と同じ Liquid Glass を敷く。
+                        Glass(
+                            corner_radius: 28.0_f32,
+                            style: css!(
+                                position: PositionKind::Absolute,
+                                top: px(0),
+                                bottom: px(0),
+                                left: px(0),
+                                right: px(0),
+                            ),
+                        )
                         Text(
                             value: "注文を送信",
                             style: css!(
