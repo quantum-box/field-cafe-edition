@@ -374,7 +374,7 @@ test('staff can enter a new certificate when confirming a pre-reception', async 
   fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
   fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
   fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
-  fireEvent.click(await screen.findByRole('button', { name: '証明書を追加する' }))
+  await addCredential()
   expect(screen.queryByLabelText('証明書 1 の種類コード')).not.toBeInTheDocument()
   expect(screen.queryByLabelText('証明書 1 の名前')).not.toBeInTheDocument()
   await readCertificatePhoto()
@@ -398,7 +398,7 @@ test('stages direct staff certificate registration and retains the code if confi
   selectStore({ id: 'tn_test', name: 'テスト店舗' })
   await renderConnected()
   chooseCourse(1); fillOwner(); next(); fillDog(); next()
-  fireEvent.click(await screen.findByRole('button', { name: '証明書を追加する' }))
+  await addCredential()
   await readCertificatePhoto()
   screen.getAllByRole('checkbox').forEach(checkbox => { if (!(checkbox as HTMLInputElement).checked) fireEvent.click(checkbox) })
   await waitFor(() => expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeEnabled())
@@ -651,7 +651,7 @@ test('manual certificates can be submitted unverified for later staff review', a
   fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
   fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
   fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
-  fireEvent.click(await screen.findByRole('button', { name: '証明書を追加する' }))
+  await addCredential()
   fireEvent.click(screen.getByRole('button', { name: '手入力する' }))
   fireEvent.change(screen.getByLabelText('証明書 1 の接種日'), { target: { value: '2026-11-10' } })
   fireEvent.click(screen.getByRole('checkbox', { name: '証明書に有効期限の記載がない' }))
@@ -705,3 +705,11 @@ test('does not restore acceptance when the consent terms changed after staging',
   expect(await screen.findByRole('checkbox', { name: /新しい利用規約/ })).not.toBeChecked()
   expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeDisabled()
 })
+
+// 受付コードの確認が終わるまで、証明書の欄は無効のまま先に表示される。
+// 無効のうちに押すと何も起きないので、押せるようになるのを待つ。
+async function addCredential() {
+  const button = await screen.findByRole('button', { name: '証明書を追加する' })
+  await waitFor(() => expect(button).toBeEnabled())
+  fireEvent.click(button)
+}

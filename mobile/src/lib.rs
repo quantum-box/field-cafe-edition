@@ -728,7 +728,7 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
                         )
                     }
                 }),
-                // 画面のどこからでも、左から右へ引けばメニューが出る（開いているときは右から左で閉じる）。
+                // メニューが開いているときは、右から左へ引いて閉じられる。詳細画面では左から右で一覧へ戻る。
                 on_capture_touchstart: move |e: TouchEvent| {
                     let (x, y) = (e.detail.x as f32, e.detail.y as f32);
                     start.set(Some((x, y, offset.get_untracked())));
@@ -748,14 +748,19 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
                         if dx.abs() < SLOP && dy.abs() < SLOP {
                             return;
                         }
-                        // 縦の動きが勝つならスクロールに任せる。閉じているときに右から左へ引いたのも無視する。
-                        if dy.abs() > dx.abs() || (!open.get_untracked() && dx < 0.0) {
+                        // 縦の動きが勝つならスクロールに任せる。
+                        if dy.abs() > dx.abs() {
                             start.set(None);
                             return;
                         }
-                        // 詳細画面では、メニューではなく一覧へ戻る。
-                        if !open.get_untracked() && back.target.get_untracked().is_some() {
-                            back.drag.set(Some(dx));
+                        // 閉じているときは引いてもメニューを開かない（開くのは「☰」だけ）。
+                        // 詳細画面で左から右へ引いたときだけ、一覧へ戻る。
+                        if !open.get_untracked() {
+                            if dx > 0.0 && back.target.get_untracked().is_some() {
+                                back.drag.set(Some(dx));
+                            } else {
+                                start.set(None);
+                            }
                             return;
                         }
                     }
@@ -814,7 +819,7 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
     }
 }
 
-/// 表の画面の裏にあるメニュー。画面を左から右へ引くか、「☰」で見える。
+/// 表の画面の裏にあるメニュー。「☰」で見える。
 /// 店舗（テナント）の切り替えと、分野（下のタブの中身）の切り替えをする。
 #[component]
 fn side_menu(
