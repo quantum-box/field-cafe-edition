@@ -119,9 +119,13 @@ fn cart_summary(menu: &[MenuEntry], cart: &[(String, u32)]) -> String {
     lines.join("\n")
 }
 
+/// 品目の一覧の 1 行の高さ（文字 15pt の行送り）。一覧の枠の高さを決めるのに使う。
+const SUMMARY_LINE_HEIGHT: f32 = 18.0;
+
 fn dialog_input_style() -> Css {
     css!(
         height: px(44),
+        flex_shrink: 0.0,
         padding: (px(0), px(12)),
         border_radius: px(10),
         background_color: hex(FILL),
@@ -249,6 +253,8 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
     let table_input = InputRef::new();
     let memo_input = InputRef::new();
     let dragging = signal(false);
+    // ダイアログはキーボードの上に収める（小さい画面で品目が多いと、メモ欄とボタンが隠れる）。
+    let keyboard = signal(0.0_f32);
     let on_list_scroll = move |event: whisker::event::ScrollEvent| {
         let now = event.detail.is_dragging;
         if now && !dragging.get_untracked() {
@@ -674,7 +680,9 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                     }
                 }
             }
-            // 「決定」のあとのダイアログ。キーボードに隠れないよう画面の上寄りに出す。
+            // 「決定」のあとのダイアログ。画面の上寄りに出し、キーボードが出ている間は
+            // その上までの高さに収める。足りない分は品目の一覧を縮めてスクロールさせる。
+            KeyboardObserver(on_change: move |height: f32| keyboard.set(height))
             Show(when: move || confirming.get()) {
                 View(
                     style: css!(
@@ -693,100 +701,123 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                     },
                 ) {
                     View(
-                        style: css!(
-                            position: PositionKind::Absolute,
-                            top: px(72),
-                            left: px(24),
-                            right: px(24),
-                            display: Display::Flex,
-                            flex_direction: FlexDirection::Column,
-                            gap: px(12),
-                            padding: (px(20), px(16), px(16), px(16)),
-                            border_radius: px(28),
-                        ),
-                        on_tap_catch: |_| {},
-                    ) {
-                        // カートの板と同じ Liquid Glass を敷く。
-                        Glass(
-                            corner_radius: 28.0_f32,
-                            style: css!(
+                        style: computed(move || {
+                            css!(
                                 position: PositionKind::Absolute,
-                                top: px(0),
-                                bottom: px(0),
-                                left: px(0),
-                                right: px(0),
-                            ),
-                        )
-                        Text(
-                            value: "注文を送信",
-                            style: css!(
-                                color: hex(LABEL),
-                                font_size: px(17),
-                                font_weight: FontWeight::Numeric(600),
-                                text_align: TextAlign::Center,
-                            ),
-                        )
-                        // 送る前に、選んだ品目と合計を確かめられるようにする。
-                        Text(
-                            value: computed(move || menu.with(|menu| cart_summary(menu, &cart.get()))),
-                            style: css!(color: hex(LABEL), font_size: px(15)),
-                        )
-                        Text(
-                            value: computed(move || format!("合計 {}点 {}", count.get(), yen(total.get()))),
-                            style: css!(
-                                color: hex(SECONDARY_LABEL),
-                                font_size: px(15),
-                                text_align: TextAlign::Right,
-                            ),
-                        )
-                        Input(
-                            text: table,
-                            input_ref: table_input,
-                            placeholder: "テーブル番号（空ならお持ち帰り）",
-                            keyboard_type: KeyboardType::Number,
-                            auto_focus: true,
-                            style: dialog_input_style(),
-                        )
-                        Input(
-                            text: memo,
-                            input_ref: memo_input,
-                            placeholder: "メモ（任意）",
-                            max_length: MAX_MEMO_CHARS,
-                            return_key: ReturnKey::Done,
-                            on_submit: move |_| memo_input.blur(),
-                            style: dialog_input_style(),
-                        )
-                        Show(when: move || !error.get().is_empty()) {
-                            ErrorNotice(message: computed(move || error.get()))
-                        }
+                                top: px(72),
+                                left: px(24),
+                                right: px(24),
+                                bottom: px(keyboard.get().max(0.0) + 12.0),
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Column,
+                            )
+                        }),
+                    ) {
                         View(
                             style: css!(
                                 display: Display::Flex,
-                                flex_direction: FlexDirection::Row,
+                                flex_direction: FlexDirection::Column,
                                 gap: px(12),
-                            ),
+                                padding: (px(20), px(16), px(16), px(16)),
+                                border_radius: px(28),
+                                flex_shrink: 1.0,
+                            )
+                            .min_height(px(0)),
+                            on_tap_catch: |_| {},
                         ) {
-                            View(
+                            // カートの板と同じ Liquid Glass を敷く。
+                            Glass(
+                                corner_radius: 28.0_f32,
+                                style: css!(
+                                    position: PositionKind::Absolute,
+                                    top: px(0),
+                                    bottom: px(0),
+                                    left: px(0),
+                                    right: px(0),
+                                ),
+                            )
+                            Text(
+                                value: "注文を送信",
+                                style: css!(
+                                    color: hex(LABEL),
+                                    font_size: px(17),
+                                    font_weight: FontWeight::Numeric(600),
+                                    text_align: TextAlign::Center,
+                                    flex_shrink: 0.0,
+                                ),
+                            )
+                            // 送る前に、選んだ品目と合計を確かめられるようにする。
+                            ScrollView(
                                 style: computed(move || {
-                                    button_style(FILL, !busy.get()).flex_grow(1.0).flex_basis(px(0))
+                                    let lines = cart.with(|cart| cart.len().min(SUMMARY_LINES + 1));
+                                    css!(height: px(lines as f32 * SUMMARY_LINE_HEIGHT), flex_shrink: 1.0)
+                                        .min_height(px(0))
                                 }),
-                                on_tap: move |_| close_dialog(),
                             ) {
                                 Text(
-                                    value: "キャンセル",
-                                    style: css!(color: hex(LABEL), font_size: px(17)),
+                                    value: computed(move || menu.with(|menu| cart_summary(menu, &cart.get()))),
+                                    style: css!(color: hex(LABEL), font_size: px(15)),
                                 )
                             }
+                            Text(
+                                value: computed(move || format!("合計 {}点 {}", count.get(), yen(total.get()))),
+                                style: css!(
+                                    color: hex(SECONDARY_LABEL),
+                                    font_size: px(15),
+                                    text_align: TextAlign::Right,
+                                    flex_shrink: 0.0,
+                                ),
+                            )
+                            Input(
+                                text: table,
+                                input_ref: table_input,
+                                placeholder: "テーブル番号（空ならお持ち帰り）",
+                                keyboard_type: KeyboardType::Number,
+                                auto_focus: true,
+                                style: dialog_input_style(),
+                            )
+                            Input(
+                                text: memo,
+                                input_ref: memo_input,
+                                placeholder: "メモ（任意）",
+                                max_length: MAX_MEMO_CHARS,
+                                return_key: ReturnKey::Done,
+                                on_submit: move |_| memo_input.blur(),
+                                style: dialog_input_style(),
+                            )
+                            Show(when: move || !error.get().is_empty()) {
+                                ErrorNotice(message: computed(move || error.get()))
+                            }
                             View(
-                                style: computed(move || {
-                                    button_style(TINT, !busy.get()).flex_grow(1.0).flex_basis(px(0))
-                                }),
-                                on_tap: move |_| submit(),
+                                style: css!(
+                                    display: Display::Flex,
+                                    flex_direction: FlexDirection::Row,
+                                    gap: px(12),
+                                    flex_shrink: 0.0,
+                                ),
                             ) {
-                                Text(
-                                    value: computed(move || if busy.get() { "送信中…" } else { "送信" }.to_owned()),
-                                    style: button_text_style(),
-                                )
+                                View(
+                                    style: computed(move || {
+                                        button_style(FILL, !busy.get()).flex_grow(1.0).flex_basis(px(0))
+                                    }),
+                                    on_tap: move |_| close_dialog(),
+                                ) {
+                                    Text(
+                                        value: "キャンセル",
+                                        style: css!(color: hex(LABEL), font_size: px(17)),
+                                    )
+                                }
+                                View(
+                                    style: computed(move || {
+                                        button_style(TINT, !busy.get()).flex_grow(1.0).flex_basis(px(0))
+                                    }),
+                                    on_tap: move |_| submit(),
+                                ) {
+                                    Text(
+                                        value: computed(move || if busy.get() { "送信中…" } else { "送信" }.to_owned()),
+                                        style: button_text_style(),
+                                    )
+                                }
                             }
                         }
                     }
