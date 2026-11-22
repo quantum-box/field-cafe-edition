@@ -35,6 +35,7 @@ pub fn __whisker_element_module_definition() -> whisker::ElementModuleDefinition
             native_keyboard_observer_schema::element_provider(),
             native_appearance_observer_schema::element_provider(),
             native_keep_awake_schema::element_provider(),
+            native_chime_schema::element_provider(),
             native_nav_bar_schema::element_provider(),
             native_sheet_schema::element_provider(),
             native_backdrop_schema::element_provider(),
@@ -332,6 +333,29 @@ pub fn keep_awake() -> Element {
 #[cfg(not(target_os = "ios"))]
 #[component]
 pub fn keep_awake() -> Element {
+    render! { View() }
+}
+
+#[doc(hidden)]
+#[whisker::module_element(name = "field-glass:Chime", measurement = None)]
+pub fn native_chime(count: Signal<String>, style: Style) {}
+
+/// 見えない部品。`count` が増えるたびに短い通知音を 1 回鳴らす（iOS のみ。ほかは何もしない）。
+/// 置いたときの最初の値では鳴らない。
+#[cfg(target_os = "ios")]
+#[component]
+pub fn chime(count: Signal<u32>) -> Element {
+    use whisker::css::PositionKind;
+    NativeChime::builder()
+        .count(Signal::from(computed(move || count.get().to_string())))
+        .style(css!(position: PositionKind::Absolute, width: px(0), height: px(0)))
+        .build()
+}
+
+#[cfg(not(target_os = "ios"))]
+#[component]
+pub fn chime(count: Signal<u32>) -> Element {
+    let _ = count;
     render! { View() }
 }
 

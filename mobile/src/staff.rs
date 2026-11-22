@@ -6,6 +6,7 @@
 //! - 注文ボード：進行中の注文を 5 秒ごとに読み直し、ボタン 1 つで次の段階へ進める
 //!   （desktop の OrderQueue と同じ。開きっぱなしで使う）。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -690,6 +691,19 @@ fn placed_time(order: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// 前に読んだときには無かった、まだ誰も確認していない注文（`placed`）の数。
+/// 読んだ注文は `seen` に覚える（desktop の useOrderAlerts と同じ数え方）。
+fn count_fresh(seen: &mut HashSet<String>, orders: &[Value]) -> usize {
+    let mut fresh = 0;
+    for order in orders {
+        let id = order["orderId"].as_str().unwrap_or_default();
+        if seen.insert(id.to_owned()) && order["status"] == "placed" {
+            fresh += 1;
+        }
+    }
+    fresh
+}
+
 /// 今の時刻（日本時間）を「12:34:56 更新」の形で。
 fn now_jst() -> String {
     let secs = std::time::SystemTime::now()
@@ -708,6 +722,10 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
     let error = signal(String::new());
     let updated = signal(String::new());
     let busy = signal(None::<String>);
+    // これまでに読んだ注文（店舗ごと）。最初に読んだ分は、もとからあった注文として鳴らさない。
+    let seen = signal(None::<(String, HashSet<String>)>);
+    // 新しい注文が入るたびに 1 増やす。増えると通知音が鳴る。
+    let chime = signal(0u32);
 
     // 画面を閉じたら読み直しをやめる。
     let alive = Arc::new(AtomicBool::new(true));
@@ -720,11 +738,26 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         let Some(current) = tenant.get_untracked() else {
             return;
         };
+        let tenant_id = current.id.clone();
         spawn_local(async move {
             let result = authed(token, move |access| api::fetch_open_orders(access, &current)).await;
             loaded.set(true);
             match result {
                 Ok(list) => {
+                    let mut known = seen.get_untracked().filter(|(id, _)| *id == tenant_id);
+                    let fresh = match known.as_mut() {
+                        Some((_, ids)) => count_fresh(ids, &list),
+                        None => {
+                            let mut ids = HashSet::new();
+                            count_fresh(&mut ids, &list);
+                            known = Some((tenant_id, ids));
+                            0
+                        }
+                    };
+                    seen.set(known);
+                    if fresh > 0 {
+                        chime.update(|n| *n += 1);
+                    }
                     error.set(String::new());
                     orders.set(list);
                     updated.set(now_jst());
@@ -793,6 +826,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                 on_action: |_| {},
             )
             field_glass::KeepAwake()
+            field_glass::Chime(count: computed(move || chime.get()))
             Text(
                 value: computed(move || {
                     format!("進行中 {}件 · 5秒ごとに自動更新 · {}", orders.get().len(), updated.get())
@@ -937,5 +971,20 @@ mod tests {
         // カテゴリ名でも引ける。
         assert_eq!(ids(&filter_menu(&menu, "でざーと", None)), ["4"]);
         assert!(filter_menu(&menu, "紅茶", None).is_empty());
+    }
+
+    #[test]
+    fn 新しく入った未確認の注文だけを数える() {
+        let order = |id: &str, status: &str| json!({ "orderId": id, "status": status });
+        let mut seen = HashSet::new();
+        // 最初に読んだ分は覚えるだけ（呼ぶ側が数を捨てる）。
+        count_fresh(&mut seen, &[order("a", "placed"), order("b", "preparing")]);
+        // 同じ注文をもう一度読んでも、段階が進んでも数えない。
+        assert_eq!(count_fresh(&mut seen, &[order("a", "confirmed"), order("b", "ready")]), 0);
+        // 新しい注文は数える。ただし、すでに誰かが確認したものは数えない。
+        let next = [order("a", "confirmed"), order("c", "placed"), order("d", "confirmed"), order("e", "placed")];
+        assert_eq!(count_fresh(&mut seen, &next), 2);
+        // 一覧から消えたあとに同じ番号が戻ってきても、もう数えない。
+        assert_eq!(count_fresh(&mut seen, &[order("c", "placed")]), 0);
     }
 }

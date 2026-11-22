@@ -79,6 +79,12 @@ public final class GlassModule: Module {
                 Events("pick")
             }
             View("field-glass:KeepAwake", FieldKeepAwakeView.self) {}
+            View("field-glass:Chime", FieldChimeView.self) {
+                Prop("count") { (view: FieldChimeView, value: WhiskerValue) in
+                    let count = value.asInt.map { Int($0) } ?? Int(value.asString ?? "") ?? 0
+                    view.setCount(count)
+                }
+            }
             View("field-glass:AppearanceObserver", FieldAppearanceObserverView.self) {
                 Events("change")
             }
