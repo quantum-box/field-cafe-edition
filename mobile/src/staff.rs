@@ -99,24 +99,17 @@ fn order_body(session_id: &str, cart: &[(String, u32)], table: &str, memo: &str)
     })
 }
 
-/// ダイアログに出す品目の行数の上限（多いとキーボードに隠れる）。
-const SUMMARY_LINES: usize = 5;
-
 /// 送信の前に見せる注文の中身。「商品名 × 個数」を 1 行ずつ、入れた順に並べる。
-/// 多いときは先頭だけ出して、残りは「ほか N 品目」にまとめる。
+/// お客さんに読み上げて確かめるので、多くても省略せずに全部出す
+/// （画面に収まらない分はスクロールで見る）。
 fn cart_summary(menu: &[MenuEntry], cart: &[(String, u32)]) -> String {
-    let mut lines: Vec<String> = cart
-        .iter()
-        .take(SUMMARY_LINES)
+    cart.iter()
         .map(|(id, quantity)| {
             let name = menu.iter().find(|m| m.id == *id).map_or("（不明な商品）", |m| m.name.as_str());
             format!("{name} × {quantity}")
         })
-        .collect();
-    if cart.len() > SUMMARY_LINES {
-        lines.push(format!("ほか {} 品目", cart.len() - SUMMARY_LINES));
-    }
-    lines.join("\n")
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// 品目の一覧の 1 行の高さ（文字 15pt の行送り）。一覧の枠の高さを決めるのに使う。
@@ -749,7 +742,7 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                             // 送る前に、選んだ品目と合計を確かめられるようにする。
                             ScrollView(
                                 style: computed(move || {
-                                    let lines = cart.with(|cart| cart.len().min(SUMMARY_LINES + 1));
+                                    let lines = cart.with(Vec::len);
                                     css!(height: px(lines as f32 * SUMMARY_LINE_HEIGHT), flex_shrink: 1.0)
                                         .min_height(px(0))
                                 }),
@@ -1155,14 +1148,13 @@ mod tests {
     }
 
     #[test]
-    fn cart_summary_lists_items_and_folds_the_rest() {
+    fn cart_summary_lists_every_item() {
         let cart = vec![("2".to_owned(), 2), ("3".to_owned(), 1)];
         assert_eq!(cart_summary(&menu(), &cart), "抹茶ラテ × 2\nパンケーキ × 1");
 
         let many: Vec<(String, u32)> = (0..7).map(|i| (format!("x{i}"), 1)).collect();
         let summary = cart_summary(&menu(), &many);
-        assert_eq!(summary.lines().count(), SUMMARY_LINES + 1);
-        assert!(summary.ends_with("ほか 2 品目"));
+        assert_eq!(summary.lines().count(), 7);
     }
 
     #[test]
