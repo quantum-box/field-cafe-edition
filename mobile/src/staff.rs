@@ -1,6 +1,7 @@
 //! スタッフ向けの 2 画面。
 //!
-//! - 注文入力：メニューを押してカートに入れ、テーブル番号を添えて注文を出す。
+//! - 注文入力：メニューを押してカートに入れ、「決定」で開くダイアログに
+//!   テーブル番号とメモを入れて注文を出す。
 //!   上の検索欄とカテゴリのチップで、目当ての商品まで絞り込める
 //!   （desktop の OrderPad をスマホ向けに絞ったもの。サイズやトッピングの選択はまだ無い）。
 //! - 注文ボード：進行中の注文を 5 秒ごとに読み直し、ボタン 1 つで次の段階へ進める
@@ -68,6 +69,46 @@ struct MenuEntry {
     price: i64,
     category: String,
     orderable: bool,
+}
+
+/// メモの長さの上限（サーバの備考の上限 MAX_NOTE_CHARS と同じ）。
+const MAX_MEMO_CHARS: u32 = 200;
+
+/// 注文の本文（`POST /v1/orders`）。テーブル番号が空ならお持ち帰りにする。
+/// Field の注文には全体のメモが無いので、メモは 1 品目めの備考として送る
+/// （注文ボードと伝票では、その品目の下に出る）。
+fn order_body(session_id: &str, cart: &[(String, u32)], table: &str, memo: &str) -> Value {
+    let table = table.trim();
+    let memo = memo.trim();
+    let items: Vec<Value> = cart
+        .iter()
+        .enumerate()
+        .map(|(index, (id, quantity))| {
+            let mut line = json!({ "productId": id, "quantity": quantity });
+            if index == 0 && !memo.is_empty() {
+                line["note"] = json!(memo);
+            }
+            line
+        })
+        .collect();
+    json!({
+        "sessionId": session_id,
+        "channel": "staff",
+        "fulfillmentMethod": if table.is_empty() { "pickup" } else { "dine_in" },
+        "tableNumber": if table.is_empty() { Value::Null } else { json!(table) },
+        "items": items,
+    })
+}
+
+fn dialog_input_style() -> Css {
+    css!(
+        height: px(44),
+        padding: (px(0), px(12)),
+        border_radius: px(10),
+        background_color: hex(FILL),
+        color: hex(LABEL),
+        font_size: px(17),
+    )
 }
 
 /// カテゴリが分からない商品をまとめる見出し。
@@ -175,25 +216,24 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
     // (商品 ID, 個数)。入れた順に並べる。
     let cart = signal(Vec::<(String, u32)>::new());
     let table = signal(String::new());
+    let memo = signal(String::new());
+    // 「決定」を押すと開く、テーブル番号とメモのダイアログ。
+    let confirming = signal(false);
     let busy = signal(false);
     let placed = signal(String::new());
     let query = signal(String::new());
     // 絞り込むカテゴリ名。None は「すべて」。
     let category = signal(None::<String>);
-    // 一覧を指でスクロールしはじめたら、検索欄とテーブル番号のキーボードを閉じる
+    // 一覧を指でスクロールしはじめたら、検索欄のキーボードを閉じる
     // （開いたままだと一覧の下半分が隠れる）。
     let search_input = InputRef::new();
     let table_input = InputRef::new();
+    let memo_input = InputRef::new();
     let dragging = signal(false);
-    // テーブル番号を打つあいだは、カートの帯をキーボードの上へ持ち上げる
-    // （そのままだと入力欄と「注文する」がキーボードの下に隠れる）。
-    let keyboard = signal(0.0_f32);
-    let table_focused = signal(false);
     let on_list_scroll = move |event: whisker::event::ScrollEvent| {
         let now = event.detail.is_dragging;
         if now && !dragging.get_untracked() {
             search_input.blur();
-            table_input.blur();
         }
         if now != dragging.get_untracked() {
             dragging.set(now);
@@ -262,14 +302,12 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
         let Some(current) = tenant.get_untracked() else {
             return;
         };
-        let table_number = table.get_untracked().trim().to_owned();
-        let body = json!({
-            "sessionId": session_id(),
-            "channel": "staff",
-            "fulfillmentMethod": if table_number.is_empty() { "pickup" } else { "dine_in" },
-            "tableNumber": if table_number.is_empty() { Value::Null } else { Value::String(table_number) },
-            "items": cart.get_untracked().iter().map(|(id, n)| json!({ "productId": id, "quantity": n })).collect::<Vec<_>>(),
-        });
+        let body = order_body(
+            &session_id(),
+            &cart.get_untracked(),
+            &table.get_untracked(),
+            &memo.get_untracked(),
+        );
         busy.set(true);
         error.set(String::new());
         spawn_local(async move {
@@ -281,10 +319,32 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                     placed.set(format!("注文 {number} を受け付けました"));
                     cart.set(Vec::new());
                     table.set(String::new());
+                    memo.set(String::new());
+                    confirming.set(false);
                 }
+                // 失敗したらダイアログは開いたままにして、そこにエラーを出す。
                 Err(message) => error.set(message),
             }
         });
+    };
+
+    let open_dialog = move || {
+        if cart.with_untracked(Vec::is_empty) {
+            return;
+        }
+        search_input.blur();
+        error.set(String::new());
+        confirming.set(true);
+    };
+    // キャンセルしても、選んだ品目と入力した内容は残す。
+    let close_dialog = move || {
+        if busy.get_untracked() {
+            return;
+        }
+        table_input.blur();
+        memo_input.blur();
+        error.set(String::new());
+        confirming.set(false);
     };
 
     let categories = computed(move || menu.with(|menu| category_names(menu)));
@@ -443,7 +503,7 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                             Text(value: "条件をクリア", style: css!(color: hex(TINT), font_size: px(17)))
                         }
                     }
-                    Show(when: move || !error.get().is_empty()) {
+                    Show(when: move || !error.get().is_empty() && !confirming.get()) {
                         ErrorNotice(message: computed(move || error.get()))
                     }
                     Show(when: move || !placed.get().is_empty()) {
@@ -550,66 +610,141 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                     View(style: css!(height: px(TAB_BAR_SPACE + 140.0)))
                 }
             }
-            // 下にカートのまとめ。テーブル番号と「注文する」。
-            KeyboardObserver(on_change: move |height: f32| keyboard.set(height))
+            // 下にカートのまとめと「決定」。テーブル番号とメモはダイアログで聞く。
             Show(when: move || count.get() > 0) {
                 View(
-                    style: computed(move || {
-                        let k = keyboard.get();
-                        let lifted = table_focused.get() && k > 0.0;
-                        css!(
-                            position: PositionKind::Absolute,
-                            left: px(0),
-                            right: px(0),
-                            bottom: px(if lifted { k } else { TAB_BAR_SPACE - 20.0 }),
-                            display: Display::Flex,
-                            flex_direction: FlexDirection::Column,
-                            gap: px(10),
-                            padding: (px(12), px(16)),
-                            background_color: hex(SYSTEM_BACKGROUND),
-                        )
-                        .border_top(hairline())
-                        .z_index(5)
-                    }),
+                    style: css!(
+                        position: PositionKind::Absolute,
+                        left: px(0),
+                        right: px(0),
+                        bottom: px(TAB_BAR_SPACE - 20.0),
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        gap: px(12),
+                        padding: (px(12), px(16)),
+                        background_color: hex(SYSTEM_BACKGROUND),
+                    )
+                    .border_top(hairline())
+                    .z_index(5),
+                ) {
+                    Text(
+                        value: computed(move || format!("{}点 {}", count.get(), yen(total.get()))),
+                        style: css!(
+                            flex_grow: 1.0,
+                            color: hex(LABEL),
+                            font_size: px(17),
+                            font_weight: FontWeight::Numeric(600),
+                        ),
+                    )
+                    View(
+                        style: button_style(TINT, true).width(px(140)),
+                        on_tap: move |_| open_dialog(),
+                    ) {
+                        Text(value: "決定", style: button_text_style())
+                    }
+                }
+            }
+            // 「決定」のあとのダイアログ。キーボードに隠れないよう画面の上寄りに出す。
+            Show(when: move || confirming.get()) {
+                View(
+                    style: css!(
+                        position: PositionKind::Absolute,
+                        top: px(0),
+                        bottom: px(0),
+                        left: px(0),
+                        right: px(0),
+                        background_color: Color::rgba(0, 0, 0, 0.4),
+                    )
+                    .z_index(20),
+                    // 裏の一覧は触れないようにする。暗いところを押したらキーボードだけ閉じる。
+                    on_tap_catch: move |_| {
+                        table_input.blur();
+                        memo_input.blur();
+                    },
                 ) {
                     View(
                         style: css!(
+                            position: PositionKind::Absolute,
+                            top: px(72),
+                            left: px(24),
+                            right: px(24),
                             display: Display::Flex,
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
+                            flex_direction: FlexDirection::Column,
                             gap: px(12),
+                            padding: (px(20), px(16), px(16), px(16)),
+                            border_radius: px(16),
+                            background_color: hex(SYSTEM_BACKGROUND),
                         ),
+                        on_tap_catch: |_| {},
                     ) {
-                        Input(
-                            text: table,
-                            input_ref: table_input,
-                            on_focus: move |_| table_focused.set(true),
-                            on_blur: move |_| table_focused.set(false),
-                            placeholder: "テーブル番号（空ならお持ち帰り）",
-                            keyboard_type: KeyboardType::Number,
+                        Text(
+                            value: "注文を送信",
                             style: css!(
-                                flex_grow: 1.0,
-                                height: px(40),
-                                padding: (px(0), px(12)),
-                                border_radius: px(10),
-                                background_color: hex(FILL),
                                 color: hex(LABEL),
-                                font_size: px(16),
+                                font_size: px(17),
+                                font_weight: FontWeight::Numeric(600),
+                                text_align: TextAlign::Center,
                             ),
                         )
                         Text(
                             value: computed(move || format!("{}点 {}", count.get(), yen(total.get()))),
-                            style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Numeric(600)),
+                            style: css!(
+                                color: hex(SECONDARY_LABEL),
+                                font_size: px(15),
+                                text_align: TextAlign::Center,
+                            ),
                         )
-                    }
-                    View(
-                        style: computed(move || button_style(TINT, !busy.get())),
-                        on_tap: move |_| submit(),
-                    ) {
-                        Text(
-                            value: computed(move || if busy.get() { "送信中…" } else { "注文する" }.to_owned()),
-                            style: button_text_style(),
+                        Input(
+                            text: table,
+                            input_ref: table_input,
+                            placeholder: "テーブル番号（空ならお持ち帰り）",
+                            keyboard_type: KeyboardType::Number,
+                            auto_focus: true,
+                            style: dialog_input_style(),
                         )
+                        Input(
+                            text: memo,
+                            input_ref: memo_input,
+                            placeholder: "メモ（任意）",
+                            max_length: MAX_MEMO_CHARS,
+                            return_key: ReturnKey::Done,
+                            on_submit: move |_| memo_input.blur(),
+                            style: dialog_input_style(),
+                        )
+                        Show(when: move || !error.get().is_empty()) {
+                            ErrorNotice(message: computed(move || error.get()))
+                        }
+                        View(
+                            style: css!(
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Row,
+                                gap: px(12),
+                            ),
+                        ) {
+                            View(
+                                style: computed(move || {
+                                    button_style(FILL, !busy.get()).flex_grow(1.0).flex_basis(px(0))
+                                }),
+                                on_tap: move |_| close_dialog(),
+                            ) {
+                                Text(
+                                    value: "キャンセル",
+                                    style: css!(color: hex(LABEL), font_size: px(17)),
+                                )
+                            }
+                            View(
+                                style: computed(move || {
+                                    button_style(TINT, !busy.get()).flex_grow(1.0).flex_basis(px(0))
+                                }),
+                                on_tap: move |_| submit(),
+                            ) {
+                                Text(
+                                    value: computed(move || if busy.get() { "送信中…" } else { "送信" }.to_owned()),
+                                    style: button_text_style(),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -925,6 +1060,22 @@ mod tests {
         let menu = with_categories(menu, &admin);
         assert_eq!(ids(&menu), ["1", "4", "2", "5", "3"]);
         assert_eq!(category_names(&menu), ["デザート", "ドリンク", "期間限定", "その他"]);
+    }
+
+    #[test]
+    fn order_body_carries_table_and_memo() {
+        let cart = vec![("p1".to_owned(), 2), ("p2".to_owned(), 1)];
+        let body = order_body("s", &cart, " 12 ", " 氷少なめ ");
+        assert_eq!(body["fulfillmentMethod"], "dine_in");
+        assert_eq!(body["tableNumber"], "12");
+        assert_eq!(body["items"][0]["note"], "氷少なめ");
+        assert!(body["items"][1].get("note").is_none());
+
+        // テーブル番号が空ならお持ち帰り。メモが空なら備考は付けない。
+        let body = order_body("s", &cart, "", "  ");
+        assert_eq!(body["fulfillmentMethod"], "pickup");
+        assert!(body["tableNumber"].is_null());
+        assert!(body["items"][0].get("note").is_none());
     }
 
     #[test]
