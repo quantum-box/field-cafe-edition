@@ -630,21 +630,23 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                 }
             }
             // 下にカートのまとめと「決定」。テーブル番号とメモはダイアログで聞く。
+            // タブと同じく、一覧の上に浮いた角丸の板にする。
             Show(when: move || count.get() > 0) {
                 View(
                     style: css!(
                         position: PositionKind::Absolute,
-                        left: px(0),
-                        right: px(0),
-                        bottom: px(TAB_BAR_SPACE - 20.0),
+                        left: px(16),
+                        right: px(16),
+                        bottom: px(TAB_BAR_SPACE - 14.0),
                         display: Display::Flex,
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
                         gap: px(12),
-                        padding: (px(12), px(16)),
-                        background_color: hex(SYSTEM_BACKGROUND),
+                        padding: (px(8), px(8), px(8), px(20)),
+                        border_radius: px(32),
+                        background_color: drawer_color(),
                     )
-                    .border_top(hairline())
+                    .box_shadow(px(0), px(0), px(24), px(0), Color::rgba(0, 0, 0, 0.16))
                     .z_index(5),
                 ) {
                     Text(
