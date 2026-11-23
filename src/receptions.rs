@@ -394,7 +394,11 @@ fn validate_inner(
         .enumerate()
         .map(|(index, dog)| validate_dog(index, dog, legacy))
         .collect::<Result<Vec<_>, _>>()?;
-    let confirmed_rules = rules::validate(&request.confirmed_rules)?;
+    let confirmed_rules = if legacy {
+        rules::validate(&request.confirmed_rules)?
+    } else {
+        rules::validate_unless_replaced(&request.confirmed_rules)?
+    };
 
     Ok(ValidReception {
         owner,
@@ -595,6 +599,11 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     pre_reception: Option<(u64, &str, serde_json::Value)>,
 ) -> Result<Customer, ApiError> {
     let items = state.field.membership_consent_items(credentials).await?;
+    if items.is_empty() && reception.confirmed_rules.is_empty() {
+        return Err(ApiError::invalid_reception(
+            "ご利用前の確認事項をすべてご確認ください。",
+        ));
+    }
     validate_field_consents(&items, &reception.field_consents)
         .map_err(ApiError::invalid_reception)?;
     let definition = crate::reception_definition::load(&state.field, credentials).await?;

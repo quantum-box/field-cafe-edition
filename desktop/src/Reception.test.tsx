@@ -565,6 +565,40 @@ test('uses Field labels, visibility and typed custom answers in the registration
   expect(sent.dogs[0]).toMatchObject({ sex: '', ageYears: 0, customFields: { size: '小型' } })
 })
 
+test('asks breed, age and the checks once when Field also defines them, and offers the owner sex as choices', async () => {
+  let sent: any
+  const subjectField = (fieldKey: string, fieldType: string, label: string) =>
+    ({ fieldKey, entityType: 'customer_subject', fieldType, label, required: false, active: true, options: null, placeholder: null, sortOrder: 0 })
+  const consent = { id: 'mci_1', consentKey: 'health', label: '健康上の異常がないこと', body: null, required: false, active: true, termsVersion: '1', sortOrder: 0 }
+  const routes = defaultRoutes()
+  routes.unshift(
+    [/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, rules: [], fieldConsentItems: [consent], receptionFields: [
+      { fieldKey: 'subject_name', label: '愛犬のお名前', enabled: true, required: true },
+      { fieldKey: 'customer_sex', label: '男性・女性', enabled: true, required: false },
+    ], customFieldDefinitions: [subjectField('breed', 'text', '犬種'), subjectField('age', 'number', '年齢')] })],
+    [/\/v1\/receptions$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }],
+  )
+  mockApi(routes)
+  await renderConnected()
+  chooseCourse(1)
+  fireEvent.change(screen.getByLabelText(/お名前 必須/), { target: { value: 'サンプル 太郎' } })
+  expect(screen.getAllByRole('radio').map((option) => option.textContent)).toEqual(['未選択', '男性', '女性', 'その他'])
+  fireEvent.click(screen.getByRole('radio', { name: 'その他' }))
+  next()
+  fireEvent.change(screen.getByLabelText(/愛犬のお名前/), { target: { value: 'モカ' } })
+  expect(screen.getAllByLabelText(/犬種/)).toHaveLength(1)
+  expect(screen.getAllByLabelText(/年齢/)).toHaveLength(1)
+  fireEvent.change(screen.getByLabelText(/犬種 必須/), { target: { value: '柴犬' } })
+  fireEvent.change(screen.getByLabelText(/年齢 必須/), { target: { value: '3' } })
+  next()
+  expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(sent.owner.sex).toBe('その他')
+  expect(sent.confirmedRules).toEqual([])
+  expect(sent.dogs[0].customFields).toEqual({ breed: '柴犬', age: 3 })
+})
+
 const postalResult = (address1 = '千代田') => ({ postalCode: '1000001', state: '東京都', city: '千代田区', address1 })
 
 test('fills address from a normalized postal code and retains the building', async () => {

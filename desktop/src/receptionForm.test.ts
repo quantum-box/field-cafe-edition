@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { emptyDog, validateDog, validateOwner, toDogInput, toOwnerInput, type DogForm } from './receptionForm'
-import type { Limits, ReceptionOwnerInput } from './api'
+import type { Limits, ReceptionForm, ReceptionOwnerInput } from './api'
 
 const limits: Limits = { dogAgeYears: { min: 0, max: 30 }, phoneDigits: { min: 10, max: 11 } }
 
@@ -84,4 +84,16 @@ test('checks structured address completeness and postal code formatting', () => 
   }
   expect(validateOwner(owner({ address: { ...address, city: ' ' } }), limits)).toContain('市区町村')
   expect(validateOwner(owner({ address: { ...address, address1: '' } }), limits)).toContain('番地')
+})
+
+test('a Field custom field that repeats the built-in breed or age is filled from the built-in box', () => {
+  const definition = (fieldKey: string, fieldType: string, label: string) =>
+    ({ fieldKey, entityType: 'customer_subject', fieldType, label, required: true, active: true, sortOrder: 0 })
+  const form = {
+    customFieldDefinitions: [definition('breed', 'text', '犬種'), definition('age', 'number', '年齢'), definition('size', 'text', '体格')],
+  } as unknown as ReceptionForm
+
+  // 犬種・年齢は固定欄で聞くので、追加項目として空でも不足にしない。
+  expect(validateDog(0, dog(), limits, form)).toBe('体格を入力してください。')
+  expect(toDogInput(dog({ customFields: { size: '小型' } }), form).customFields).toEqual({ size: '小型', breed: 'トイプードル', age: 5 })
 })
