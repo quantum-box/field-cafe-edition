@@ -1,4 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Field Cafe">
-  <rect width="64" height="64" rx="14" fill="#164e63"/>
-  <path fill="#f5e9cf" d="M16 20h25v6H22v6h16v6H22v12h-6V20Zm30 0h4v30h-4z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Field Cafe">
+  <rect width="1024" height="1024" rx="200" fill="#fff"/>
+  <rect x="158" y="215" width="280" height="280" rx="44" fill="#000"/>
+  <rect x="158" y="564" width="280" height="280" rx="44" fill="#000"/>
+  <rect x="504" y="564" width="280" height="280" rx="44" fill="#000"/>
+  <rect x="592" y="180" width="280" height="280" rx="44" fill="#c87a2e"/>
 </svg>
