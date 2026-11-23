@@ -95,7 +95,7 @@ export default function ReceptionAdmin() {
     }
   }
 
-  const visibleRows = pendingOnly ? rows.filter(row => (row.credentialReview?.pending ?? 0) > 0) : rows
+  const visibleRows = pendingOnly ? rows.filter(row => row.credentialReview !== null && (row.credentialReview.pending > 0 || row.credentialReview.total === 0)) : rows
   const unknownCount = new Set(rows.filter(row => row.credentialReview === null).map(row => row.customer.customerId)).size
 
   if (confirmingCode !== null) return <div className="reception-admin">
@@ -150,8 +150,8 @@ export default function ReceptionAdmin() {
           <button type="button" aria-pressed={selected?.receptionId === item.receptionId} onClick={() => setSelected(item)}>
             <span>{item.receptionNumber} · {formatDateTime(item.receivedAt)}</span>
             <strong>{item.customer.name}</strong>
-            <span className={`credential-review-badge ${item.credentialReview === null ? 'is-unknown' : item.credentialReview.pending > 0 ? 'is-pending' : 'is-confirmed'}`}>
-              {item.credentialReview === null ? '確認状況を取得できません' : item.credentialReview.pending > 0 ? `スタッフ確認待ち ${item.credentialReview.pending}件` : item.credentialReview.total > 0 ? '証明書確認済み' : '証明書未登録'}
+            <span className={`credential-review-badge ${item.credentialReview === null ? 'is-unknown' : item.credentialReview.pending > 0 || item.credentialReview.total === 0 ? 'is-pending' : 'is-confirmed'}`}>
+              {item.credentialReview === null ? '確認状況を取得できません' : item.credentialReview.pending > 0 ? `スタッフ確認待ち ${item.credentialReview.pending}件` : item.credentialReview.total > 0 ? '証明書確認済み' : '証明書未登録・要確認'}
             </span>
             <span>{item.dogs.map(dog => dog.name).join('・')} · {item.dogCount}頭 · {formatYen(item.totalAmount)}</span>
             <small>受付内容・証明書を確認 →</small>

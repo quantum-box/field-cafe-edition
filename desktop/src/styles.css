@@ -541,6 +541,9 @@ button { border-radius: 0; }
 .reception-complete dl > div { display: flex; justify-content: space-between; padding: 12px 0; border-bottom: 1px dashed #abb4af; }
 .reception-complete dt { color: #687876; font-size: 0.72rem; }
 .reception-complete dd { margin: 0; font-family: "SFMono-Regular", Consolas, monospace; font-weight: 800; }
+.receipt-credential { width: 100%; margin: 0 0 16px; padding: 12px; border: 1px solid #dec18b; border-radius: 8px; color: #63451d; background: #fff8e9; font-size: 0.78rem; line-height: 1.7; text-align: left; }
+.receipt-credential strong { display: block; font-size: 0.9rem; }
+.receipt-credential.is-confirmed { border-color: #b9d2c4; color: #24543c; background: #eff7f2; }
 .next-button { width: 100%; padding: 0 18px; color: white; background: #123047; }
 
 @keyframes print-in {

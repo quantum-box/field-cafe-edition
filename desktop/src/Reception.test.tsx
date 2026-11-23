@@ -361,7 +361,7 @@ test('requires staff to choose the existing certificate after choosing its dog',
   fireEvent.click(screen.getByRole('checkbox', { name: /混合ワクチン.*2027-01-01/ }))
   fireEvent.click(screen.getByRole('button', { name: 'この証明書を更新' }))
   fireEvent.click(screen.getByRole('button', { name: '混合ワクチン の更新の有効期限' }))
-  fireEvent.change(screen.getByRole('spinbutton', { name: '年' }), { target: { value: '2028' } })
+  fireEvent.change(screen.getByRole('textbox', { name: '年' }), { target: { value: '2028' } })
   fireEvent.click(screen.getByRole('button', { name: '2028年1月1日' }))
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   expect(body).toBeUndefined()
@@ -507,6 +507,38 @@ test('collects the actual Field consent wording before registering and resets it
   fillDog()
   next()
   expect(screen.getByRole('checkbox', { name: /施設利用規約/ })).not.toBeChecked()
+})
+
+test('returning to the first screen does not wait for the form to load again', async () => {
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/receptions$/, () => json({ ...RECEPTION, status: 'accepted' }, 201)])
+  mockApi(routes)
+  await renderConnected()
+  chooseCourse(1)
+  fillOwner()
+  next()
+  fillDog()
+  next()
+  screen.getAllByRole('checkbox').forEach((checkbox) => fireEvent.click(checkbox))
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  fireEvent.click(screen.getByRole('button', { name: 'はじめの画面へ戻る' }))
+  expect(screen.getByRole('heading', { name: '利用コースを選ぶ' })).toBeInTheDocument()
+  expect(screen.queryByText('受付フォームを読み込んでいます…')).not.toBeInTheDocument()
+})
+
+test('the receipt says when no certificate was checked', async () => {
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: false }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, () => json({ ...RECEPTION, status: 'accepted' }, 201)])
+  mockApi(routes)
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: '事前受付コードを入力する' }))
+  fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
+  fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(screen.getByRole('note')).toHaveTextContent('証明書：未確認')
 })
 
 test('collects Field consents at the terminal when confirming a pre-reception code', async () => {
@@ -721,6 +753,7 @@ test('manual certificates can be submitted unverified for later staff review', a
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   await screen.findByText('RCP-0007')
   expect(sent?.reception?.newCredentials).toEqual([{ dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', issuedOn: '2026-11-10', expiresOn: '2027-12-01', verified: false }])
+  expect(screen.getByRole('note')).toHaveTextContent('証明書：スタッフ確認待ち')
 })
 
 
