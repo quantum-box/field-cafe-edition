@@ -627,8 +627,8 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
   const renderPlanSelection = () => form?.receptionFields.some(field => field.fieldKey === 'plan' && field.enabled) && <label className="field"><span>会員プラン（登録済みの場合は選択不要）</span><ChoiceSelect label="会員プラン" value={planId} onChange={setPlanId} options={[{ value: '', label: '登録済み、または選択しない' }, ...(form.membershipPlans ?? []).map(plan => ({ value: plan.id, label: `${plan.name}${plan.feeJpy !== 0 ? '（Field で料金・登録を確認）' : ''}`, disabled: plan.feeJpy !== 0 }))]} /></label>
 
   const renderFieldConsents = () => fieldConsentItems.length > 0 && (
-    <fieldset className="rules-list field-consents">
-      <legend>お客さま登録の確認事項</legend>
+    <fieldset className="rules-list field-consents" aria-labelledby="field-consents-title">
+      <p id="field-consents-title" className="field-consents-title">お客さま登録の確認事項</p>
       {fieldConsentItems.map((item) => (
         <label key={item.consentKey} className={fieldConsents[item.consentKey] ? 'is-checked' : ''}>
           <input type="checkbox" checked={fieldConsents[item.consentKey] === true}
