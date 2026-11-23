@@ -2,7 +2,7 @@ import { DatePicker } from './DatePicker'
 import { ChoiceSelect } from './ChoiceSelect'
 import type { ReactNode } from 'react'
 import type { CustomFieldDefinition, CustomValues, ReceptionForm, ReceptionOwnerInput } from './api'
-import { fieldSetting } from './receptionForm'
+import { duplicatesBuiltInField, fieldSetting, OWNER_SEX_OPTIONS } from './receptionForm'
 
 export function CustomFields({ definitions, entity, values = {}, onChange }: {
   definitions?: CustomFieldDefinition[]
@@ -10,7 +10,7 @@ export function CustomFields({ definitions, entity, values = {}, onChange }: {
   values?: CustomValues
   onChange: (values: CustomValues) => void
 }) {
-  return <>{definitions?.filter((field) => field.active && field.entityType === entity).map((field) => {
+  return <>{definitions?.filter((field) => field.active && field.entityType === entity && !duplicatesBuiltInField(field)).map((field) => {
     const value = values[field.fieldKey]
     const set = (value: CustomValues[string]) => onChange({ ...values, [field.fieldKey]: value })
     return <label className="field" key={field.fieldKey}>
@@ -39,7 +39,11 @@ export function OwnerFields({ form, owner, onChange, addressAssist }: { form: Re
       if (!form.receptionFields && (key === 'birthDate' || key === 'sex')) return null
       const setting = fieldSetting(form, fieldKey, label, required)
       return setting.enabled && <label className="field" key={key}><span>{setting.label} {setting.required ? <b>必須</b> : <em>任意</em>}</span>
-        {key === 'birthDate' ? <DatePicker label={setting.label} value={owner.birthDate ?? ''} onChange={(value) => onChange({ ...owner, birthDate: value })} /> : <input type={type} value={owner[key] ?? ''} maxLength={key === 'sex' ? 16 : undefined} onChange={(e) => onChange({ ...owner, [key]: e.target.value })} />}
+        {key === 'birthDate' ? <DatePicker label={setting.label} value={owner.birthDate ?? ''} onChange={(value) => onChange({ ...owner, birthDate: value })} />
+          : key === 'sex' ? <ChoiceSelect label={setting.label} value={owner.sex ?? ''} onChange={(value) => onChange({ ...owner, sex: value })}
+            // 選択式になる前に登録された表記は、選び直すまでそのまま残す。
+            options={[{ value: '', label: '未選択' }, ...[...new Set([...OWNER_SEX_OPTIONS, ...(owner.sex ? [owner.sex] : [])])].map((option) => ({ value: option, label: option }))]} />
+          : <input type={type} value={owner[key] ?? ''} onChange={(e) => onChange({ ...owner, [key]: e.target.value })} />}
       </label>
     })}
     {address.enabled && <>

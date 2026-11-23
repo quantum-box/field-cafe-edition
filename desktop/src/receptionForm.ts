@@ -5,7 +5,7 @@
  * `GET /v1/reception-form` の `limits` から受け取り、画面側では持たない。
  */
 
-import type { DogSex, Limits, ReceptionDogInput, ReceptionOwnerInput, ReceptionForm, CustomValues } from './api'
+import type { CustomFieldDefinition, DogSex, Limits, ReceptionDogInput, ReceptionOwnerInput, ReceptionForm, CustomValues } from './api'
 
 export interface DogForm {
   birthDate?: string
@@ -23,6 +23,26 @@ export const EMPTY_OWNER: ReceptionOwnerInput = {
   nameKana: '',
   phone: '',
   email: '',
+}
+
+/** お客さまの性別の選択肢。Field は語彙を店舗に任せているので、この表記のまま保存する。 */
+export const OWNER_SEX_OPTIONS = ['男性', '女性', 'その他'] as const
+
+/**
+ * 固定の犬種・年齢欄と同じことを聞く Field の追加項目。
+ * 画面には出さず、固定欄の値を写して送るので、入力は一度で済む。
+ */
+export function duplicatesBuiltInField(field: CustomFieldDefinition) {
+  return field.entityType === 'customer_subject' &&
+    ((field.fieldKey === 'breed' && field.fieldType === 'text') || (field.fieldKey === 'age' && field.fieldType === 'number'))
+}
+
+function builtInCustomValues(dog: DogForm, form?: ReceptionForm): CustomValues {
+  const values: CustomValues = {}
+  for (const field of form?.customFieldDefinitions?.filter((field) => field.active && duplicatesBuiltInField(field)) ?? []) {
+    values[field.fieldKey] = field.fieldKey === 'breed' ? dog.breed.trim() : Number(dog.ageYears)
+  }
+  return values
 }
 
 export const emptyDog = (): DogForm => ({ name: '', breed: '', ageYears: '', sex: '' })
@@ -101,10 +121,11 @@ export function toDogInput(dog: DogForm, form?: ReceptionForm): ReceptionDogInpu
     if (!fieldSetting(form, 'subject_birth_date').enabled) dog.birthDate = undefined
     if (!fieldSetting(form, 'subject_note').enabled) dog.note = undefined
   }
+  const mirrored = builtInCustomValues(dog, form)
   return {
     ...(dog.birthDate ? { birthDate: dog.birthDate } : {}),
     ...(dog.note?.trim() ? { note: dog.note.trim() } : {}),
-    ...(dog.customFields ? { customFields: cleanCustomValues(dog.customFields, form, 'customer_subject') } : {}),
+    ...(dog.customFields || Object.keys(mirrored).length ? { customFields: { ...cleanCustomValues(dog.customFields ?? {}, form, 'customer_subject'), ...mirrored } } : {}),
     name: dog.name.trim(),
     breed: dog.breed.trim(),
     ageYears: Number(dog.ageYears),
@@ -148,7 +169,7 @@ function requiredField(form: ReceptionForm | undefined, key: string, fallback: b
 }
 
 export function validateCustom(form: ReceptionForm | undefined, entity: string, values: CustomValues = {}): string | null {
-  for (const field of form?.customFieldDefinitions?.filter((field) => field.active && field.entityType === entity) ?? []) {
+  for (const field of form?.customFieldDefinitions?.filter((field) => field.active && field.entityType === entity && !duplicatesBuiltInField(field)) ?? []) {
     const value = values[field.fieldKey]
     const missing = value === undefined || value === null || (typeof value === 'string' && !value.trim())
     if (missing) {

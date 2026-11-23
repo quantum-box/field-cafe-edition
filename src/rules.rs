@@ -60,9 +60,25 @@ pub fn validate(confirmed: &[String]) -> Result<Vec<&'static str>, String> {
     Ok(RULES.iter().map(|rule| rule.id).collect())
 }
 
+/// 店舗が Field に確認事項を登録していると、スタッフ画面はそちらだけを出す。
+/// そのときは固定の確認事項が空で届くので、空だけは通す。空でよい店舗かどうかは
+/// Field の確認事項を読める登録時に確かめる。
+pub fn validate_unless_replaced(confirmed: &[String]) -> Result<Vec<&'static str>, String> {
+    if confirmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    validate(confirmed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_answer_is_left_to_the_store_check_but_a_partial_one_is_refused() {
+        assert!(validate_unless_replaced(&[]).unwrap().is_empty());
+        assert!(validate_unless_replaced(&ids(&["vaccination"])).is_err());
+    }
 
     fn ids(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()

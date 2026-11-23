@@ -339,7 +339,12 @@ async fn reception_form(
         .map_err(ApiError::invalid_reception)?;
     Ok(Json(ReceptionFormResponse {
         courses: pricing::courses_at(state.config.now()),
-        rules: &rules::RULES,
+        // Field に確認事項がある店舗では、同じ内容を二度聞かないよう固定の確認事項を出さない。
+        rules: if field_consent_items.is_empty() {
+            &rules::RULES
+        } else {
+            &[]
+        },
         field_consent_items,
         definition,
         limits: LIMITS,

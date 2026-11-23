@@ -273,9 +273,13 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     consentKey: item.consentKey, termsVersion: item.termsVersion,
     label: item.label, body: item.body, accepted: fieldConsents[item.consentKey] === true,
   }))
+  // Field に確認事項がある店舗では固定の確認事項が届かないので、そちらの回答だけで揃う。
   const allRulesConfirmed = Boolean(
-    form && form.rules.length > 0 && form.rules.every((rule) => confirmedRules.includes(rule.id)),
+    form && (form.rules.length > 0 || fieldConsentItems.length > 0) && form.rules.every((rule) => confirmedRules.includes(rule.id)),
   )
+  const checkCount = form ? form.rules.length + fieldConsentItems.length : 0
+  const checkedCount = (form?.rules.filter((rule) => confirmedRules.includes(rule.id)).length ?? 0) +
+    fieldConsentItems.filter((item) => fieldConsents[item.consentKey] === true).length
 
   const selectCourse = (size: number) => {
     setDogCount(size)
@@ -736,7 +740,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
               </div>
               <div>
                 <dt>ご利用前の確認</dt>
-                <dd>{preview.confirmedRules.length} / {form?.rules.length ?? 0} 項目 確認済み</dd>
+                <dd>{preview.confirmedRules.length} 項目 確認済み</dd>
               </div>
             </dl>
             {form && <>
@@ -895,7 +899,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
 
     return (
       <>
-        <fieldset className="rules-list">
+        {form.rules.length > 0 && <fieldset className="rules-list">
           <legend className="sr-only">ご利用前の確認事項</legend>
           {form.rules.map((rule) => (
             <label key={rule.id} className={confirmedRules.includes(rule.id) ? 'is-checked' : ''}>
@@ -904,7 +908,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
               <span><strong>{rule.title}</strong><small>{rule.detail}</small></span>
             </label>
           ))}
-        </fieldset>
+        </fieldset>}
         {renderMemberConfirmation()}
         {renderPlanSelection()}
         {renderFieldConsents()}
@@ -1015,9 +1019,9 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
                   <div><small>愛犬</small><strong>{dogs.some((dog) => dog.name.trim()) ? dogs.map((dog) => dog.name || '未入力').join('・') : '入力待ち'}</strong><em>{dogs.some((dog) => dog.breed.trim()) ? dogs.map((dog) => dog.breed || '未入力').join('・') : '—'}</em></div>
                   {dogsComplete && currentStep > 2 && !codeEntryOpen && <button type="button" onClick={() => moveToStep(2)}>変更</button>}
                 </div>
-                <div className={`receipt-entry ${allRulesConfirmed ? 'is-filled' : ''}`}>
+                <div className={`receipt-entry ${allRulesConfirmed && fieldConsentsComplete ? 'is-filled' : ''}`}>
                   <span className="receipt-entry-number">04</span>
-                  <div><small>ご利用前の確認</small><strong>{confirmedRules.length} / {form?.rules.length ?? 0} 項目 確認済み</strong><em>{allRulesConfirmed ? '受付の準備ができました' : 'すべての項目をご確認ください'}</em></div>
+                  <div><small>ご利用前の確認</small><strong>{checkedCount} / {checkCount} 項目 確認済み</strong><em>{allRulesConfirmed && fieldConsentsComplete ? '受付の準備ができました' : 'すべての項目をご確認ください'}</em></div>
                 </div>
               </div>
             )}
