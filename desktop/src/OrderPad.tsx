@@ -12,6 +12,7 @@ import {
   getProductAvailability,
   fetchReceptionPage,
   type ReceptionRecord,
+  type VisitType,
   fetchProductSelections,
   placeOrder,
   type Menu,
@@ -20,6 +21,11 @@ import {
   type OrderChannel,
   type ProductSelections,
 } from './api'
+
+const VISIT_TYPES: { id: VisitType; label: string }[] = [
+  { id: 'new', label: '新規' },
+  { id: 'repeat', label: '既存（来店あり）' },
+]
 import {
   cartCount,
   cartLines,
@@ -79,6 +85,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [fulfillmentMethod, setFulfillmentMethod] = useState<'dine_in' | 'pickup'>(restored?.fulfillmentMethod ?? 'dine_in')
   const [customerName, setCustomerName] = useState(restored?.customerName ?? '')
   const [guests, setGuests] = useState<GuestTally>(restored?.guests ?? {})
+  const [visitType, setVisitType] = useState<VisitType | null>(restored?.visitType ?? null)
   const [receptions, setReceptions] = useState<ReceptionRecord[]>(restored?.reception ? [restored.reception] : [])
   const [selectedReceptionId, setSelectedReceptionId] = useState<number | null>(restored?.reception?.receptionId ?? null)
   const [applyMealVoucher, setApplyMealVoucher] = useState(restored?.applyMealVoucher ?? true)
@@ -130,10 +137,11 @@ export default function OrderPad({ channel }: OrderPadProps) {
       reception: receptions.find((entry) => entry.receptionId === selectedReceptionId) ?? null,
       applyMealVoucher,
       guests,
+      visitType,
     }
     if (hasDraftContent(draft)) saveOrderDraft(store?.id, channel, draft)
     else clearOrderDraft(store?.id, channel)
-  }, [cart, selections, step, fulfillmentMethod, tableNumber, customerName, receptions, selectedReceptionId, applyMealVoucher, guests, placed, store?.id, channel])
+  }, [cart, selections, step, fulfillmentMethod, tableNumber, customerName, receptions, selectedReceptionId, applyMealVoucher, guests, visitType, placed, store?.id, channel])
 
   const discardDraft = () => {
     clearOrderDraft(store?.id, channel)
@@ -142,6 +150,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setCustomerName('')
     setFulfillmentMethod('dine_in')
     setGuests({})
+    setVisitType(null)
     setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setApplyMealVoucher(true)
     setSelections({})
     setSelectionsChecked(true)
@@ -361,6 +370,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         ...(channel === 'staff' && selectedReceptionId !== null ? { confirmedReceptionId: selectedReceptionId, applyMealVoucher } : {}),
         items: orderLines(cart),
         ...(channel === 'staff' && guestTotal(guests) > 0 ? { guestCounts: toGuestCounts(guests) } : {}),
+        ...(channel === 'staff' && visitType ? { visitType } : {}),
       })
       setPlaced(order)
       setCart({})
@@ -423,6 +433,26 @@ export default function OrderPad({ channel }: OrderPadProps) {
           </div>
   )
 
+  // 来店区分: はじめてか、来たことがあるか。もう一度押すと「入力なし」に戻る。
+  const visitPicker = (
+    <fieldset className="guest-counts visit-type">
+      <legend>
+        来店区分 <em>任意</em>
+      </legend>
+      {VISIT_TYPES.map((entry) => (
+        <button
+          key={entry.id}
+          type="button"
+          aria-pressed={visitType === entry.id}
+          className={visitType === entry.id ? 'is-selected' : ''}
+          onClick={() => setVisitType((current) => (current === entry.id ? null : entry.id))}
+        >
+          {entry.label}
+        </button>
+      ))}
+    </fieldset>
+  )
+
   // 客層: 年齢層ごとに男性・女性の人数を＋−で入れる。すべて任意。
   const guestPicker = (
     <fieldset className="guest-counts">
@@ -483,6 +513,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     fulfillmentMethod === 'dine_in' && tableNumber.trim() ? `テーブル ${tableNumber.trim()}` : null,
     customerName.trim() ? `${customerName.trim()} さま` : null,
     describeGuests(guests) || null,
+    visitType === 'new' ? '新規' : visitType === 'repeat' ? '既存' : null,
     selectedReception ? `受付 ${selectedReception.receptionNumber}` : null,
   ].filter(Boolean).join(' · ')
 
@@ -568,6 +599,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         <section className="order-guest-step" aria-labelledby="order-guest-title">
           <h2 id="order-guest-title">席・お客さま <em>すべて任意</em></h2>
           {guestFields}
+          {visitPicker}
           {guestPicker}
           {receptionPicker}
           <footer className="order-actions">

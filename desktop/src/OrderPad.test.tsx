@@ -538,6 +538,20 @@ test('staff enter guest counts on the seat step and they go out with the order',
   ])
 })
 
+test('staff mark the guest as new or returning and it goes out with the order', async () => {
+  let sent: { visitType?: unknown } | undefined
+  mockPad([[/\/v1\/orders$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json(PLACED, 201) }]])
+  await renderPad('staff')
+  fireEvent.click(screen.getByRole('button', { name: '新規' }))
+  expect(screen.getByRole('button', { name: '新規' })).toHaveAttribute('aria-pressed', 'true')
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await waitFor(() => expect(sent).toBeDefined())
+  expect(sent?.visitType).toBe('new')
+})
+
 test('an order without guest counts sends none', async () => {
   let sent: { guestCounts?: unknown } | undefined
   mockPad([[/\/v1\/orders$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json(PLACED, 201) }]])

@@ -249,6 +249,25 @@ pub fn advance_order(token: &str, tenant: &Tenant, order_id: &str, transition: &
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// 注文の明細を、訂正に使う形で読む（desktop の CounterOrderEditor と同じ
+/// GET /v1/orders/{id}/counter）。明細の `itemId` と、同時編集を見分ける `version` が入る。
+pub fn fetch_counter_order(token: &str, tenant: &Tenant, order_id: &str) -> Result<Value, String> {
+    cafe_request("GET", &format!("/v1/orders/{order_id}/counter"), token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// 注文の数量を訂正する（POST /v1/orders/{id}/amend）。数量 0 の明細は取り消しになる。
+pub fn amend_order(token: &str, tenant: &Tenant, order_id: &str, body: &Value) -> Result<Value, String> {
+    cafe_request("POST", &format!("/v1/orders/{order_id}/amend"), token, Some(&tenant.id))
+        .send_json(body.clone())
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 /// 機能の一覧を取る。応答の `list_key`（`items` など）に入った配列を返す。
 /// 配列がそのまま返る API にも対応する。
 ///

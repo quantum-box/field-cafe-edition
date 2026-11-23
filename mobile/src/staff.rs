@@ -78,7 +78,14 @@ const MAX_MEMO_CHARS: u32 = 200;
 /// 注文の本文（`POST /v1/orders`）。テーブル番号が空ならお持ち帰りにする。
 /// Field の注文には全体のメモが無いので、メモは全品目の備考として送る
 /// （注文ボードと伝票では、それぞれの品目の下に出る）。
-fn order_body(session_id: &str, cart: &[(String, u32)], table: &str, memo: &str) -> Value {
+fn order_body(
+    session_id: &str,
+    cart: &[(String, u32)],
+    table: &str,
+    memo: &str,
+    visit: Option<&str>,
+    guests: &GuestTally,
+) -> Value {
     let table = table.trim();
     let memo = memo.trim();
     let items: Vec<Value> = cart
@@ -91,13 +98,116 @@ fn order_body(session_id: &str, cart: &[(String, u32)], table: &str, memo: &str)
             line
         })
         .collect();
-    json!({
+    let mut body = json!({
         "sessionId": session_id,
         "channel": "staff",
         "fulfillmentMethod": if table.is_empty() { "pickup" } else { "dine_in" },
         "tableNumber": if table.is_empty() { Value::Null } else { json!(table) },
         "items": items,
-    })
+    });
+    // 来店区分と客層は任意。入れていなければ送らない。
+    if let Some(visit) = visit {
+        body["visitType"] = json!(visit);
+    }
+    let counts = guest_counts(guests);
+    if !counts.is_empty() {
+        body["guestCounts"] = json!(counts);
+    }
+    body
+}
+
+/// 来店区分（サーバの VisitType と同じ値, チップの文字）。
+const VISIT_TYPES: [(&str, &str); 2] = [("new", "新規"), ("repeat", "既存")];
+
+/// 客層の性別と年齢層（desktop の guestCounts.ts と同じ値と並び）。
+const GUEST_GENDERS: [(&str, &str); 2] = [("male", "男性"), ("female", "女性")];
+const GUEST_AGE_BANDS: [(&str, &str); 7] = [
+    ("child", "子ども"),
+    ("10s", "10代"),
+    ("20s", "20代"),
+    ("30s", "30代"),
+    ("40s", "40代"),
+    ("50s", "50代"),
+    ("60plus", "60代〜"),
+];
+
+/// 客層の人数。`[性別][年齢層]` の順で、[`GUEST_GENDERS`] と [`GUEST_AGE_BANDS`] の並びに合わせる。
+type GuestTally = [[u32; 7]; 2];
+
+/// 客層の合計の上限（サーバの MAX_GUESTS と同じ）。
+const MAX_GUESTS: u32 = 99;
+
+fn guest_total(guests: &GuestTally) -> u32 {
+    guests.iter().flatten().sum()
+}
+
+/// API へ送る形。0 人の組み合わせは落とす。
+fn guest_counts(guests: &GuestTally) -> Vec<Value> {
+    let mut counts = Vec::new();
+    for (gender, row) in GUEST_GENDERS.iter().zip(guests) {
+        for (band, count) in GUEST_AGE_BANDS.iter().zip(row) {
+            if *count > 0 {
+                counts.push(json!({ "gender": gender.0, "ageBand": band.0, "count": count }));
+            }
+        }
+    }
+    counts
+}
+
+/// 客層の 1 行（性別ごと）。年齢層のチップを押すたびに 1 人増える。
+/// 減らす操作は置かず、間違えたら「客層をクリア」で入れ直す（片手で速く入れるため）。
+fn guest_row(gender: usize, guests: RwSignal<GuestTally>) -> Element {
+    render! {
+        View(
+            style: css!(
+                display: Display::Flex,
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                gap: px(8),
+                flex_shrink: 0.0,
+            ),
+        ) {
+            Text(
+                value: GUEST_GENDERS[gender].1,
+                style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), width: px(32)),
+            )
+            ScrollView(
+                axis: ScrollAxis::Horizontal,
+                style: css!(height: px(32), flex_grow: 1.0, flex_shrink: 1.0),
+            ) {
+                View(
+                    style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, gap: px(8)),
+                ) {
+                    ForEach(
+                        each: || (0..GUEST_AGE_BANDS.len()).collect::<Vec<usize>>(),
+                        key: |band: &usize| *band,
+                        children: move |band: ReadSignal<usize>| {
+                            let band = band.get_untracked();
+                            let count = computed(move || guests.get()[gender][band]);
+                            render! {
+                                View(
+                                    style: computed(move || chip_style(count.get() > 0)),
+                                    on_tap: move |_| guests.update(|tally| {
+                                        if guest_total(tally) < MAX_GUESTS {
+                                            tally[gender][band] += 1;
+                                        }
+                                    }),
+                                ) {
+                                    Text(
+                                        value: computed(move || match count.get() {
+                                            0 => GUEST_AGE_BANDS[band].1.to_owned(),
+                                            n => format!("{} {n}", GUEST_AGE_BANDS[band].1),
+                                        }),
+                                        style: computed(move || chip_text_style(count.get() > 0)),
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
 
 /// 送信の前に見せる注文の中身。「商品名 × 個数」を 1 行ずつ、入れた順に並べる。
@@ -234,6 +344,9 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
     let cart = signal(Vec::<(String, u32)>::new());
     let table = signal(String::new());
     let memo = signal(String::new());
+    // 来店区分（新規／既存）と客層。どちらも任意で、ダイアログで入れる。
+    let visit = signal(None::<&'static str>);
+    let guests = signal(GuestTally::default());
     // 「決定」を押すと開く、テーブル番号とメモのダイアログ。
     let confirming = signal(false);
     let busy = signal(false);
@@ -326,6 +439,8 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
             &cart.get_untracked(),
             &table.get_untracked(),
             &memo.get_untracked(),
+            visit.get_untracked(),
+            &guests.get_untracked(),
         );
         busy.set(true);
         error.set(String::new());
@@ -339,6 +454,8 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                     cart.set(Vec::new());
                     table.set(String::new());
                     memo.set(String::new());
+                    visit.set(None);
+                    guests.set(GuestTally::default());
                     confirming.set(false);
                 }
                 // 失敗したらダイアログは開いたままにして、そこにエラーを出す。
@@ -779,6 +896,58 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                                 on_submit: move |_| memo_input.blur(),
                                 style: dialog_input_style(),
                             )
+                            // 来店区分。もう一度押すと「入力なし」に戻る。
+                            View(
+                                style: css!(
+                                    display: Display::Flex,
+                                    flex_direction: FlexDirection::Row,
+                                    align_items: AlignItems::Center,
+                                    gap: px(8),
+                                    flex_shrink: 0.0,
+                                ),
+                            ) {
+                                Text(
+                                    value: "来店",
+                                    style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), width: px(32)),
+                                )
+                                View(
+                                    style: computed(move || chip_style(visit.get() == Some(VISIT_TYPES[0].0))),
+                                    on_tap: move |_| visit.update(|v| {
+                                        *v = if *v == Some(VISIT_TYPES[0].0) { None } else { Some(VISIT_TYPES[0].0) };
+                                    }),
+                                ) {
+                                    Text(
+                                        value: VISIT_TYPES[0].1,
+                                        style: computed(move || chip_text_style(visit.get() == Some(VISIT_TYPES[0].0))),
+                                    )
+                                }
+                                View(
+                                    style: computed(move || chip_style(visit.get() == Some(VISIT_TYPES[1].0))),
+                                    on_tap: move |_| visit.update(|v| {
+                                        *v = if *v == Some(VISIT_TYPES[1].0) { None } else { Some(VISIT_TYPES[1].0) };
+                                    }),
+                                ) {
+                                    Text(
+                                        value: VISIT_TYPES[1].1,
+                                        style: computed(move || chip_text_style(visit.get() == Some(VISIT_TYPES[1].0))),
+                                    )
+                                }
+                                View(style: css!(flex_grow: 1.0))
+                                Show(when: move || guest_total(&guests.get()) > 0) {
+                                    View(
+                                        style: chip_style(false),
+                                        on_tap: move |_| guests.set(GuestTally::default()),
+                                    ) {
+                                        Text(
+                                            value: computed(move || format!("客層 {}名をクリア", guest_total(&guests.get()))),
+                                            style: chip_text_style(false),
+                                        )
+                                    }
+                                }
+                            }
+                            // 客層。年齢層を押すたびに 1 人増える。
+                            { guest_row(0, guests) }
+                            { guest_row(1, guests) }
                             Show(when: move || !error.get().is_empty()) {
                                 ErrorNotice(message: computed(move || error.get()))
                             }
@@ -907,6 +1076,77 @@ fn count_fresh(seen: &mut HashSet<String>, orders: &[Value]) -> usize {
     fresh
 }
 
+/// 数量を訂正できる注文か。Field が受けるのは、未入金で調理を始める前の注文だけ
+/// （desktop の CounterOrderEditor と同じ条件）。
+fn can_amend(order: &Value) -> bool {
+    matches!(order["status"].as_str(), Some("placed" | "confirmed")) && order["paymentStatus"] == "unpaid"
+}
+
+/// 訂正ダイアログの 1 行。`original` は読んだときの数量、`quantity` は直したあとの数量。
+#[derive(Clone, Debug, PartialEq)]
+struct AmendLine {
+    item_id: String,
+    name: String,
+    original: u32,
+    quantity: u32,
+}
+
+/// 訂正ダイアログの 1 行の高さ。一覧の枠の高さを決めるのに使う。
+const AMEND_ROW_HEIGHT: f32 = 52.0;
+
+/// 1 明細の数量の上限（desktop の数量欄と同じ）。
+const MAX_LINE_QUANTITY: u32 = 99;
+
+/// `GET /v1/orders/{id}/counter` の明細を、訂正ダイアログの行にする。
+fn amend_lines(counter: &Value) -> Vec<AmendLine> {
+    counter["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let quantity = u32::try_from(item["quantity"].as_u64()?).ok()?;
+            Some(AmendLine {
+                item_id: item["itemId"].as_str()?.to_owned(),
+                name: item["name"].as_str().unwrap_or("商品").to_owned(),
+                original: quantity,
+                quantity,
+            })
+        })
+        .collect()
+}
+
+/// 訂正の本文（`POST /v1/orders/{id}/amend`）。変えていない明細も今の数量で送る。
+/// `version` が読んだときから進んでいれば Field が断るので、二重に効くことはない。
+fn amend_body(request_key: &str, version: u64, lines: &[AmendLine]) -> Value {
+    let items: Vec<Value> = lines
+        .iter()
+        .map(|line| json!({ "itemId": line.item_id, "quantity": line.quantity }))
+        .collect();
+    json!({
+        "requestKey": request_key,
+        "expectedVersion": version,
+        "reason": AMEND_REASON,
+        "amount": 0,
+        "items": items,
+    })
+}
+
+/// Field の操作履歴に残す理由。スマホでは毎回の入力を求めず、決まった文言にする。
+const AMEND_REASON: &str = "スタッフアプリで注文内容を訂正";
+
+fn stepper_style(enabled: bool) -> Css {
+    css!(
+        width: px(36),
+        height: px(36),
+        border_radius: px(18),
+        background_color: hex(FILL),
+        display: Display::Flex,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        opacity: if enabled { 1.0 } else { 0.4 },
+    )
+}
+
 /// 今の時刻（日本時間）を「12:34:56 更新」の形で。
 fn now_jst() -> String {
     let secs = std::time::SystemTime::now()
@@ -929,6 +1169,12 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
     let seen = signal(None::<(String, HashSet<String>)>);
     // 新しい注文が入るたびに 1 増やす。増えると通知音が鳴る。
     let chime = signal(0u32);
+    // 訂正中の注文（注文 ID, 見出し）。None ならダイアログは閉じている。
+    let editing = signal(None::<(String, String)>);
+    let edit_lines = signal(Vec::<AmendLine>::new());
+    let edit_version = signal(None::<u64>);
+    let edit_busy = signal(false);
+    let edit_error = signal(String::new());
 
     // 画面を閉じたら読み直しをやめる。
     let alive = Arc::new(AtomicBool::new(true));
@@ -1019,6 +1265,93 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         });
     };
 
+    let open_edit = move |order_id: String, heading: String| {
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        edit_lines.set(Vec::new());
+        edit_version.set(None);
+        edit_error.set(String::new());
+        editing.set(Some((order_id.clone(), heading)));
+        spawn_local(async move {
+            let id = order_id.clone();
+            let result = authed(token, move |access| api::fetch_counter_order(access, &current, &id)).await;
+            // 読んでいる間に閉じたり、別の注文を開いたりしていたら捨てる。
+            if editing.get_untracked().map(|(open, _)| open) != Some(order_id) {
+                return;
+            }
+            match result {
+                Ok(counter) => match counter["version"].as_u64() {
+                    Some(version) => {
+                        edit_lines.set(amend_lines(&counter));
+                        edit_version.set(Some(version));
+                    }
+                    None => edit_error.set("応答の形が想定と違います".to_owned()),
+                },
+                Err(message) => edit_error.set(message),
+            }
+        });
+    };
+    let close_edit = move || {
+        if !edit_busy.get_untracked() {
+            editing.set(None);
+        }
+    };
+    let step_line = move |item_id: String, up: bool| {
+        if edit_busy.get_untracked() {
+            return;
+        }
+        edit_lines.update(|lines| {
+            if let Some(line) = lines.iter_mut().find(|line| line.item_id == item_id) {
+                line.quantity = if up {
+                    (line.quantity + 1).min(MAX_LINE_QUANTITY)
+                } else {
+                    line.quantity.saturating_sub(1)
+                };
+            }
+        });
+    };
+    let edit_changed = computed(move || edit_lines.get().iter().any(|line| line.quantity != line.original));
+    // 全部を 0 にしたら、数量の訂正ではなく注文の取り消しになる。
+    let edit_cancels = computed(move || {
+        let lines = edit_lines.get();
+        !lines.is_empty() && lines.iter().all(|line| line.quantity == 0)
+    });
+    let save_edit = move || {
+        let (Some(current), Some((order_id, _)), Some(version)) =
+            (tenant.get_untracked(), editing.get_untracked(), edit_version.get_untracked())
+        else {
+            return;
+        };
+        if edit_busy.get_untracked() || !edit_changed.get_untracked() {
+            return;
+        }
+        if edit_cancels.get_untracked() {
+            editing.set(None);
+            return advance(order_id, "cancel");
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let body = amend_body(&format!("mobile-amend-{nanos:x}"), version, &edit_lines.get_untracked());
+        edit_busy.set(true);
+        edit_error.set(String::new());
+        spawn_local(async move {
+            let result =
+                authed(token, move |access| api::amend_order(access, &current, &order_id, &body)).await;
+            edit_busy.set(false);
+            match result {
+                Ok(_) => {
+                    editing.set(None);
+                    reload();
+                }
+                // 失敗したらダイアログは開いたままにして、そこにエラーを出す。
+                Err(message) => edit_error.set(message),
+            }
+        });
+    };
+
     render! {
         View(style: screen_style()) {
             NavBar(
@@ -1062,6 +1395,8 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                             let has_step = step.is_some();
                             let (transition, label, color) = step.unwrap_or(("", "", TINT));
                             let heading = order_heading(&order);
+                            let heading_for_edit = signal(heading.clone());
+                            let amendable = can_amend(&order);
                             let lines = order_lines(&order);
                             let meta = format!(
                                 "{} · {} · {}",
@@ -1107,11 +1442,222 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                                             )
                                         }
                                     }
+                                    // 入れ間違いを直す。調理を始めたあとと入金後は Field が受けないので出さない。
+                                    Show(when: move || amendable) {
+                                        View(
+                                            style: button_style(FILL, true),
+                                            on_tap: move |_| open_edit(id.get_untracked(), heading_for_edit.get_untracked()),
+                                        ) {
+                                            Text(
+                                                value: "数量の訂正・削除",
+                                                style: css!(color: hex(LABEL), font_size: px(17)),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         },
                     )
                     View(style: css!(height: px(TAB_BAR_SPACE)))
+                }
+            }
+            // 数量の訂正ダイアログ。注文入力の送信ダイアログと同じ見た目にする。
+            Show(when: move || editing.get().is_some()) {
+                View(
+                    style: css!(
+                        position: PositionKind::Absolute,
+                        top: px(0),
+                        bottom: px(0),
+                        left: px(0),
+                        right: px(0),
+                        background_color: Color::rgba(0, 0, 0, 0.4),
+                    )
+                    .z_index(20),
+                    // 裏の一覧は触れないようにする。
+                    on_tap_catch: |_| {},
+                ) {
+                    View(
+                        style: css!(
+                            position: PositionKind::Absolute,
+                            top: px(72),
+                            left: px(24),
+                            right: px(24),
+                            bottom: px(TAB_BAR_SPACE),
+                            display: Display::Flex,
+                            flex_direction: FlexDirection::Column,
+                        ),
+                    ) {
+                        View(
+                            style: css!(
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Column,
+                                gap: px(12),
+                                padding: (px(20), px(16), px(16), px(16)),
+                                border_radius: px(28),
+                                flex_shrink: 1.0,
+                            )
+                            .min_height(px(0)),
+                            on_tap_catch: |_| {},
+                        ) {
+                            Glass(
+                                corner_radius: 28.0_f32,
+                                style: css!(
+                                    position: PositionKind::Absolute,
+                                    top: px(0),
+                                    bottom: px(0),
+                                    left: px(0),
+                                    right: px(0),
+                                ),
+                            )
+                            Text(
+                                value: computed(move || {
+                                    editing.get().map(|(_, heading)| heading).unwrap_or_default()
+                                }),
+                                style: css!(
+                                    color: hex(LABEL),
+                                    font_size: px(17),
+                                    font_weight: FontWeight::Numeric(600),
+                                    text_align: TextAlign::Center,
+                                    flex_shrink: 0.0,
+                                ),
+                            )
+                            Show(when: move || edit_version.get().is_none() && edit_error.get().is_empty()) {
+                                Notice(message: "注文を読み込んでいます…")
+                            }
+                            ScrollView(
+                                style: computed(move || {
+                                    let lines = edit_lines.with(Vec::len);
+                                    css!(height: px(lines as f32 * AMEND_ROW_HEIGHT), flex_shrink: 1.0)
+                                        .min_height(px(0))
+                                }),
+                            ) {
+                                ForEach(
+                                    each: move || edit_lines.get(),
+                                    key: |line: &AmendLine| line.item_id.clone(),
+                                    children: move |line: ReadSignal<AmendLine>| {
+                                        let line = line.get_untracked();
+                                        let id = line.item_id.clone();
+                                        let id_for_down = signal(line.item_id.clone());
+                                        let id_for_up = signal(line.item_id.clone());
+                                        let original = line.original;
+                                        let quantity = computed(move || {
+                                            edit_lines
+                                                .get()
+                                                .iter()
+                                                .find(|l| l.item_id == id)
+                                                .map_or(0, |l| l.quantity)
+                                        });
+                                        render! {
+                                            View(
+                                                style: css!(
+                                                    display: Display::Flex,
+                                                    flex_direction: FlexDirection::Row,
+                                                    align_items: AlignItems::Center,
+                                                    gap: px(10),
+                                                    height: px(AMEND_ROW_HEIGHT),
+                                                ),
+                                            ) {
+                                                View(
+                                                    style: css!(
+                                                        display: Display::Flex,
+                                                        flex_direction: FlexDirection::Column,
+                                                        gap: px(2),
+                                                        flex_grow: 1.0,
+                                                        flex_shrink: 1.0,
+                                                    ),
+                                                ) {
+                                                    Text(
+                                                        value: line.name,
+                                                        max_lines: 1u32,
+                                                        style: css!(color: hex(LABEL), font_size: px(17)),
+                                                    )
+                                                    Text(
+                                                        value: computed(move || match quantity.get() {
+                                                            0 => "削除します".to_owned(),
+                                                            n if n != original => format!("{original} → {n}"),
+                                                            _ => String::new(),
+                                                        }),
+                                                        style: computed(move || css!(
+                                                            color: hex(if quantity.get() == 0 { RED } else { SECONDARY_LABEL }),
+                                                            font_size: px(13),
+                                                        )),
+                                                    )
+                                                }
+                                                View(
+                                                    style: computed(move || stepper_style(quantity.get() > 0)),
+                                                    on_tap_catch: move |_| step_line(id_for_down.get_untracked(), false),
+                                                ) {
+                                                    Text(value: "−", style: css!(color: hex(LABEL), font_size: px(20)))
+                                                }
+                                                Text(
+                                                    value: computed(move || quantity.get().to_string()),
+                                                    style: css!(
+                                                        width: px(28),
+                                                        text_align: TextAlign::Center,
+                                                        color: hex(TINT),
+                                                        font_size: px(17),
+                                                        font_weight: FontWeight::Numeric(600),
+                                                    ),
+                                                )
+                                                View(
+                                                    style: computed(move || stepper_style(quantity.get() < MAX_LINE_QUANTITY)),
+                                                    on_tap_catch: move |_| step_line(id_for_up.get_untracked(), true),
+                                                ) {
+                                                    Text(value: "＋", style: css!(color: hex(LABEL), font_size: px(20)))
+                                                }
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                            Show(when: move || !edit_error.get().is_empty()) {
+                                ErrorNotice(message: computed(move || edit_error.get()))
+                            }
+                            View(
+                                style: css!(
+                                    display: Display::Flex,
+                                    flex_direction: FlexDirection::Row,
+                                    gap: px(12),
+                                    flex_shrink: 0.0,
+                                ),
+                            ) {
+                                View(
+                                    style: computed(move || {
+                                        button_style(FILL, !edit_busy.get()).flex_grow(1.0).flex_basis(px(0))
+                                    }),
+                                    on_tap: move |_| close_edit(),
+                                ) {
+                                    Text(
+                                        value: "閉じる",
+                                        style: css!(color: hex(LABEL), font_size: px(17)),
+                                    )
+                                }
+                                View(
+                                    style: computed(move || {
+                                        let color = if edit_cancels.get() { RED } else { TINT };
+                                        button_style(color, edit_changed.get() && !edit_busy.get())
+                                            .flex_grow(1.0)
+                                            .flex_basis(px(0))
+                                    }),
+                                    on_tap: move |_| save_edit(),
+                                ) {
+                                    Text(
+                                        value: computed(move || {
+                                            if edit_busy.get() {
+                                                "送信中…"
+                                            } else if edit_cancels.get() {
+                                                "注文を取り消す"
+                                            } else {
+                                                "訂正を保存"
+                                            }
+                                            .to_owned()
+                                        }),
+                                        style: button_text_style(),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1167,14 +1713,14 @@ mod tests {
     #[test]
     fn order_body_carries_table_and_memo() {
         let cart = vec![("p1".to_owned(), 2), ("p2".to_owned(), 1)];
-        let body = order_body("s", &cart, " 12 ", " 氷少なめ ");
+        let body = order_body("s", &cart, " 12 ", " 氷少なめ ", None, &GuestTally::default());
         assert_eq!(body["fulfillmentMethod"], "dine_in");
         assert_eq!(body["tableNumber"], "12");
         assert_eq!(body["items"][0]["note"], "氷少なめ");
         assert_eq!(body["items"][1]["note"], "氷少なめ");
 
         // テーブル番号が空ならお持ち帰り。メモが空なら備考は付けない。
-        let body = order_body("s", &cart, "", "  ");
+        let body = order_body("s", &cart, "", "  ", None, &GuestTally::default());
         assert_eq!(body["fulfillmentMethod"], "pickup");
         assert!(body["tableNumber"].is_null());
         assert!(body["items"][0].get("note").is_none());
@@ -1216,5 +1762,53 @@ mod tests {
         assert_eq!(count_fresh(&mut seen, &next), 2);
         // 一覧から消えたあとに同じ番号が戻ってきても、もう数えない。
         assert_eq!(count_fresh(&mut seen, &[order("c", "placed")]), 0);
+    }
+
+    #[test]
+    fn amend_is_offered_only_before_cooking_and_payment() {
+        let order = |status: &str, payment: &str| json!({ "status": status, "paymentStatus": payment });
+        assert!(can_amend(&order("placed", "unpaid")));
+        assert!(can_amend(&order("confirmed", "unpaid")));
+        assert!(!can_amend(&order("preparing", "unpaid")));
+        assert!(!can_amend(&order("placed", "paid")));
+    }
+
+    #[test]
+    fn amend_body_sends_every_line_with_the_version_read() {
+        let counter = json!({ "version": 7, "items": [
+            { "itemId": "a", "name": "ラテ", "quantity": 2 },
+            { "itemId": "b", "name": "ケーキ", "quantity": 1 },
+        ] });
+        let mut lines = amend_lines(&counter);
+        assert_eq!(lines.len(), 2);
+        lines[0].quantity = 3;
+        lines[1].quantity = 0;
+        let body = amend_body("key", 7, &lines);
+        assert_eq!(body["requestKey"], "key");
+        assert_eq!(body["expectedVersion"], 7);
+        assert_eq!(body["amount"], 0);
+        assert!(!body["reason"].as_str().unwrap().is_empty());
+        assert_eq!(body["items"], json!([
+            { "itemId": "a", "quantity": 3 },
+            { "itemId": "b", "quantity": 0 },
+        ]));
+    }
+
+    #[test]
+    fn order_body_carries_visit_type_and_guests_only_when_entered() {
+        let cart = vec![("p1".to_owned(), 1)];
+        let empty = order_body("s", &cart, "", "", None, &GuestTally::default());
+        assert!(empty.get("visitType").is_none());
+        assert!(empty.get("guestCounts").is_none());
+
+        let mut guests = GuestTally::default();
+        guests[0][0] = 1;
+        guests[1][3] = 2;
+        let body = order_body("s", &cart, "", "", Some("repeat"), &guests);
+        assert_eq!(body["visitType"], "repeat");
+        assert_eq!(body["guestCounts"], json!([
+            { "gender": "male", "ageBand": "child", "count": 1 },
+            { "gender": "female", "ageBand": "30s", "count": 2 },
+        ]));
     }
 }

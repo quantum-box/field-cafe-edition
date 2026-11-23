@@ -97,6 +97,46 @@ pub struct PlaceOrderRequest {
     /// 客層: 性別×年齢層ごとの人数。省略・空は「入力なし」。
     #[serde(default)]
     pub guest_counts: Vec<GuestCount>,
+    /// 来店区分: はじめてのお客さまか、来たことのあるお客さまか。省略は「入力なし」。
+    #[serde(default)]
+    pub visit_type: Option<VisitType>,
+}
+
+/// スタッフが注文のときに聞いて入れる来店区分。
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VisitType {
+    New,
+    Repeat,
+}
+
+impl VisitType {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Repeat => "repeat",
+        }
+    }
+}
+
+/// 来店区分を注文に添えて残す。Field の注文には入れる場所が無いので、この店の
+/// 記録として持つ。残せなくても注文は成立しているので、失敗は記録するだけにする。
+async fn record_visit_type(pool: &crate::db::Db, tenant_id: &str, order_id: &str, visit: VisitType) {
+    if let Err(error) = sqlx::query(
+        r"INSERT INTO order_visits (tenant_id, order_id, visit_type, business_date, created_at)
+          VALUES (?, ?, ?, ?, ?)
+          ON DUPLICATE KEY UPDATE visit_type = VALUES(visit_type)",
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .bind(visit.as_str())
+    .bind(crate::clock::business_date())
+    .bind(crate::clock::naive_now())
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(%error, order_id, "failed to record the visit type of an order");
+    }
 }
 
 /// 客層の1行。Field の注文の `guest_counts` にそのまま渡す。
@@ -362,6 +402,10 @@ pub async fn place_order(
             return Err(error.into());
         }
     };
+
+    if let (Some(visit), OrderChannel::Staff) = (request.visit_type, request.channel) {
+        record_visit_type(&state.pool, credentials.tenant_id(), &order.id, visit).await;
+    }
 
     let customer_link_status = selected_customer.as_ref().map(|(id, _)| {
         if order.customer_id.as_deref() == Some(id.as_str()) {
@@ -680,7 +724,21 @@ mod tests {
             apply_meal_voucher: true,
             items,
             guest_counts: Vec::new(),
+            visit_type: None,
         }
+    }
+
+    #[test]
+    fn reads_the_visit_type_and_refuses_unknown_ones() {
+        let read = |visit: &str| {
+            serde_json::from_value::<PlaceOrderRequest>(serde_json::json!({
+                "sessionId": "s", "channel": "staff", "visitType": visit,
+                "items": [{ "productId": "pd_latte", "quantity": 1 }],
+            }))
+        };
+        assert_eq!(read("new").unwrap().visit_type, Some(VisitType::New));
+        assert_eq!(read("repeat").unwrap().visit_type, Some(VisitType::Repeat));
+        assert!(read("regular").is_err());
     }
 
     fn guests(rows: &[(&str, &str, u32)]) -> Vec<GuestCount> {
