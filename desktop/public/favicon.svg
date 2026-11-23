@@ -1,5 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="20" fill="#123047"/>
-  <path d="M22 27h84v14H39v17h55v14H39v29H22V27Z" fill="#f4f0e5"/>
-  <circle cx="96" cy="94" r="15" fill="#ff6b35"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Field Cafe">
+  <rect width="1024" height="1024" rx="200" fill="#fff"/>
+  <rect x="158" y="215" width="280" height="280" rx="44" fill="#000"/>
+  <rect x="158" y="564" width="280" height="280" rx="44" fill="#000"/>
+  <rect x="504" y="564" width="280" height="280" rx="44" fill="#000"/>
+  <rect x="592" y="180" width="280" height="280" rx="44" fill="#c87a2e"/>
 </svg>
