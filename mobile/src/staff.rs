@@ -1548,84 +1548,87 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                                         .min_height(px(0))
                                 }),
                             ) {
-                                ForEach(
-                                    each: move || edit_lines.get(),
-                                    key: |line: &AmendLine| line.item_id.clone(),
-                                    children: move |line: ReadSignal<AmendLine>| {
-                                        let line = line.get_untracked();
-                                        let id = line.item_id.clone();
-                                        let id_for_down = signal(line.item_id.clone());
-                                        let id_for_up = signal(line.item_id.clone());
-                                        let original = line.original;
-                                        let quantity = computed(move || {
-                                            edit_lines
-                                                .get()
-                                                .iter()
-                                                .find(|l| l.item_id == id)
-                                                .map_or(0, |l| l.quantity)
-                                        });
-                                        render! {
-                                            View(
-                                                style: css!(
-                                                    display: Display::Flex,
-                                                    flex_direction: FlexDirection::Row,
-                                                    align_items: AlignItems::Center,
-                                                    gap: px(10),
-                                                    height: px(AMEND_ROW_HEIGHT),
-                                                ),
-                                            ) {
+                                // ScrollView の直下は 1 つにする（複数並べると一部が表示されないことがある）。
+                                View(style: scroll_content_style()) {
+                                    ForEach(
+                                        each: move || edit_lines.get(),
+                                        key: |line: &AmendLine| line.item_id.clone(),
+                                        children: move |line: ReadSignal<AmendLine>| {
+                                            let line = line.get_untracked();
+                                            let id = line.item_id.clone();
+                                            let id_for_down = signal(line.item_id.clone());
+                                            let id_for_up = signal(line.item_id.clone());
+                                            let original = line.original;
+                                            let quantity = computed(move || {
+                                                edit_lines
+                                                    .get()
+                                                    .iter()
+                                                    .find(|l| l.item_id == id)
+                                                    .map_or(0, |l| l.quantity)
+                                            });
+                                            render! {
                                                 View(
                                                     style: css!(
                                                         display: Display::Flex,
-                                                        flex_direction: FlexDirection::Column,
-                                                        gap: px(2),
-                                                        flex_grow: 1.0,
-                                                        flex_shrink: 1.0,
+                                                        flex_direction: FlexDirection::Row,
+                                                        align_items: AlignItems::Center,
+                                                        gap: px(10),
+                                                        height: px(AMEND_ROW_HEIGHT),
                                                     ),
                                                 ) {
+                                                    View(
+                                                        style: css!(
+                                                            display: Display::Flex,
+                                                            flex_direction: FlexDirection::Column,
+                                                            gap: px(2),
+                                                            flex_grow: 1.0,
+                                                            flex_shrink: 1.0,
+                                                        ),
+                                                    ) {
+                                                        Text(
+                                                            value: line.name,
+                                                            max_lines: 1u32,
+                                                            style: css!(color: hex(LABEL), font_size: px(17)),
+                                                        )
+                                                        Text(
+                                                            value: computed(move || match quantity.get() {
+                                                                0 => "削除します".to_owned(),
+                                                                n if n != original => format!("{original} → {n}"),
+                                                                _ => String::new(),
+                                                            }),
+                                                            style: computed(move || css!(
+                                                                color: hex(if quantity.get() == 0 { RED } else { SECONDARY_LABEL }),
+                                                                font_size: px(13),
+                                                            )),
+                                                        )
+                                                    }
+                                                    View(
+                                                        style: computed(move || stepper_style(quantity.get() > 0)),
+                                                        on_tap_catch: move |_| step_line(id_for_down.get_untracked(), false),
+                                                    ) {
+                                                        Text(value: "−", style: css!(color: hex(LABEL), font_size: px(20)))
+                                                    }
                                                     Text(
-                                                        value: line.name,
-                                                        max_lines: 1u32,
-                                                        style: css!(color: hex(LABEL), font_size: px(17)),
+                                                        value: computed(move || quantity.get().to_string()),
+                                                        style: css!(
+                                                            width: px(28),
+                                                            text_align: TextAlign::Center,
+                                                            color: hex(TINT),
+                                                            font_size: px(17),
+                                                            font_weight: FontWeight::Numeric(600),
+                                                        ),
                                                     )
-                                                    Text(
-                                                        value: computed(move || match quantity.get() {
-                                                            0 => "削除します".to_owned(),
-                                                            n if n != original => format!("{original} → {n}"),
-                                                            _ => String::new(),
-                                                        }),
-                                                        style: computed(move || css!(
-                                                            color: hex(if quantity.get() == 0 { RED } else { SECONDARY_LABEL }),
-                                                            font_size: px(13),
-                                                        )),
-                                                    )
-                                                }
-                                                View(
-                                                    style: computed(move || stepper_style(quantity.get() > 0)),
-                                                    on_tap_catch: move |_| step_line(id_for_down.get_untracked(), false),
-                                                ) {
-                                                    Text(value: "−", style: css!(color: hex(LABEL), font_size: px(20)))
-                                                }
-                                                Text(
-                                                    value: computed(move || quantity.get().to_string()),
-                                                    style: css!(
-                                                        width: px(28),
-                                                        text_align: TextAlign::Center,
-                                                        color: hex(TINT),
-                                                        font_size: px(17),
-                                                        font_weight: FontWeight::Numeric(600),
-                                                    ),
-                                                )
-                                                View(
-                                                    style: computed(move || stepper_style(quantity.get() < MAX_LINE_QUANTITY)),
-                                                    on_tap_catch: move |_| step_line(id_for_up.get_untracked(), true),
-                                                ) {
-                                                    Text(value: "＋", style: css!(color: hex(LABEL), font_size: px(20)))
+                                                    View(
+                                                        style: computed(move || stepper_style(quantity.get() < MAX_LINE_QUANTITY)),
+                                                        on_tap_catch: move |_| step_line(id_for_up.get_untracked(), true),
+                                                    ) {
+                                                        Text(value: "＋", style: css!(color: hex(LABEL), font_size: px(20)))
+                                                    }
                                                 }
                                             }
-                                        }
-                                    },
-                                )
+                                        },
+                                    )
+                                }
                             }
                             Show(when: move || !edit_error.get().is_empty()) {
                                 ErrorNotice(message: computed(move || edit_error.get()))
