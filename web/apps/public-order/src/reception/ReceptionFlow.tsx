@@ -1,5 +1,5 @@
 import { ChoiceSelect } from './ChoiceSelect'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 
 import { submitPreReception } from '../server/reception.functions'
 import {
@@ -21,6 +21,14 @@ import {
   type OwnerForm,
 } from './form'
 import { forgetPreReception, recallPreReception, rememberPreReception } from './storage'
+
+/**
+ * 入力欄で Enter を押しても受付を送信させない（日本語変換の確定の Enter を含む）。
+ * 送信はボタンを押したときだけ。ボタンにフォーカスがあるときの Enter は止めない。
+ */
+function blockEnterSubmit(event: KeyboardEvent<HTMLFormElement>) {
+  if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault()
+}
 
 const STEPS = [
   { short: 'コース', title: '利用コースを選ぶ', help: '一緒に利用する愛犬の頭数を選んでください。' },
@@ -212,7 +220,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
         </ol>
       </nav>
 
-      <form className="reception-card" onSubmit={submit} noValidate>
+      <form className="reception-card" onSubmit={submit} noValidate onKeyDown={blockEnterSubmit}>
         <header className="reception-step-heading">
           <p className="eyebrow">Step {String(currentStep + 1).padStart(2, '0')} / {STEPS.length}</p>
           <h1 id="reception-title" ref={stepHeadingRef} tabIndex={-1}>{STEPS[currentStep].title}</h1>
