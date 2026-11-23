@@ -12,6 +12,7 @@ mod attachments;
 mod cache;
 mod features;
 mod markdown;
+mod menu_editor;
 mod search;
 mod staff;
 mod storage;
@@ -1523,6 +1524,9 @@ fn feature_list(
     let loading = signal(true);
     let error = signal(String::new());
     let selected = signal(None::<Value>);
+    // メニューの追加・編集の画面。`Null` は新しく足す、それ以外は直す 1 件。None なら閉じている。
+    let editing = signal(None::<Value>);
+    let editable = features::is_menu(&feature);
 
     let visible = computed(move || {
         let q = query.get().trim().to_lowercase();
@@ -1586,8 +1590,12 @@ fn feature_list(
                     title: feature.label,
                     back_label: back_label,
                     on_back: on_back,
-                    action_label: "",
-                    on_action: |_| {},
+                    action_label: if editable { "追加" } else { "" },
+                    on_action: move |_| {
+                        if editable {
+                            editing.set(Some(Value::Null));
+                        }
+                    },
                 )
                 ListBody(
                     feature: feature,
@@ -1630,10 +1638,58 @@ fn feature_list(
                         flex_direction: FlexDirection::Column,
                     ),
                 ) {
-                    ItemDetail(token: token, tenant: tenant, feature: feature, selected: selected)
+                    ItemDetail(
+                        token: token,
+                        tenant: tenant,
+                        feature: feature,
+                        selected: selected,
+                        on_edit: move |item: Value| editing.set(Some(item)),
+                    )
+                }
+            }
+            // 追加・編集は一覧と詳細の上に重ねる。終わったら一覧へ戻す。
+            Show(when: move || editing.with(Option::is_some)) {
+                View(
+                    style: css!(
+                        position: PositionKind::Absolute,
+                        top: px(0),
+                        bottom: px(0),
+                        left: px(0),
+                        right: px(0),
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                    )
+                    .z_index(10),
+                ) {
+                    menu_editor::MenuEditor(
+                        token: token,
+                        tenant: tenant,
+                        item: editing.get_untracked().unwrap_or_default(),
+                        categories: items.with_untracked(|all| menu_editor::categories(all)),
+                        on_close: move |_| editing.set(None),
+                        on_saved: move |saved: Value| {
+                            items.update(|all| menu_editor::upsert(all, saved));
+                            remember_list(tenant, feature, items);
+                            selected.set(None);
+                            editing.set(None);
+                        },
+                        on_deleted: move |id: String| {
+                            items.update(|all| all.retain(|item| features::id(item) != id));
+                            remember_list(tenant, feature, items);
+                            selected.set(None);
+                            editing.set(None);
+                        },
+                    )
                 }
             }
         }
+    }
+}
+
+/// 手元で書き換えた一覧を覚え直す（次に開いたとき、取り直しを待たずに同じ中身が出る）。
+fn remember_list(tenant: RwSignal<Option<Tenant>>, feature: Feature, items: RwSignal<Vec<Value>>) {
+    if let Some(current) = tenant.get_untracked() {
+        cache::put(&current, feature.path, &Value::Array(items.get_untracked()));
     }
 }
 
@@ -1846,6 +1902,7 @@ fn item_detail(
     tenant: RwSignal<Option<Tenant>>,
     feature: Feature,
     selected: RwSignal<Option<Value>>,
+    on_edit: Callback<Value>,
 ) -> Element {
     let record = signal(selected.get_untracked().unwrap_or_default());
     let version = signal(0_usize);
@@ -1944,6 +2001,7 @@ fn item_detail(
                         item: record.get_untracked(),
                         selected: selected,
                         on_advance: on_advance,
+                        on_edit: on_edit,
                         error: computed(move || error.get()),
                     )
                 },
@@ -1959,9 +2017,17 @@ fn detail_body(
     item: Value,
     selected: RwSignal<Option<Value>>,
     on_advance: Callback<()>,
+    on_edit: Callback<Value>,
     error: Signal<String>,
 ) -> Element {
-    let action_label = features::next_step(&item).map_or("", |(_, label)| label);
+    // メニューは右上が「編集」、注文は「次へ進める」ボタン。
+    let editable = features::is_menu(&feature);
+    let action_label = if editable {
+        "編集"
+    } else {
+        features::next_step(&item).map_or("", |(_, label)| label)
+    };
+    let for_edit = item.clone();
     let title = signal(features::title(&feature, &item));
     let status = signal(features::trailing(&feature, &item));
     let rows = features::detail_rows(&feature, &item);
@@ -1977,7 +2043,13 @@ fn detail_body(
                 back_label: feature.label,
                 on_back: move |_| selected.set(None),
                 action_label: action_label,
-                on_action: move |_| on_advance.call(),
+                on_action: move |_| {
+                    if editable {
+                        on_edit.run(for_edit.clone());
+                    } else {
+                        on_advance.call();
+                    }
+                },
             )
             ScrollView(style: scroll_style()) {
                 View(style: scroll_content_style()) {

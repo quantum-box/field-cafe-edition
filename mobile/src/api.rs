@@ -218,6 +218,33 @@ pub fn fetch_menu(token: &str, tenant: &Tenant) -> Result<Value, String> {
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// メニューを 1 件足す・直す（desktop の MenuAdmin と同じ POST /v1/menu/items、
+/// PATCH /v1/menu/items/{id}）。保存したあとの 1 件が返る。
+pub fn save_menu_item(
+    token: &str,
+    tenant: &Tenant,
+    item_id: Option<&str>,
+    body: &Value,
+) -> Result<Value, String> {
+    let request = match item_id {
+        Some(id) => cafe_request("PATCH", &format!("/v1/menu/items/{id}"), token, Some(&tenant.id)),
+        None => cafe_request("POST", "/v1/menu/items", token, Some(&tenant.id)),
+    };
+    request
+        .send_json(body.clone())
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// メニューを 1 件消す（DELETE /v1/menu/items/{id}）。応答に本文は無い。
+pub fn delete_menu_item(token: &str, tenant: &Tenant, item_id: &str) -> Result<(), String> {
+    cafe_request("DELETE", &format!("/v1/menu/items/{item_id}"), token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?;
+    Ok(())
+}
+
 /// 進行中の注文（GET /v1/orders、scope は既定の open）。
 pub fn fetch_open_orders(token: &str, tenant: &Tenant) -> Result<Vec<Value>, String> {
     let mut body: Value = cafe_request("GET", "/v1/orders", token, Some(&tenant.id))
