@@ -294,7 +294,7 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
                     <input autoComplete="address-line1" value={owner.address1 ?? ''} onChange={(event) => updateOwner('address1', event.target.value)} placeholder="千代田1-1" />
                   </label>
                   <label className="rc-field">
-                    <span>建物名・部屋番号 <em>任意</em></span>
+                    <span>建物名・部屋番号</span>
                     <input autoComplete="address-line2" value={owner.address2 ?? ''} onChange={(event) => updateOwner('address2', event.target.value)} />
                   </label>
                 </fieldset>
@@ -411,9 +411,9 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
   )
 }
 
-/** 「必須」か「任意」か。店がお客さま入力で必須にした欄だけが必須になる。 */
+/** 必須の欄だけに「必須」と書く。店がお客さま入力で必須にした欄だけが必須になる。 */
 function RequiredMark({ box }: { box: GuestBox }) {
-  return box.required ? <b>必須</b> : <em>任意</em>
+  return box.required ? <b>必須</b> : null
 }
 
 function ReceptionHeader({ storeName, badge }: { storeName: string; badge: string }) {
