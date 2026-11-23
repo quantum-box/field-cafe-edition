@@ -1646,6 +1646,7 @@ button { border-radius: 0; }
 
 .counter-editor { background:#fff; padding:20px; border:1px solid #ddd; margin:16px 0; }
 .counter-editor label { display:block; margin:12px 0; }
+.counter-line { display:flex; align-items:center; gap:12px; }
 .counter-editor input, .counter-editor select { padding:8px; margin-left:12px; }
 
 /* 注文入力: 検索・カテゴリへのジャンプ・合計へのショートカット */
@@ -1716,6 +1717,9 @@ button { border-radius: 0; }
 .guest-counts legend { display: flex; gap: 10px; align-items: baseline; padding: 0 4px; font-weight: 700; color: #123047; }
 .guest-counts legend em { font-size: 0.75rem; font-style: normal; font-weight: 400; opacity: 0.6; }
 .guest-counts legend strong { font-size: 0.85rem; color: #2a6f97; }
+.visit-type { display: flex; gap: 8px; margin-bottom: 12px; }
+.visit-type button { padding: 8px 16px; border: 1px solid rgb(18 48 71 / 30%); background: white; }
+.visit-type button.is-selected { background: #123047; color: white; }
 .guest-counts table { width: 100%; border-collapse: collapse; }
 .guest-counts th, .guest-counts td { padding: 4px; text-align: center; font-size: 0.85rem; }
 .guest-counts tbody th { text-align: left; font-weight: 600; white-space: nowrap; }
@@ -1927,3 +1931,10 @@ button { border-radius: 0; }
 }
 .menu-product-image { width: 88px; height: 88px; flex-shrink: 0; object-fit: cover; border-radius: 6px; }
 @media (max-width: 480px) { .menu-product-image { width: 64px; height: 64px; } }
+
+/* ── 指で操作する端末（iPad など） ─────────────────────────────────────── */
+
+/* 受付票の「変更」は文字だけの小さなリンクなので、指で押せる大きさを持たせる。 */
+@media (pointer: coarse) {
+  .receipt-entry button { min-width: 44px; min-height: 44px; padding: 3px 6px; font-size: 0.8rem; }
+}

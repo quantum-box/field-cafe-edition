@@ -1,4 +1,4 @@
-import type { ReceptionRecord } from './api'
+import type { ReceptionRecord, VisitType } from './api'
 import type { Cart, SelectionsByProduct } from './cart'
 import { sanitizeTally, type GuestTally } from './guestCounts'
 
@@ -29,6 +29,8 @@ export interface OrderDraft {
   applyMealVoucher: boolean
   /** 客層の人数（guestCounts.ts の GuestTally）。 */
   guests: GuestTally
+  /** 来店区分（新規／既存）。聞いていなければ null。 */
+  visitType: VisitType | null
 }
 
 interface StoredDraft extends OrderDraft {
@@ -63,6 +65,7 @@ export function loadOrderDraft(storeId: string | undefined, channel: string, now
       reception: stored.reception && typeof stored.reception.receptionId === 'number' ? stored.reception : null,
       applyMealVoucher: stored.applyMealVoucher !== false,
       guests: sanitizeTally(stored.guests),
+      visitType: stored.visitType === 'new' || stored.visitType === 'repeat' ? stored.visitType : null,
     }
   } catch {
     return null
@@ -93,6 +96,7 @@ export function hasDraftContent(draft: OrderDraft): boolean {
     draft.tableNumber.trim() !== '' ||
     draft.customerName.trim() !== '' ||
     draft.reception !== null ||
-    Object.keys(draft.guests).length > 0
+    Object.keys(draft.guests).length > 0 ||
+    draft.visitType !== null
   )
 }

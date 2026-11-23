@@ -530,7 +530,11 @@ export interface PlaceOrderInput {
   items: PlaceOrderLine[]
   /** 客層（性別×年齢層ごとの人数）。スタッフの注文でだけ送る。 */
   guestCounts?: GuestCount[]
+  /** 来店区分（新規／既存）。スタッフの注文でだけ送る。 */
+  visitType?: VisitType
 }
+
+export type VisitType = 'new' | 'repeat'
 
 export interface GuestCount {
   gender: 'male' | 'female'

@@ -29,7 +29,18 @@ use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
 
 pub type Db = sqlx::MySqlPool;
 
-const SCHEMA_STATEMENTS: [&str; 5] = [
+const SCHEMA_STATEMENTS: [&str; 6] = [
+    // スタッフが注文のときに入れた来店区分（new / repeat）。注文の本体は Field にあり、
+    // ここは `order_id` で参照するだけ。Field の注文に置き場が無い、この店だけの記録。
+    r"CREATE TABLE IF NOT EXISTS order_visits (
+        tenant_id VARCHAR(64) NOT NULL,
+        order_id VARCHAR(64) NOT NULL,
+        visit_type VARCHAR(16) NOT NULL,
+        business_date DATE NOT NULL,
+        created_at DATETIME NOT NULL,
+        PRIMARY KEY (tenant_id, order_id),
+        KEY idx_order_visits_day (tenant_id, business_date)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     r"CREATE TABLE IF NOT EXISTS dogs (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
         tenant_id VARCHAR(64) NOT NULL,

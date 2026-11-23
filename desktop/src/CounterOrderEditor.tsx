@@ -9,6 +9,8 @@ import {
   type CounterCommand,
   type CounterOrder,
 } from './api'
+/** Field の操作履歴に残す、理由を書かなかった訂正の理由。 */
+const AMEND_REASON = '注文内容の訂正'
 const yen = (n: number) => `${(n / 1_000_000).toLocaleString('ja-JP')}円`
 export default function CounterOrderEditor({
   id,
@@ -68,12 +70,13 @@ export default function CounterOrderEditor({
     if (!order) return
     if (!pending.current) {
       const value = Number(amount)
+      // 入れ間違いの訂正は理由を書かなくても記録できる。お金が動く操作は理由を必ず書く。
       if (
-        !reason.trim() ||
-        (action !== 'amend' &&
-          (!Number.isSafeInteger(value) ||
-            !Number.isSafeInteger(value * 1_000_000) ||
-            value < 0))
+        action !== 'amend' &&
+        (!reason.trim() ||
+          !Number.isSafeInteger(value) ||
+          !Number.isSafeInteger(value * 1_000_000) ||
+          value < 0)
       ) {
         setError('理由と整数の金額を入力してください')
         return
@@ -83,7 +86,7 @@ export default function CounterOrderEditor({
         body: {
           requestKey: crypto.randomUUID(),
           expectedVersion: order.version,
-          reason: reason.trim(),
+          reason: reason.trim() || AMEND_REASON,
           amount: action === 'amend' ? 0 : value * 1_000_000,
           ...(action === 'amend'
             ? {
@@ -185,28 +188,54 @@ export default function CounterOrderEditor({
           </p>
           <fieldset disabled={locked}>
             <legend>数量変更・一部取消</legend>
-            {order.items.map((item) => (
-              <label key={item.itemId}>
-                {item.name}
-                <input
-                  aria-label={`${item.name}の変更後数量`}
-                  type="number"
-                  min="0"
-                  max="99"
-                  value={quantities[item.itemId] ?? item.quantity}
-                  onChange={(e) =>
-                    setQuantities({
-                      ...quantities,
-                      [item.itemId]: Number(e.target.value),
-                    })
-                  }
-                />
-              </label>
-            ))}
+            {order.items.map((item) => {
+              const quantity = quantities[item.itemId] ?? item.quantity
+              return (
+                <div key={item.itemId} className="counter-line">
+                  <label>
+                    {item.name}
+                    <input
+                      aria-label={`${item.name}の変更後数量`}
+                      type="number"
+                      min="0"
+                      max="99"
+                      value={quantity}
+                      onChange={(e) =>
+                        setQuantities({
+                          ...quantities,
+                          [item.itemId]: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    aria-label={
+                      quantity === 0
+                        ? `${item.name}を元に戻す`
+                        : `${item.name}を削除`
+                    }
+                    onClick={() =>
+                      setQuantities({
+                        ...quantities,
+                        [item.itemId]: quantity === 0 ? item.quantity : 0,
+                      })
+                    }
+                  >
+                    {quantity === 0 ? '元に戻す' : '削除'}
+                  </button>
+                  {quantity === 0 && <span>保存すると削除されます</span>}
+                </div>
+              )
+            })}
+            <p>
+              すべての商品を削除する場合は、注文の「取り消す」を使ってください。別の商品への入れ替えは、この注文を取り消して入れ直します。
+            </p>
           </fieldset>
           <label>
             操作理由
             <input
+              placeholder="数量変更では省略できます"
               value={reason}
               maxLength={500}
               disabled={locked}

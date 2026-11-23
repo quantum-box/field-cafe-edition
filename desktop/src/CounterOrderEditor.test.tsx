@@ -24,3 +24,19 @@ it('retries an uncertain payment with the same request key and body',async()=>{
  expect(vi.mocked(commandCounterOrder).mock.calls[0]).toEqual(vi.mocked(commandCounterOrder).mock.calls[1])
  expect(await screen.findByText('記録しました。お釣り 100円')).toBeInTheDocument()
 })
+it('removes a mistaken line without asking for a reason',async()=>{
+ const order={storeId:'store',version:3,total:900_000_000,refunded:0,paymentStatus:'unpaid',paymentMethod:'in_store',status:'placed',items:[{itemId:'a',productId:'coffee',name:'Coffee',quantity:2,unitPrice:300_000_000},{itemId:'b',productId:'cake',name:'Cake',quantity:1,unitPrice:300_000_000}]}
+ vi.mocked(getCounterOrder).mockResolvedValue(order)
+ vi.mocked(commandCounterOrder).mockResolvedValue({...order,version:4})
+ render(<CounterOrderEditor id="order" onChanged={vi.fn()} onClose={vi.fn()}/>)
+ await screen.findByText(/合計 900円/)
+ fireEvent.click(screen.getByRole('button',{name:'Cakeを削除'}))
+ expect(screen.getByText('保存すると削除されます')).toBeInTheDocument()
+ fireEvent.click(screen.getByRole('button',{name:'数量変更を記録'}))
+ await waitFor(()=>expect(commandCounterOrder).toHaveBeenCalledTimes(1))
+ const [id,action,body]=vi.mocked(commandCounterOrder).mock.calls[0]
+ expect([id,action]).toEqual(['order','amend'])
+ expect(body.items).toEqual([{itemId:'a',quantity:2},{itemId:'b',quantity:0}])
+ expect(body.reason).not.toBe('')
+ expect(body.expectedVersion).toBe(3)
+})

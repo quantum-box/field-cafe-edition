@@ -59,6 +59,17 @@ test('will not advance until a course is chosen', async () => {
   expect(screen.getByRole('alert')).toHaveTextContent('愛犬の頭数を選んでください')
 })
 
+test('Enter in a field does not submit the reception, only the button does', async () => {
+  mockApi(defaultRoutes())
+  await renderConnected()
+
+  chooseCourse(1)
+  const name = screen.getByLabelText(/お名前 必須/)
+  // fireEvent は、既定の動作が止められたときに false を返す。
+  expect(fireEvent.keyDown(name, { key: 'Enter' })).toBe(false)
+  expect(fireEvent.keyDown(name, { key: 'a' })).toBe(true)
+})
+
 test('names the owner field that is still missing', async () => {
   mockApi(defaultRoutes())
   await renderConnected()

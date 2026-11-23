@@ -2,7 +2,7 @@ import CredentialPhoto from './CredentialPhoto'
 import { DatePicker } from './DatePicker'
 import { ChoiceSelect } from './ChoiceSelect'
 import { OwnerFields, CustomFields } from './ReceptionFields'
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   confirmPreReception,
   createReception,
@@ -37,6 +37,14 @@ import {
 import { HEALTH_POLL_INTERVAL_MS, type ConnectionState } from './connection'
 import { lookupPostalAddress, normalizePostalCode, type PostalAddress } from './postalAddress'
 import { useCurrentStore } from './auth/useCurrentStore'
+
+/**
+ * 入力欄で Enter を押しても受付を送信させない（日本語変換の確定の Enter を含む）。
+ * 送信はボタンを押したときだけ。ボタンにフォーカスがあるときの Enter は止めない。
+ */
+function blockEnterSubmit(event: KeyboardEvent<HTMLFormElement>) {
+  if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault()
+}
 
 const STEPS = [
   { short: 'コース', title: '利用コースを選ぶ', help: '一緒に利用する愛犬の頭数を選んでください。' },
@@ -932,7 +940,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
         </ol>
       </nav>
 
-      <form className={`reception-workspace ${receipt ? 'is-complete' : ''}`} onSubmit={submitReception} noValidate>
+      <form className={`reception-workspace ${receipt ? 'is-complete' : ''}`} onSubmit={submitReception} noValidate onKeyDown={blockEnterSubmit}>
         <main className="form-column">
           <section className="page-intro">
             <div><p className="section-code">Self check-in / {businessDate}</p><h1>ドッグラン受付</h1></div>

@@ -433,7 +433,9 @@
   display: grid;
   gap: 8px;
 }
-@media (max-width: 1100px) {
+/* iPad の横向き（1180px 前後）ではメニューが 1 行に収まらず、最後の項目だけが
+   2 行目へ落ちる。収まらない幅では、はじめからメニューを 2 段目に置く。 */
+@media (max-width: 1320px) {
   .admin-shell .app-header {
     gap: 12px;
     flex-wrap: wrap;
