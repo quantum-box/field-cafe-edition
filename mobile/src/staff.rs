@@ -226,6 +226,10 @@ fn cart_summary(menu: &[MenuEntry], cart: &[(String, u32)]) -> String {
 /// 品目の一覧の 1 行の高さ（文字 15pt の行送り）。一覧の枠の高さを決めるのに使う。
 const SUMMARY_LINE_HEIGHT: f32 = 18.0;
 
+/// 送信ダイアログの、品目の一覧より下の高さ。合計（18）、入力欄 2 つ（44 × 2）、
+/// 来店区分と客層 2 行（32 × 3）、その間のすき間（12 × 6）。
+const DIALOG_FORM_HEIGHT: f32 = 18.0 + 44.0 * 2.0 + 32.0 * 3.0 + 12.0 * 6.0;
+
 fn dialog_input_style() -> Css {
     css!(
         height: px(44),
@@ -857,97 +861,110 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                                     flex_shrink: 0.0,
                                 ),
                             )
-                            // 送る前に、選んだ品目と合計を確かめられるようにする。
+                            // 品目・入力欄・来店区分・客層はまとめて縦にスクロールさせる。
+                            // 小さい画面でキーボードが出ていても、下の「送信」が隠れないようにする。
                             ScrollView(
                                 style: computed(move || {
                                     let lines = cart.with(Vec::len);
-                                    css!(height: px(lines as f32 * SUMMARY_LINE_HEIGHT), flex_shrink: 1.0)
-                                        .min_height(px(0))
+                                    css!(
+                                        height: px(lines as f32 * SUMMARY_LINE_HEIGHT + DIALOG_FORM_HEIGHT),
+                                        flex_shrink: 1.0,
+                                    )
+                                    .min_height(px(0))
                                 }),
                             ) {
-                                Text(
-                                    value: computed(move || menu.with(|menu| cart_summary(menu, &cart.get()))),
-                                    style: css!(color: hex(LABEL), font_size: px(15)),
-                                )
-                            }
-                            Text(
-                                value: computed(move || format!("合計 {}点 {}", count.get(), yen(total.get()))),
-                                style: css!(
-                                    color: hex(SECONDARY_LABEL),
-                                    font_size: px(15),
-                                    text_align: TextAlign::Right,
-                                    flex_shrink: 0.0,
-                                ),
-                            )
-                            Input(
-                                text: table,
-                                input_ref: table_input,
-                                placeholder: "テーブル番号（空ならお持ち帰り）",
-                                keyboard_type: KeyboardType::Number,
-                                auto_focus: true,
-                                style: dialog_input_style(),
-                            )
-                            Input(
-                                text: memo,
-                                input_ref: memo_input,
-                                placeholder: "メモ（任意）",
-                                max_length: MAX_MEMO_CHARS,
-                                return_key: ReturnKey::Done,
-                                on_submit: move |_| memo_input.blur(),
-                                style: dialog_input_style(),
-                            )
-                            // 来店区分。もう一度押すと「入力なし」に戻る。
-                            View(
-                                style: css!(
-                                    display: Display::Flex,
-                                    flex_direction: FlexDirection::Row,
-                                    align_items: AlignItems::Center,
-                                    gap: px(8),
-                                    flex_shrink: 0.0,
-                                ),
-                            ) {
-                                Text(
-                                    value: "来店",
-                                    style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), width: px(32)),
-                                )
                                 View(
-                                    style: computed(move || chip_style(visit.get() == Some(VISIT_TYPES[0].0))),
-                                    on_tap: move |_| visit.update(|v| {
-                                        *v = if *v == Some(VISIT_TYPES[0].0) { None } else { Some(VISIT_TYPES[0].0) };
-                                    }),
+                                    style: css!(
+                                        display: Display::Flex,
+                                        flex_direction: FlexDirection::Column,
+                                        gap: px(12),
+                                    ),
                                 ) {
+                                    // 送る前に、選んだ品目と合計を確かめられるようにする。
                                     Text(
-                                        value: VISIT_TYPES[0].1,
-                                        style: computed(move || chip_text_style(visit.get() == Some(VISIT_TYPES[0].0))),
+                                        value: computed(move || menu.with(|menu| cart_summary(menu, &cart.get()))),
+                                        style: css!(color: hex(LABEL), font_size: px(15), flex_shrink: 0.0),
                                     )
-                                }
-                                View(
-                                    style: computed(move || chip_style(visit.get() == Some(VISIT_TYPES[1].0))),
-                                    on_tap: move |_| visit.update(|v| {
-                                        *v = if *v == Some(VISIT_TYPES[1].0) { None } else { Some(VISIT_TYPES[1].0) };
-                                    }),
-                                ) {
                                     Text(
-                                        value: VISIT_TYPES[1].1,
-                                        style: computed(move || chip_text_style(visit.get() == Some(VISIT_TYPES[1].0))),
+                                        value: computed(move || format!("合計 {}点 {}", count.get(), yen(total.get()))),
+                                        style: css!(
+                                            color: hex(SECONDARY_LABEL),
+                                            font_size: px(15),
+                                            text_align: TextAlign::Right,
+                                            flex_shrink: 0.0,
+                                        ),
                                     )
-                                }
-                                View(style: css!(flex_grow: 1.0))
-                                Show(when: move || guest_total(&guests.get()) > 0) {
+                                    Input(
+                                        text: table,
+                                        input_ref: table_input,
+                                        placeholder: "テーブル番号（空ならお持ち帰り）",
+                                        keyboard_type: KeyboardType::Number,
+                                        auto_focus: true,
+                                        style: dialog_input_style(),
+                                    )
+                                    Input(
+                                        text: memo,
+                                        input_ref: memo_input,
+                                        placeholder: "メモ（任意）",
+                                        max_length: MAX_MEMO_CHARS,
+                                        return_key: ReturnKey::Done,
+                                        on_submit: move |_| memo_input.blur(),
+                                        style: dialog_input_style(),
+                                    )
+                                    // 来店区分。もう一度押すと「入力なし」に戻る。
                                     View(
-                                        style: chip_style(false),
-                                        on_tap: move |_| guests.set(GuestTally::default()),
+                                        style: css!(
+                                            display: Display::Flex,
+                                            flex_direction: FlexDirection::Row,
+                                            align_items: AlignItems::Center,
+                                            gap: px(8),
+                                            flex_shrink: 0.0,
+                                        ),
                                     ) {
                                         Text(
-                                            value: computed(move || format!("客層 {}名をクリア", guest_total(&guests.get()))),
-                                            style: chip_text_style(false),
+                                            value: "来店",
+                                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), width: px(32)),
                                         )
+                                        View(
+                                            style: computed(move || chip_style(visit.get() == Some(VISIT_TYPES[0].0))),
+                                            on_tap: move |_| visit.update(|v| {
+                                                *v = if *v == Some(VISIT_TYPES[0].0) { None } else { Some(VISIT_TYPES[0].0) };
+                                            }),
+                                        ) {
+                                            Text(
+                                                value: VISIT_TYPES[0].1,
+                                                style: computed(move || chip_text_style(visit.get() == Some(VISIT_TYPES[0].0))),
+                                            )
+                                        }
+                                        View(
+                                            style: computed(move || chip_style(visit.get() == Some(VISIT_TYPES[1].0))),
+                                            on_tap: move |_| visit.update(|v| {
+                                                *v = if *v == Some(VISIT_TYPES[1].0) { None } else { Some(VISIT_TYPES[1].0) };
+                                            }),
+                                        ) {
+                                            Text(
+                                                value: VISIT_TYPES[1].1,
+                                                style: computed(move || chip_text_style(visit.get() == Some(VISIT_TYPES[1].0))),
+                                            )
+                                        }
+                                        View(style: css!(flex_grow: 1.0))
+                                        Show(when: move || guest_total(&guests.get()) > 0) {
+                                            View(
+                                                style: chip_style(false),
+                                                on_tap: move |_| guests.set(GuestTally::default()),
+                                            ) {
+                                                Text(
+                                                    value: computed(move || format!("客層 {}名をクリア", guest_total(&guests.get()))),
+                                                    style: chip_text_style(false),
+                                                )
+                                            }
+                                        }
                                     }
+                                    // 客層。年齢層を押すたびに 1 人増える。
+                                    { guest_row(0, guests) }
+                                    { guest_row(1, guests) }
                                 }
                             }
-                            // 客層。年齢層を押すたびに 1 人増える。
-                            { guest_row(0, guests) }
-                            { guest_row(1, guests) }
                             Show(when: move || !error.get().is_empty()) {
                                 ErrorNotice(message: computed(move || error.get()))
                             }
