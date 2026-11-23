@@ -12,6 +12,8 @@ export function DatePicker({ value, onChange, label }: {
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   const [month, setMonth] = useState(() => new Date())
+  // 年の欄は打っている途中の文字をそのまま持つ。暦の年で上書きすると、消して打ち直せない。
+  const [yearDraft, setYearDraft] = useState<string | null>(null)
   const year = month.getFullYear()
   const monthIndex = month.getMonth()
   const firstDay = new Date(month)
@@ -24,7 +26,7 @@ export function DatePicker({ value, onChange, label }: {
   function shiftMonth(offset: number) {
     const nextMonth = new Date(firstDay)
     nextMonth.setMonth(monthIndex + offset)
-    if (nextMonth.getFullYear() >= 1 && nextMonth.getFullYear() <= 9999) setMonth(nextMonth)
+    if (nextMonth.getFullYear() >= 1 && nextMonth.getFullYear() <= 9999) { setMonth(nextMonth); setYearDraft(null) }
   }
 
   function toggleCalendar() {
@@ -32,6 +34,7 @@ export function DatePicker({ value, onChange, label }: {
       const selected = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00`) : new Date()
       setMonth(Number.isNaN(selected.getTime()) ? new Date() : selected)
     }
+    setYearDraft(null)
     setOpen(!open)
   }
 
@@ -49,8 +52,10 @@ export function DatePicker({ value, onChange, label }: {
     {open && <div className="date-picker-panel" id={id} role="dialog" aria-label={`${label}のカレンダー`}>
       <div className="date-picker-heading">
         <button type="button" aria-label="前の月" onClick={() => shiftMonth(-1)}>‹</button>
-        <label><input aria-label="年" type="number" min="1" max="9999" value={year} onChange={(event) => {
-          const nextYear = Number(event.target.value)
+        <label><input aria-label="年" type="text" inputMode="numeric" maxLength={4} value={yearDraft ?? String(year)} onFocus={(event) => event.target.select()} onBlur={() => setYearDraft(null)} onChange={(event) => {
+          const text = event.target.value.normalize('NFKC').replace(/\D/g, '').slice(0, 4)
+          setYearDraft(text)
+          const nextYear = Number(text)
           if (nextYear >= 1 && nextYear <= 9999) {
             const nextMonth = new Date(month)
             nextMonth.setDate(1)

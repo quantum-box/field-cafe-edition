@@ -82,6 +82,8 @@ export function msUntilNextPricingBoundary(now: Date): number {
 export default function Reception({ initialCode = '', onCancel }: { initialCode?: string; onCancel?: () => void } = {}) {
   const [connection, setConnection] = useState<ConnectionState>('loading')
   const [form, setForm] = useState<ReceptionForm | null>(null)
+  const formRef = useRef(form)
+  formRef.current = form
   const [planId, setPlanId] = useState('')
   const [memberCandidates, setMemberCandidates] = useState<CustomerRecord[]>([])
   const [confirmedCustomerId, setConfirmedCustomerId] = useState('')
@@ -118,6 +120,8 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [receipt, setReceipt] = useState<CreateReceptionResponse | null>(null)
+  // 受付した時点の証明書の確認状況。受付票に出して、スタッフが後で確認すべきかを分かるようにする。
+  const [receiptCredential, setReceiptCredential] = useState<'unchecked' | 'manual' | 'confirmed' | null>(null)
   // 事前受付コードの入力。開いている間は段階式のカードの代わりに描く。
   const [codeEntryOpen, setCodeEntryOpen] = useState(Boolean(initialCode))
   const [code, setCode] = useState(initialCode)
@@ -151,14 +155,19 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     }
   }, [])
 
-  const loadForm = useCallback(async (signal?: AbortSignal) => {
+  // keepCurrent: 読み直すあいだも今のフォームを出したままにする。Field の応答が遅いと、
+  // 受付のたびに「読み込んでいます」で次のお客さまを待たせてしまう。
+  const loadForm = useCallback(async (signal?: AbortSignal, keepCurrent = false) => {
     setFormError(null)
-    setForm(null)
+    if (!keepCurrent) setForm(null)
     try {
-      setForm(await fetchReceptionForm(signal))
-      setFieldConsents({})
+      const fresh = await fetchReceptionForm(signal)
+      const consentsChanged = JSON.stringify(formRef.current?.fieldConsentItems ?? null) !== JSON.stringify(fresh.fieldConsentItems ?? null)
+      setForm(fresh)
+      // 確認事項が変わっていなければ、読み直しのあいだに付けたチェックは消さない。
+      if (!keepCurrent || consentsChanged) setFieldConsents({})
     } catch (error) {
-      if (signal?.aborted) return
+      if (signal?.aborted || keepCurrent) return
       setFormError(error instanceof Error ? error.message : '受付フォームを読み込めませんでした')
     }
   }, [])
@@ -259,6 +268,10 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
   const credentialConfirmed = !credentialSetting?.required || confirmedCredentialIds.length > 0 || newCredentials.length > 0
   const credentialUpdatesValid = credentialUpdates.every(item => item.label.trim().length > 0 && item.expectedUpdatedAt && Boolean(item.expiresOn) && (item.manual || item.verified === true) && confirmedCredentialIds.includes(item.id))
   const newCredentialsValid = readingPhotos.size === 0 && newCredentials.every(item => item.dogIndex < dogs.length && Boolean(item.expiresOn) && (item.manual || item.verified))
+
+  const credentialOutcome = () => !credentialSetting ? null
+    : [...newCredentials, ...credentialUpdates].some(item => item.manual) ? 'manual' as const
+    : confirmedCredentialIds.length > 0 || newCredentials.length > 0 ? 'confirmed' as const : 'unchecked' as const
 
   const retry = () => {
     void checkConnection()
@@ -432,6 +445,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
       } else {
         setReceipt(await createReception(input))
       }
+      setReceiptCredential(credentialOutcome())
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : '受付を登録できませんでした')
     } finally {
@@ -451,7 +465,8 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     setStepError(null)
     setSubmitError(null)
     setReceipt(null)
-    void loadForm()
+    setReceiptCredential(null)
+    void loadForm(undefined, true)
     setCodeEntryOpen(false)
     setCode('')
     setPreview(null)
@@ -584,6 +599,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
         window.localStorage.removeItem(`field-cafe.pending-staff.${store.id}`); setPendingStaffCode(null)
       }
       setReceipt(result)
+      setReceiptCredential(credentialOutcome())
     } catch (error) {
       setCodeError(error instanceof Error ? error.message : '受付を登録できませんでした')
     } finally {
@@ -1008,6 +1024,10 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
                 <strong>{receipt.receptionNumber}</strong>
                 <p className="complete-message">受付が完了しました。<br />この画面をスタッフへお見せください。</p>
                 <dl><div><dt>愛犬</dt><dd>{receipt.dogCount}頭</dd></div><div><dt>お会計</dt><dd>{formatYen(receipt.totalAmount)}</dd></div></dl>
+                {receiptCredential && <p className={`receipt-credential is-${receiptCredential}`} role="note">
+                  <strong>{receiptCredential === 'confirmed' ? '証明書：確認済み' : receiptCredential === 'manual' ? '証明書：スタッフ確認待ち' : '証明書：未確認'}</strong>
+                  {receiptCredential === 'confirmed' ? 'スタッフの確認は不要です。' : receiptCredential === 'manual' ? '手入力の証明書があります。スタッフが原本と照合してください。' : '証明書を確認せずに受け付けました。スタッフが証明書を確認してください。'}
+                </p>}
                 <button type="button" className="next-button" onClick={resetReception}>はじめの画面へ戻る</button>
               </div>
             ) : (
