@@ -147,7 +147,7 @@ test('sends every entered field and shows the number issued by the API', async (
 
   chooseCourse(1)
   fillOwner()
-  fireEvent.change(screen.getByLabelText(/メール 任意/), { target: { value: 'hanako@example.com' } })
+  fireEvent.change(screen.getByLabelText('メール'), { target: { value: 'hanako@example.com' } })
   fireEvent.change(screen.getByLabelText('郵便番号'), { target: { value: '100-0001' } })
   fireEvent.change(screen.getByLabelText('都道府県'), { target: { value: '東京都' } })
   fireEvent.change(screen.getByLabelText('市区町村'), { target: { value: '千代田区' } })
@@ -555,7 +555,7 @@ test('uses Field labels, visibility and typed custom answers in the registration
   await renderConnected()
   chooseCourse(1)
   expect(screen.queryByLabelText(/読みがな/)).not.toBeInTheDocument()
-  expect(screen.getByLabelText(/ご連絡先 任意/)).toBeInTheDocument()
+  expect(screen.getByLabelText('ご連絡先')).toBeInTheDocument()
   fireEvent.change(screen.getByLabelText(/お名前 必須/), { target: { value: 'サンプル 太郎' } })
   next()
   expect(screen.getByRole('alert')).toHaveTextContent('連絡可否')
@@ -616,12 +616,12 @@ test('fills address from a normalized postal code and retains the building', asy
   mockApi([[/\/v1\/postal-code-addresses\?postalCode=/, () => json({ items: [postalResult()] })], ...defaultRoutes()])
   await renderConnected()
   chooseCourse(1)
-  fireEvent.change(screen.getByLabelText('建物名・部屋番号任意'), { target: { value: 'サンプル101' } })
+  fireEvent.change(screen.getByLabelText('建物名・部屋番号'), { target: { value: 'サンプル101' } })
   fireEvent.change(screen.getByLabelText('郵便番号'), { target: { value: '１００－０００１' } })
   await waitFor(() => expect(screen.getByLabelText('都道府県')).toHaveValue('東京都'))
   expect(screen.getByLabelText('市区町村')).toHaveValue('千代田区')
   expect(screen.getByLabelText('番地')).toHaveValue('千代田')
-  expect(screen.getByLabelText('建物名・部屋番号任意')).toHaveValue('サンプル101')
+  expect(screen.getByLabelText('建物名・部屋番号')).toHaveValue('サンプル101')
 })
 
 test('allows selection when a postal code has multiple addresses', async () => {

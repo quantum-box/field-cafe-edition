@@ -634,7 +634,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
           <input type="checkbox" checked={fieldConsents[item.consentKey] === true}
             onChange={(event) => setFieldConsents((current) => ({ ...current, [item.consentKey]: event.target.checked }))} />
           <span className="check-box" aria-hidden="true">✓</span>
-          <span><strong>{item.label}（{item.required ? '必須' : '任意'}）</strong>{item.body && <small>{item.body}</small>}</span>
+          <span><strong>{item.label}{item.required && '（必須）'}</strong>{item.body && <small>{item.body}</small>}</span>
         </label>
       ))}
     </fieldset>
@@ -651,7 +651,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
         setSubjectChoices(current => { const next = [...current]; next[index] = value === 'new' ? null : value.startsWith('existing:') ? value.slice(9) : undefined; return next })
       }} options={[{ value: '', label: '選択してください' }, { value: 'new', label: '新規登録する' }, ...memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => ({ value: `existing:${subject.id}`, label: `${subject.name}（${subject.id}）` }))]} />
     </label>)}
-    {credentialSetting && <fieldset className="credential-section" disabled={submitting || codeBusy}><legend>{credentialSetting.label}の確認{credentialSetting.required ? '（必須）' : '（任意）'}</legend>
+    {credentialSetting && <fieldset className="credential-section" disabled={submitting || codeBusy}><legend>{credentialSetting.label}の確認{credentialSetting.required && '（必須）'}</legend>
       <p>写真で読み取るか、日付を手入力してください。手入力した内容はスタッフが後から確認します。有効期限の記載がない場合は接種日から1年間です。</p>
       {memberDetails?.id === confirmedCustomerId && memberDetails.data.credentials.filter(item => !item.archived && (!item.subjectId || subjectChoices.includes(item.subjectId))).map(item => {
         const update = credentialUpdates.find(entry => entry.id === item.id)
@@ -761,7 +761,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
                 <div className="field-grid">
                   {(['birthDate', 'note', 'sex'] as const).map((key) => {
                     const field = fieldSetting(form, key === 'birthDate' ? 'subject_birth_date' : key === 'note' ? 'subject_note' : 'subject_sex', key, key === 'sex')
-                    return field.enabled && <label className="field" key={key}><span>{field.label} {field.required ? <b>必須</b> : <em>任意</em>}</span>
+                    return field.enabled && <label className="field" key={key}><span>{field.label} {field.required && <b>必須</b>}</span>
                       {key === 'sex' ? <ChoiceSelect label="性別" value={dog.sex} onChange={(value) => updateDog(index, 'sex', value as DogForm['sex'])} options={[{ value: '', label: '未選択' }, { value: 'male', label: 'オス' }, { value: 'female', label: 'メス' }]} />
                         : key === 'birthDate' ? <DatePicker label={field.label} value={dog.birthDate ?? ''} onChange={(value) => updateDog(index, 'birthDate', value)} /> : <input type="text" value={dog[key] ?? ''} onChange={(e) => updateDog(index, key, e.target.value)} />}
                     </label>
@@ -884,13 +884,13 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
                   </span>
                 </label>
                 {fieldSetting(form, 'subject_sex', '性別', true).enabled && <label className="field field-compact">
-                  <span>{fieldSetting(form, 'subject_sex', '性別', true).label} {fieldSetting(form, 'subject_sex', '性別', true).required ? <b>必須</b> : <em>任意</em>}</span>
+                  <span>{fieldSetting(form, 'subject_sex', '性別', true).label} {fieldSetting(form, 'subject_sex', '性別', true).required && <b>必須</b>}</span>
                   <ChoiceSelect label="性別" value={dog.sex} onChange={(value) => updateDog(index, 'sex', value as DogForm['sex'])} options={[{ value: '', label: '未選択' }, { value: 'male', label: 'オス' }, { value: 'female', label: 'メス' }]} />
                 </label>}
                 {(['birthDate', 'note'] as const).map((key) => {
                   const field = fieldSetting(form, key === 'birthDate' ? 'subject_birth_date' : 'subject_note')
                   return form.receptionFields && field.enabled && <label className="field" key={key}>
-                    <span>{field.label} {field.required ? <b>必須</b> : <em>任意</em>}</span>
+                    <span>{field.label} {field.required && <b>必須</b>}</span>
                     {key === 'birthDate' ? <DatePicker label={field.label} value={dog.birthDate ?? ''} onChange={(value) => updateDog(index, 'birthDate', value)} /> : <input type="text" value={dog.note ?? ''} maxLength={2000} onChange={(e) => updateDog(index, 'note', e.target.value)} />}
                   </label>
                 })}
