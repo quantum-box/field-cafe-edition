@@ -259,13 +259,47 @@ pub fn fetch_counter_order(token: &str, tenant: &Tenant, order_id: &str) -> Resu
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// 訂正が失敗したときの中身。`uncertain` は「Field に届いて成立したかもしれない」失敗
+/// （通信の途切れ・タイムアウト・5xx）。そのときは同じ本文でもう一度送れば、
+/// Field が同じ `requestKey` を見て最初の結果を返す。4xx は断られたと確定している。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AmendFailure {
+    pub message: String,
+    pub uncertain: bool,
+}
+
+/// 失敗が「成立したか分からない」ものか。4xx だけが、断られたと確定している。
+fn outcome_is_uncertain(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::Status(status, _) => *status >= 500,
+        ureq::Error::Transport(_) => true,
+    }
+}
+
 /// 注文の数量を訂正する（POST /v1/orders/{id}/amend）。数量 0 の明細は取り消しになる。
-pub fn amend_order(token: &str, tenant: &Tenant, order_id: &str, body: &Value) -> Result<Value, String> {
-    cafe_request("POST", &format!("/v1/orders/{order_id}/amend"), token, Some(&tenant.id))
-        .send_json(body.clone())
-        .map_err(describe_error)?
-        .into_json()
-        .map_err(|e| format!("応答を読めません: {e}"))
+///
+/// 外側の `Err` はトークン切れ（[`EXPIRED`]）だけで、呼び出し側が取り直してやり直す。
+/// それ以外の失敗は内側に入れ、成立したか分からないものかどうかを添える。
+pub fn amend_order(
+    token: &str,
+    tenant: &Tenant,
+    order_id: &str,
+    body: &Value,
+) -> Result<Result<Value, AmendFailure>, String> {
+    let response = cafe_request("POST", &format!("/v1/orders/{order_id}/amend"), token, Some(&tenant.id))
+        .send_json(body.clone());
+    match response {
+        Ok(response) => Ok(response.into_json().map_err(|e| AmendFailure {
+            // 応答が読めないだけで、訂正は成立しているかもしれない。
+            message: format!("応答を読めません: {e}"),
+            uncertain: true,
+        })),
+        Err(ureq::Error::Status(401, _)) => Err(EXPIRED.into()),
+        Err(error) => {
+            let uncertain = outcome_is_uncertain(&error);
+            Ok(Err(AmendFailure { message: describe_error(error), uncertain }))
+        }
+    }
 }
 
 /// 機能の一覧を取る。応答の `list_key`（`items` など）に入った配列を返す。
@@ -567,4 +601,17 @@ fn attachment_id(response: &Value) -> Result<String, String> {
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| "ファイルの置き場所が返ってきませんでした".into())
+}
+
+#[cfg(test)]
+mod amend_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_4xx_settles_that_the_amendment_was_refused() {
+        let status = |code| ureq::Error::Status(code, ureq::Response::new(code, "x", "").unwrap());
+        assert!(!outcome_is_uncertain(&status(409)));
+        assert!(!outcome_is_uncertain(&status(400)));
+        assert!(outcome_is_uncertain(&status(502)));
+    }
 }

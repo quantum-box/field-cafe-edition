@@ -1192,6 +1192,9 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
     let edit_version = signal(None::<u64>);
     let edit_busy = signal(false);
     let edit_error = signal(String::new());
+    // 送ったが、成立したか分からない訂正の本文。Some の間は数量を変えさせず、
+    // 同じ本文（同じ requestKey）で送り直す。
+    let edit_pending = signal(None::<Value>);
 
     // 画面を閉じたら読み直しをやめる。
     let alive = Arc::new(AtomicBool::new(true));
@@ -1288,6 +1291,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         };
         edit_lines.set(Vec::new());
         edit_version.set(None);
+        edit_pending.set(None);
         edit_error.set(String::new());
         editing.set(Some((order_id.clone(), heading)));
         spawn_local(async move {
@@ -1315,7 +1319,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         }
     };
     let step_line = move |item_id: String, up: bool| {
-        if edit_busy.get_untracked() {
+        if edit_busy.get_untracked() || edit_pending.with_untracked(Option::is_some) {
             return;
         }
         edit_lines.update(|lines| {
@@ -1343,15 +1347,22 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         if edit_busy.get_untracked() || !edit_changed.get_untracked() {
             return;
         }
-        if edit_cancels.get_untracked() {
-            editing.set(None);
-            return advance(order_id, "cancel");
-        }
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        let body = amend_body(&format!("mobile-amend-{nanos:x}"), version, &edit_lines.get_untracked());
+        let body = match edit_pending.get_untracked() {
+            // 結果が分からないままの訂正は、同じ本文をそのまま送り直す。
+            Some(body) => body,
+            None => {
+                if edit_cancels.get_untracked() {
+                    editing.set(None);
+                    return advance(order_id, "cancel");
+                }
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or_default();
+                amend_body(&format!("mobile-amend-{nanos:x}"), version, &edit_lines.get_untracked())
+            }
+        };
+        edit_pending.set(Some(body.clone()));
         edit_busy.set(true);
         edit_error.set(String::new());
         spawn_local(async move {
@@ -1359,12 +1370,24 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                 authed(token, move |access| api::amend_order(access, &current, &order_id, &body)).await;
             edit_busy.set(false);
             match result {
-                Ok(_) => {
+                Ok(Ok(_)) => {
+                    edit_pending.set(None);
                     editing.set(None);
                     reload();
                 }
                 // 失敗したらダイアログは開いたままにして、そこにエラーを出す。
-                Err(message) => edit_error.set(message),
+                Ok(Err(failure)) => {
+                    // 断られたと確定したときだけ、数量を直せるように戻す。
+                    if !failure.uncertain {
+                        edit_pending.set(None);
+                    }
+                    edit_error.set(failure.message);
+                }
+                // トークンを取り直せなかった。Field には届いていない。
+                Err(message) => {
+                    edit_pending.set(None);
+                    edit_error.set(message);
+                }
             }
         });
     };
@@ -1633,6 +1656,9 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                             Show(when: move || !edit_error.get().is_empty()) {
                                 ErrorNotice(message: computed(move || edit_error.get()))
                             }
+                            Show(when: move || edit_pending.with(Option::is_some) && !edit_busy.get()) {
+                                Notice(message: "訂正できたか分かりません。同じ内容で再送するか、閉じて注文を確かめてください。")
+                            }
                             View(
                                 style: css!(
                                     display: Display::Flex,
@@ -1665,6 +1691,8 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                                         value: computed(move || {
                                             if edit_busy.get() {
                                                 "送信中…"
+                                            } else if edit_pending.with(Option::is_some) {
+                                                "同じ内容で再送"
                                             } else if edit_cancels.get() {
                                                 "注文を取り消す"
                                             } else {
