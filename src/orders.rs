@@ -121,7 +121,12 @@ impl VisitType {
 
 /// 来店区分を注文に添えて残す。Field の注文には入れる場所が無いので、この店の
 /// 記録として持つ。残せなくても注文は成立しているので、失敗は記録するだけにする。
-async fn record_visit_type(pool: &crate::db::Db, tenant_id: &str, order_id: &str, visit: VisitType) {
+async fn record_visit_type(
+    pool: &crate::db::Db,
+    tenant_id: &str,
+    order_id: &str,
+    visit: VisitType,
+) {
     if let Err(error) = sqlx::query(
         r"INSERT INTO order_visits (tenant_id, order_id, visit_type, business_date, created_at)
           VALUES (?, ?, ?, ?, ?)
