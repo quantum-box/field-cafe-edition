@@ -40,7 +40,7 @@ fn session_id() -> String {
     format!("mobile-staff-{nanos:x}")
 }
 
-fn button_style(color: u32, enabled: bool) -> Css {
+pub(crate) fn button_style(color: u32, enabled: bool) -> Css {
     css!(
         display: Display::Flex,
         flex_direction: FlexDirection::Row,
@@ -53,7 +53,7 @@ fn button_style(color: u32, enabled: bool) -> Css {
     )
 }
 
-fn button_text_style() -> Css {
+pub(crate) fn button_text_style() -> Css {
     css!(
         color: Color::hex(0xFFFFFF),
         font_size: px(17),
@@ -242,6 +242,11 @@ fn dialog_input_style() -> Css {
     )
 }
 
+/// 覚えておくときの鍵（API のパス）。メニュー管理の一覧は、メニューの画面と同じ鍵で共有する。
+const MENU_PATH: &str = "/v1/menu";
+const MENU_ITEMS_PATH: &str = "/v1/menu/items";
+const OPEN_ORDERS_PATH: &str = "/v1/orders";
+
 /// カテゴリが分からない商品をまとめる見出し。
 const UNCATEGORISED: &str = "その他";
 
@@ -318,7 +323,7 @@ fn filter_menu(menu: &[MenuEntry], query: &str, category: Option<&str>) -> Vec<M
         .collect()
 }
 
-fn chip_style(selected: bool) -> Css {
+pub(crate) fn chip_style(selected: bool) -> Css {
     css!(
         display: Display::Flex,
         flex_direction: FlexDirection::Row,
@@ -331,7 +336,7 @@ fn chip_style(selected: bool) -> Css {
     )
 }
 
-fn chip_text_style(selected: bool) -> Css {
+pub(crate) fn chip_text_style(selected: bool) -> Css {
     css!(
         color: if selected { Color::hex(0xFFFFFF) } else { hex(LABEL) },
         font_size: px(15),
@@ -377,19 +382,38 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
     };
 
     if let Some(current) = tenant.get_untracked() {
+        // 前に読んだメニューがあれば、取り直しを待たずにすぐ出す。
+        let cached_admin = match cache::get(&current, MENU_ITEMS_PATH) {
+            Some(Value::Array(admin)) => admin,
+            _ => Vec::new(),
+        };
+        if let Some(body) = cache::get(&current, MENU_PATH) {
+            menu.set(with_categories(parse_menu(&body), &cached_admin));
+            loading.set(false);
+        }
         spawn_local(async move {
             let for_menu = current.clone();
-            let result = authed(token, move |access| api::fetch_menu(access, &for_menu)).await;
+            let result = authed(token, move |access| {
+                let body = api::fetch_menu(access, &for_menu)?;
+                cache::put(&for_menu, MENU_PATH, &body);
+                Ok(body)
+            })
+            .await;
             loading.set(false);
             let parsed = match result {
                 Ok(body) => parse_menu(&body),
+                // 前のメニューを出せているなら、取り直せなくてもそのまま注文を取れる。
+                Err(_) if !menu.with_untracked(Vec::is_empty) => return,
                 Err(message) => return error.set(message),
             };
-            menu.set(with_categories(parsed.clone(), &[]));
             // カテゴリが引けなくても注文はできる。見出しが「その他」にまとまるだけ。
+            // 取り直すまでは前に読んだカテゴリを当てておく（見出しが一瞬「その他」に崩れない）。
+            menu.set(with_categories(parsed.clone(), &cached_admin));
             if parsed.iter().any(|entry| entry.category.is_empty()) {
                 let admin = authed(token, move |access| {
-                    api::fetch_list(access, &current, "/v1/menu/items", "items")
+                    let admin = api::fetch_list(access, &current, MENU_ITEMS_PATH, "items")?;
+                    cache::put(&current, MENU_ITEMS_PATH, &Value::Array(admin.clone()));
+                    Ok(admin)
                 })
                 .await;
                 if let Ok(admin) = admin {
@@ -1209,6 +1233,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         };
         let tenant_id = current.id.clone();
         spawn_local(async move {
+            let for_cache = current.clone();
             let result = authed(token, move |access| api::fetch_open_orders(access, &current)).await;
             loaded.set(true);
             match result {
@@ -1228,7 +1253,11 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                         chime.update(|n| *n += 1);
                     }
                     error.set(String::new());
-                    orders.set(list);
+                    // 5 秒ごとに読むので、変わったときだけ覚え直す。
+                    if orders.with_untracked(|shown| *shown != list) {
+                        cache::put(&for_cache, OPEN_ORDERS_PATH, &Value::Array(list.clone()));
+                        orders.set(list);
+                    }
                     updated.set(now_jst());
                 }
                 Err(message) => error.set(message),
@@ -1236,6 +1265,14 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         });
     };
 
+    // 前に読んだ注文があれば、取り直しを待たずにすぐ出す。新しい注文の通知音は、
+    // これまでどおり最初に取り直した分を「もとからあった注文」として数える。
+    if let Some(current) = tenant.get_untracked() {
+        if let Some(Value::Array(list)) = cache::get(&current, OPEN_ORDERS_PATH) {
+            orders.set(list);
+            loaded.set(true);
+        }
+    }
     reload();
     {
         let alive = alive.clone();
@@ -1260,6 +1297,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         busy.set(Some(order_id.clone()));
         spawn_local(async move {
             let id = order_id.clone();
+            let for_cache = current.clone();
             let result =
                 authed(token, move |access| api::advance_order(access, &current, &id, transition)).await;
             busy.set(None);
@@ -1277,6 +1315,11 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                                 list[pos] = order.clone();
                             }
                         }
+                    });
+                    // 次の取り直しは画面と同じ内容を返すので、ここで覚え直す。
+                    // 覚え直さないと、次に開いたとき進める前の注文が出る。
+                    orders.with_untracked(|list| {
+                        cache::put(&for_cache, OPEN_ORDERS_PATH, &Value::Array(list.clone()));
                     });
                 }
                 Ok(_) => reload(),

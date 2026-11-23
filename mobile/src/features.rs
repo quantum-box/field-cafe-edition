@@ -65,6 +65,11 @@ pub const CUSTOMERS: Feature = Feature {
     detail_path: Some("/v1/customers/{id}"),
 };
 
+/// メニューの一覧か。この一覧だけ、アプリから足す・直す・消すができる。
+pub fn is_menu(feature: &Feature) -> bool {
+    feature.path == MENU_ITEMS.path
+}
+
 /// 裏のメニューの分野と、その下のタブ。
 pub const MENU: &[(&str, &[Feature])] = &[
     ("注文", &[ALL_ORDERS]),
