@@ -397,6 +397,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setTableNumber('')
     setCustomerName('')
     setGuests({})
+    setVisitType(null)
     setSelectedReceptionId(null); setReceptions([]); setReceptionsLoaded(false); setReceptionsHaveMore(false); setReceptionQuery(''); setReceptionsError(null)
     setSubmitError(null)
     void loadMenu()

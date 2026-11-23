@@ -550,6 +550,10 @@ test('staff mark the guest as new or returning and it goes out with the order', 
   fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
   await waitFor(() => expect(sent).toBeDefined())
   expect(sent?.visitType).toBe('new')
+
+  // 次のお客さまに、前のお客さまの来店区分を持ち越さない。
+  fireEvent.click(await screen.findByRole('button', { name: /次の注文/ }))
+  expect(await screen.findByRole('button', { name: '新規' })).toHaveAttribute('aria-pressed', 'false')
 })
 
 test('an order without guest counts sends none', async () => {
