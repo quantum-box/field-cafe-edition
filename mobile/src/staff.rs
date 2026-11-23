@@ -1297,6 +1297,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         busy.set(Some(order_id.clone()));
         spawn_local(async move {
             let id = order_id.clone();
+            let for_cache = current.clone();
             let result =
                 authed(token, move |access| api::advance_order(access, &current, &id, transition)).await;
             busy.set(None);
@@ -1314,6 +1315,11 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                                 list[pos] = order.clone();
                             }
                         }
+                    });
+                    // 次の取り直しは画面と同じ内容を返すので、ここで覚え直す。
+                    // 覚え直さないと、次に開いたとき進める前の注文が出る。
+                    orders.with_untracked(|list| {
+                        cache::put(&for_cache, OPEN_ORDERS_PATH, &Value::Array(list.clone()));
                     });
                 }
                 Ok(_) => reload(),
