@@ -371,23 +371,35 @@ pub fn menu_editor(
                                     padding: (px(8), px(0), px(0), px(0)),
                                 ),
                             )
-                            View(
-                                style: computed(move || button_style(RED, !busy.get())),
-                                on_tap: move |_| delete.call(),
-                            ) {
-                                Text(value: "削除する", style: button_text_style())
-                            }
+                            // 縦に積むと、エラーの行が出たときに「やめる」がタブの帯に隠れる。
                             View(
                                 style: css!(
                                     display: Display::Flex,
                                     flex_direction: FlexDirection::Row,
-                                    justify_content: JustifyContent::Center,
-                                    align_items: AlignItems::Center,
-                                    height: px(48),
+                                    gap: px(12),
                                 ),
-                                on_tap: move |_| confirming_delete.set(false),
                             ) {
-                                Text(value: "やめる", style: css!(color: hex(TINT), font_size: px(17)))
+                                View(
+                                    style: button_style(FILL, true).flex_grow(1.0).flex_basis(px(0)),
+                                    on_tap: move |_| confirming_delete.set(false),
+                                ) {
+                                    Text(
+                                        value: "やめる",
+                                        style: css!(
+                                            color: hex(TINT),
+                                            font_size: px(17),
+                                            font_weight: FontWeight::Numeric(600),
+                                        ),
+                                    )
+                                }
+                                View(
+                                    style: computed(move || {
+                                        button_style(RED, !busy.get()).flex_grow(1.0).flex_basis(px(0))
+                                    }),
+                                    on_tap: move |_| delete.call(),
+                                ) {
+                                    Text(value: "削除する", style: button_text_style())
+                                }
                             }
                         }
                     }
