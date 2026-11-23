@@ -610,6 +610,20 @@ test('asks breed, age and the checks once when Field also defines them, and offe
   expect(sent.dogs[0].customFields).toEqual({ breed: '柴犬', age: 3 })
 })
 
+test('the button that moves to the last step is not the one that submits the reception', async () => {
+  mockApi(defaultRoutes())
+  await renderConnected()
+  chooseCourse(1)
+  fillOwner()
+  next()
+  fillDog()
+  // 同じ要素が送信ボタンに変わると、ブラウザは「次へ進む」のクリックでそのまま受付を送信する。
+  const nextButton = screen.getByRole('button', { name: /次へ進む/ })
+  fireEvent.click(nextButton)
+  expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeInTheDocument()
+  expect(nextButton).not.toBeInTheDocument()
+})
+
 const postalResult = (address1 = '千代田') => ({ postalCode: '1000001', state: '東京都', city: '千代田区', address1 })
 
 test('fills address from a normalized postal code and retains the building', async () => {

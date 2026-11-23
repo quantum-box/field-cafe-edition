@@ -370,12 +370,13 @@ export function ReceptionFlow({ tenantId, form }: ReceptionFlowProps) {
           ) : (
             <span />
           )}
+          {/* key を分けないと React が同じ要素を送信ボタンに作り替え、「次へ進む」のクリックがそのまま送信になる。 */}
           {currentStep < STEPS.length - 1 ? (
-            <button type="button" className="button button-primary button-large" onClick={continueToNextStep}>
+            <button key="next" type="button" className="button button-primary button-large" onClick={continueToNextStep}>
               次へ進む
             </button>
           ) : (
-            <button type="submit" className="button button-primary button-large" disabled={submitting || !allRulesConfirmed}>
+            <button key="submit" type="submit" className="button button-primary button-large" disabled={submitting || !allRulesConfirmed}>
               {submitting ? '受付コードを発行中…' : 'この内容で事前受付する'}
             </button>
           )}

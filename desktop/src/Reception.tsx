@@ -980,10 +980,11 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
               )}
               <footer className="step-actions">
                 {currentStep > 0 ? <button type="button" className="back-button" onClick={() => moveToStep(currentStep - 1)}>戻る</button> : <span />}
+                {/* key を分けないと React が同じ要素を送信ボタンに作り替え、「次へ進む」のクリックがそのまま受付の送信になる。 */}
                 {currentStep < STEPS.length - 1 ? (
-                  <button type="button" className="primary-button" onClick={continueToNextStep}>次へ進む <span aria-hidden="true">→</span></button>
+                  <button key="next" type="button" className="primary-button" onClick={continueToNextStep}>次へ進む <span aria-hidden="true">→</span></button>
                 ) : (
-                  <button type="submit" className="primary-button" disabled={submitting || memberLookupPending || !allRulesConfirmed || !fieldConsentsComplete}>
+                  <button key="submit" type="submit" className="primary-button" disabled={submitting || memberLookupPending || !allRulesConfirmed || !fieldConsentsComplete}>
                     {submitting ? '受付票を発行中…' : 'この内容で受付する'}<span aria-hidden="true">→</span>
                   </button>
                 )}
