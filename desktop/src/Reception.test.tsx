@@ -157,6 +157,7 @@ test('sends every entered field and shows the number issued by the API', async (
   fillDog()
   next()
   screen.getAllByRole('checkbox').forEach((checkbox) => fireEvent.click(checkbox))
+  next()
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
 
   expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
@@ -210,10 +211,11 @@ test('shows the message the API returns and keeps what was entered', async () =>
   fillDog()
   next()
   screen.getAllByRole('checkbox').forEach((checkbox) => fireEvent.click(checkbox))
+  next()
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
 
   expect(await screen.findByText('ご利用前の確認事項をすべてご確認ください。')).toBeInTheDocument()
-  expect(screen.getByText('山田 花子', { selector: '.receipt-entry strong' })).toBeInTheDocument()
+  expect(screen.getByText('山田 花子', { selector: '.review-list strong' })).toBeInTheDocument()
 })
 
 test('does not report that the service is available when the database is unreachable', async () => {
@@ -232,9 +234,22 @@ test('does not report that the service is available when the database is unreach
 
 /// 受付票はお客さまの手元に残る紙なので、他店舗の屋号が載ってはいけない。
 test('prints the store the terminal is signed in as on the receipt', async () => {
-  mockApi(defaultRoutes())
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/receptions$/, () => json({ ...RECEPTION, status: 'accepted' }, 201)])
+  mockApi(routes)
   selectStore({ id: 'tn_01store', name: 'Smoke Test 0822' })
   await renderConnected()
+  // 受付票は受付が済んでから出る。入力中の画面には置かない。
+  expect(document.querySelector('.receipt-paper')).toBeNull()
+  chooseCourse(1)
+  fillOwner()
+  next()
+  fillDog()
+  next()
+  screen.getAllByRole('checkbox').forEach((checkbox) => fireEvent.click(checkbox))
+  next()
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
 
   expect(
     screen.getByText('Smoke Test 0822', { selector: '.receipt-footer span' }),
@@ -261,9 +276,9 @@ test('completes a reception from a pre-reception code', async () => {
   fireEvent.change(screen.getByLabelText(/受付コード 必須/), { target: { value: '482913' } })
   fireEvent.click(screen.getByRole('button', { name: /内容を確認する/ }))
 
-  // 中身を見せてから受付する。受付票の側にも写るので、名前は2か所に出る。
-  expect(await screen.findAllByText('佐藤 太郎')).toHaveLength(2)
-  expect(screen.getAllByText('レオ')).toHaveLength(2)
+  // 中身を見せてから受付する。
+  expect(await screen.findByText('佐藤 太郎')).toBeInTheDocument()
+  expect(screen.getByText('レオ')).toBeInTheDocument()
   expect(screen.getAllByText(/柴犬/).length).toBeGreaterThan(0)
   expect(confirmed).toBeUndefined()
 
@@ -412,7 +427,8 @@ test('stages direct staff certificate registration and retains the code if confi
   await addCredential()
   await readCertificatePhoto()
   screen.getAllByRole('checkbox').forEach(checkbox => { if (!(checkbox as HTMLInputElement).checked) fireEvent.click(checkbox) })
-  await waitFor(() => expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeEnabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: /次へ進む/ })).toBeEnabled())
+  next()
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   expect(await screen.findByText(/前回の受付コード 123456/)).toBeInTheDocument()
   expect(codeStoredAtConfirm).toBe(true)
@@ -460,7 +476,8 @@ test('direct staff reception stages a free plan and clears the recovery code on 
   await renderConnected(); chooseCourse(1); fillOwner(); next(); fillDog(); next()
   fireEvent.click(await screen.findByRole('radio', { name: '無料会員' }))
   screen.getAllByRole('checkbox').forEach(checkbox => fireEvent.click(checkbox))
-  await waitFor(() => expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeEnabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: /次へ進む/ })).toBeEnabled())
+  next()
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   await screen.findByText('RCP-0007')
   expect(confirmed?.reception?.planId).toBe('free-plan')
@@ -490,9 +507,10 @@ test('collects the actual Field consent wording before registering and resets it
   fillDog()
   next()
   for (const rule of RECEPTION_FORM.rules) fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(rule.title) }))
-  expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeDisabled()
+  expect(screen.getByRole('button', { name: /次へ進む/ })).toBeDisabled()
   expect(screen.getByText(fieldConsentItem.body)).toBeInTheDocument()
   fireEvent.click(screen.getByRole('checkbox', { name: /施設利用規約/ }))
+  next()
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
   expect(sent?.fieldConsents).toEqual([{
@@ -520,6 +538,7 @@ test('returning to the first screen does not wait for the form to load again', a
   fillDog()
   next()
   screen.getAllByRole('checkbox').forEach((checkbox) => fireEvent.click(checkbox))
+  next()
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   await screen.findByText('RCP-0007')
   fireEvent.click(screen.getByRole('button', { name: 'はじめの画面へ戻る' }))
@@ -602,6 +621,7 @@ test('uses Field labels, visibility and typed custom answers in the registration
   fireEvent.click(screen.getByRole('radio', { name: '小型' }))
   next()
   for (const rule of RECEPTION_FORM.rules) fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(rule.title) }))
+  next()
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   await screen.findByText('RCP-0007')
   expect(sent.owner).toMatchObject({ nameKana: '', phone: '', customFields: { contact_ok: false } })
@@ -635,6 +655,7 @@ test('asks breed, age and the checks once when Field also defines them, and offe
   fireEvent.change(screen.getByLabelText(/年齢 必須/), { target: { value: '3' } })
   next()
   expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+  next()
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   await screen.findByText('RCP-0007')
   expect(sent.owner.sex).toBe('その他')
@@ -649,6 +670,8 @@ test('the button that moves to the last step is not the one that submits the rec
   fillOwner()
   next()
   fillDog()
+  next()
+  screen.getAllByRole('checkbox').forEach((checkbox) => fireEvent.click(checkbox))
   // 同じ要素が送信ボタンに変わると、ブラウザは「次へ進む」のクリックでそのまま受付を送信する。
   const nextButton = screen.getByRole('button', { name: /次へ進む/ })
   fireEvent.click(nextButton)
@@ -805,3 +828,25 @@ async function addCredential() {
   await waitFor(() => expect(button).toBeEnabled())
   fireEvent.click(button)
 }
+
+test('shows everything entered on the last step and lets the guest go back to fix it', async () => {
+  mockApi(defaultRoutes())
+  await renderConnected()
+  chooseCourse(1)
+  fillOwner()
+  next()
+  fillDog()
+  next()
+  screen.getAllByRole('checkbox').forEach((checkbox) => fireEvent.click(checkbox))
+  next()
+
+  expect(screen.getByRole('heading', { name: '入力内容の確認' })).toBeInTheDocument()
+  expect(screen.getByText('山田 花子')).toBeInTheDocument()
+  expect(screen.getByText('090-1234-5678')).toBeInTheDocument()
+  expect(screen.getByText('モカ')).toBeInTheDocument()
+  expect(screen.getByText('トイプードル / 5歳 / メス')).toBeInTheDocument()
+  expect(screen.getByText('4 / 4 項目 確認済み')).toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: 'お客さまを変更' }))
+  expect(screen.getByLabelText(/お名前 必須/)).toHaveValue('山田 花子')
+})
