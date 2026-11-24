@@ -50,15 +50,21 @@ const STEPS = [
   { short: 'コース', title: '利用コースを選ぶ', help: '一緒に利用する愛犬の頭数を選んでください。' },
   { short: 'お客さま', title: 'お客さま情報', help: '受付に必要な連絡先を入力してください。' },
   { short: '愛犬', title: '愛犬について', help: '本日利用する愛犬の情報を入力してください。' },
-  { short: '確認', title: 'ご利用前の確認', help: '安全にご利用いただくため、確認事項にご同意ください。' },
+  { short: '確認事項', title: 'ご利用前の確認', help: '安全にご利用いただくため、確認事項にご同意ください。' },
+  { short: '最終確認', title: '入力内容の確認', help: '内容にお間違いがなければ、受付してください。' },
 ] as const
+
+/** 確認事項・会員確認・証明書を扱う段階。会員候補の照会はここから始める。 */
+const RULES_STEP = 3
+/** 入力した内容を見直して送信する最後の段階。 */
+const REVIEW_STEP = STEPS.length - 1
 
 /** 受付コードの桁数。API 側の定義（src/pre_receptions.rs）と対。 */
 const PRE_RECEPTION_CODE_LEN = 6
 
 /**
- * Dog run self check-in: four steps, a receipt that fills in as the guest
- * types, and no storage until the API answers.
+ * Dog run self check-in: four input steps, one review step that shows
+ * everything entered before it is sent, and no storage until the API answers.
  *
  * コースの金額も確認事項の文言も入力の上下限も、この画面は持たない。
  * `GET /v1/reception-form` が唯一の定義元で、ここはそれを描くだけである。
@@ -228,10 +234,12 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     setSubmitError(null)
   }, [store?.id])
 
+  // 最終確認へ進んでも会員の確認結果は消さない。段階の番号ではなく「確認事項まで来たか」で見る。
+  const memberStepReached = currentStep >= RULES_STEP
   useEffect(() => {
     const controller = new AbortController()
     setMemberCandidates([]); setConfirmedCustomerId(''); setMemberLookupError(null)
-    if ((!preview && currentStep !== STEPS.length - 1) || !form?.receptionFields.some(field => (field.fieldKey === 'plan' || field.fieldKey === 'credential') && field.enabled) || !owner.phone.trim()) { setMemberLookupPending(false); return () => controller.abort() }
+    if ((!preview && !memberStepReached) || !form?.receptionFields.some(field => (field.fieldKey === 'plan' || field.fieldKey === 'credential') && field.enabled) || !owner.phone.trim()) { setMemberLookupPending(false); return () => controller.abort() }
     setMemberLookupPending(true)
     const nameKey = owner.name.replace(/\s/gu, '')
     const phoneKey = owner.phone.replace(/\D/gu, '')
@@ -244,7 +252,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
       }
     }).catch(cause => { if (!controller.signal.aborted) setMemberLookupError(cause instanceof Error ? cause.message : '会員候補を確認できません。') }).finally(() => { if (!controller.signal.aborted) setMemberLookupPending(false) })
     return () => controller.abort()
-  }, [preview, currentStep, form, owner.name, owner.phone, store?.id])
+  }, [preview, memberStepReached, form, owner.name, owner.phone, store?.id])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -282,12 +290,6 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
   const limits = form?.limits
   const course = form?.courses.find((entry) => entry.dogCount === dogCount)
   const totalAmount = course?.amount ?? 0
-  const ownerComplete = Boolean(limits) && validateOwner(owner, limits!, form ?? undefined) === null
-  const dogsComplete =
-    Boolean(limits) &&
-    dogCount !== null &&
-    dogs.length === dogCount &&
-    validateDogs(dogs, limits!, form ?? undefined) === null
   const fieldConsentItems = form?.fieldConsentItems?.filter((item) => item.active) ?? []
   const fieldConsentsComplete = fieldConsentItems.every((item) => !item.required || fieldConsents[item.consentKey] === true)
   const fieldConsentAnswers = () => fieldConsentItems.map((item) => ({
@@ -393,23 +395,36 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
         return
       }
     }
-    moveToStep(Math.min(currentStep + 1, STEPS.length - 1))
+    if (currentStep === RULES_STEP) {
+      const error = submitBlocker()
+      if (error) {
+        setStepError(error)
+        return
+      }
+    }
+    moveToStep(Math.min(currentStep + 1, REVIEW_STEP))
+  }
+
+  /** 受付を送れない理由。最終確認へ進む前と、送信の直前の両方で確かめる。 */
+  const submitBlocker = (): string | null => {
+    if (!limits) return null
+    if (readingPhotos.size > 0) return '写真の読み取りが終わるまでお待ちください。'
+    if (!credentialUpdatesValid) return '更新する証明書の情報を確認してください。'
+    if (!newCredentialsValid) return '証明書の有効期限を入力してください。写真から読み取った場合は、日付の確認も必要です。'
+    if (!credentialConfirmed) return '証明書を確認してください。登録がない場合は Field で登録してください。'
+    if (!subjectsConfirmed) return '愛犬の登録情報を確認し、それぞれ選択してください。'
+    if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) return '既存会員の候補を確認し、該当するお客さまを選択してください。'
+    const error = validateOwner(owner, limits, form ?? undefined) ?? validateDogs(dogs, limits, form ?? undefined)
+    if (error) return error
+    if (!allRulesConfirmed || !fieldConsentsComplete) return '確認事項にチェックが入っていません。「確認事項」へ戻ってご確認ください。'
+    return null
   }
 
   const submitReception = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!limits || dogCount === null) return
-    if (readingPhotos.size > 0) { setStepError('写真の読み取りが終わるまでお待ちください。'); return }
-    if (!credentialUpdatesValid) { setStepError("更新する証明書の情報を確認してください。"); return }
-    if (!newCredentialsValid) { setStepError('証明書の有効期限を入力してください。写真から読み取った場合は、日付の確認も必要です。'); return }
-    if (!credentialConfirmed) { setStepError('証明書を確認してください。登録がない場合は Field で登録してください。'); return }
-    if (!subjectsConfirmed) { setStepError("愛犬の登録情報を確認し、それぞれ選択してください。"); return }
-    if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setStepError('既存会員の候補を確認し、該当するお客さまを選択してください。'); return }
-    const error = validateOwner(owner, limits, form ?? undefined) ?? validateDogs(dogs, limits, form ?? undefined)
-    if (error || !allRulesConfirmed || !fieldConsentsComplete) {
-      setStepError(error ?? '未入力の項目があります。受付票を確認してください。')
-      return
-    }
+    const blocker = submitBlocker()
+    if (blocker) { setStepError(blocker); return }
     if (connection !== 'connected') {
       setSubmitError('受付サービスへ接続できません。再接続してからお試しください。')
       return
@@ -486,7 +501,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
 
   const closeCodeEntry = () => {
     if (onCancel) { onCancel(); return }
-    // 覗いた内容を受付票に残さない。次のお客さまの画面に前の人が出ないように。
+    // 覗いた内容を残さない。次のお客さまの画面に前の人が出ないように。
     setCodeEntryOpen(false)
     setCode('')
     setPreview(null)
@@ -499,7 +514,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     focusStep()
   }
 
-  /** 受付コードの中身を引き、受付票の側にも写す。 */
+  /** 受付コードの中身を引き、確認用の入力欄に写す。 */
   const lookUpCode = async (value = code) => {
     const entered = value.replace(/\D/g, '')
     if (entered.length !== PRE_RECEPTION_CODE_LEN) {
@@ -921,6 +936,53 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
       )
     }
 
+    if (currentStep === REVIEW_STEP) {
+      const credential = credentialOutcome()
+      const edit = (step: number, label: string) => (
+        <button type="button" className="review-edit" onClick={() => moveToStep(step)} aria-label={`${label}を変更`}>変更</button>
+      )
+      return (
+        <dl className="review-list">
+          <div>
+            <dt>ご利用コース</dt>
+            <dd><strong>{course?.title}</strong>{course && <span>{formatYen(totalAmount)} / 飲食割引券{formatYen(course.mealVoucherAmount)}付き</span>}</dd>
+            {edit(0, 'ご利用コース')}
+          </div>
+          <div>
+            <dt>お客さま</dt>
+            <dd>
+              <strong>{owner.name}</strong>
+              {owner.nameKana && <span>{owner.nameKana}</span>}
+              <span>{owner.phone}</span>
+              {owner.email && <span>{owner.email}</span>}
+              {addressSummary && <span>{addressSummary}</span>}
+            </dd>
+            {edit(1, 'お客さま')}
+          </div>
+          <div>
+            <dt>愛犬</dt>
+            <dd>
+              {dogs.map((dog, index) => (
+                <p key={index}>
+                  <strong>{dog.name}</strong>
+                  <span>{[dog.breed, dog.ageYears && `${dog.ageYears}歳`, dog.sex && formatSex(dog.sex)].filter(Boolean).join(' / ')}</span>
+                </p>
+              ))}
+            </dd>
+            {edit(2, '愛犬')}
+          </div>
+          <div>
+            <dt>ご利用前の確認</dt>
+            <dd>
+              <strong>{checkedCount} / {checkCount} 項目 確認済み</strong>
+              {credential && <span>{credential === 'confirmed' ? '証明書：確認済み' : credential === 'manual' ? '証明書：スタッフ確認待ち' : '証明書：未確認'}</span>}
+            </dd>
+            {edit(RULES_STEP, 'ご利用前の確認')}
+          </div>
+        </dl>
+      )
+    }
+
     return (
       <>
         {form.rules.length > 0 && <fieldset className="rules-list">
@@ -960,7 +1022,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
         <main className="form-column">
           <section className="page-intro">
             <div><p className="section-code">Self check-in / {businessDate}</p><h1>ドッグラン受付</h1></div>
-            <p>画面に沿って入力すると、受付票ができあがります。所要時間は約3分です。</p>
+            <p>画面に沿って入力し、最後に内容を確認して受付します。所要時間は約3分です。</p>
           </section>
 
           {!receipt && renderPendingStaff()}
@@ -991,16 +1053,17 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
               <div className="step-body">{renderCurrentStep()}</div>
               {stepError && <p className="step-error" role="alert">{stepError}</p>}
               {submitError && <><p className="step-error" role="alert">{submitError}</p><button type="button" className="retry-api" onClick={() => void loadForm()}>確認事項を読み直す</button></>}
-              {connection === 'error' && currentStep === STEPS.length - 1 && (
+              {connection === 'error' && currentStep === REVIEW_STEP && (
                 <button type="button" className="retry-api" onClick={retry}>受付サービスへ再接続する</button>
               )}
               <footer className="step-actions">
                 {currentStep > 0 ? <button type="button" className="back-button" onClick={() => moveToStep(currentStep - 1)}>戻る</button> : <span />}
                 {/* key を分けないと React が同じ要素を送信ボタンに作り替え、「次へ進む」のクリックがそのまま受付の送信になる。 */}
-                {currentStep < STEPS.length - 1 ? (
-                  <button key="next" type="button" className="primary-button" onClick={continueToNextStep}>次へ進む <span aria-hidden="true">→</span></button>
+                {currentStep < REVIEW_STEP ? (
+                  <button key="next" type="button" className="primary-button" onClick={continueToNextStep}
+                    disabled={currentStep === RULES_STEP && (memberLookupPending || !allRulesConfirmed || !fieldConsentsComplete)}>次へ進む <span aria-hidden="true">→</span></button>
                 ) : (
-                  <button key="submit" type="submit" className="primary-button" disabled={submitting || memberLookupPending || !allRulesConfirmed || !fieldConsentsComplete}>
+                  <button key="submit" type="submit" className="primary-button" disabled={submitting}>
                     {submitting ? '受付票を発行中…' : 'この内容で受付する'}<span aria-hidden="true">→</span>
                   </button>
                 )}
@@ -1010,54 +1073,29 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
           )}
         </main>
 
-        <aside className="receipt-column" aria-labelledby="receipt-title">
+        {receipt && <aside className="receipt-column" aria-labelledby="receipt-title">
           <div className="receipt-paper">
             <div className="receipt-notch" aria-hidden="true" />
             <header className="receipt-header">
-              <div><span>Day pass</span><h2 id="receipt-title">あなたの受付票</h2></div><strong>{businessDate}</strong>
+              <div><span>Day pass</span><h2 id="receipt-title">受付票</h2></div><strong>{businessDate}</strong>
             </header>
 
-            {receipt ? (
-              <div className="reception-complete" aria-live="polite">
-                <span className="complete-stamp">受付済</span>
-                <p>Reception number</p>
-                <strong>{receipt.receptionNumber}</strong>
-                <p className="complete-message">受付が完了しました。<br />この画面をスタッフへお見せください。</p>
-                <dl><div><dt>愛犬</dt><dd>{receipt.dogCount}頭</dd></div><div><dt>お会計</dt><dd>{formatYen(receipt.totalAmount)}</dd></div></dl>
-                {receiptCredential && <p className={`receipt-credential is-${receiptCredential}`} role="note">
-                  <strong>{receiptCredential === 'confirmed' ? '証明書：確認済み' : receiptCredential === 'manual' ? '証明書：スタッフ確認待ち' : '証明書：未確認'}</strong>
-                  {receiptCredential === 'confirmed' ? 'スタッフの確認は不要です。' : receiptCredential === 'manual' ? '手入力の証明書があります。スタッフが原本と照合してください。' : '証明書を確認せずに受け付けました。スタッフが証明書を確認してください。'}
-                </p>}
-                <button type="button" className="next-button" onClick={resetReception}>はじめの画面へ戻る</button>
-              </div>
-            ) : (
-              <div className="receipt-preview" aria-live="polite">
-                <div className="receipt-progress"><span>{codeEntryOpen ? '事前受付の内容' : '受付票を作成中'}</span><strong>{codeEntryOpen ? (preview ? '確認' : 'コード') : `${currentStep + 1} / ${STEPS.length}`}</strong></div>
-                <div className={`receipt-entry ${course ? 'is-filled' : ''}`}>
-                  <span className="receipt-entry-number">01</span>
-                  <div><small>ご利用コース</small><strong>{course ? course.title : '選択すると印字されます'}</strong><em>{course ? `${formatYen(totalAmount)} / 飲食割引券${formatYen(course.mealVoucherAmount)}付き` : '—'}</em></div>
-                  {course && currentStep > 0 && !codeEntryOpen && <button type="button" onClick={() => moveToStep(0)}>変更</button>}
-                </div>
-                <div className={`receipt-entry ${ownerComplete ? 'is-filled' : ''}`}>
-                  <span className="receipt-entry-number">02</span>
-                  <div><small>お客さま</small><strong>{owner.name.trim() || '入力待ち'}</strong><em>{owner.phone.trim() || '—'}</em>{addressSummary && <em>{addressSummary}</em>}</div>
-                  {ownerComplete && currentStep > 1 && !codeEntryOpen && <button type="button" onClick={() => moveToStep(1)}>変更</button>}
-                </div>
-                <div className={`receipt-entry ${dogsComplete ? 'is-filled' : ''}`}>
-                  <span className="receipt-entry-number">03</span>
-                  <div><small>愛犬</small><strong>{dogs.some((dog) => dog.name.trim()) ? dogs.map((dog) => dog.name || '未入力').join('・') : '入力待ち'}</strong><em>{dogs.some((dog) => dog.breed.trim()) ? dogs.map((dog) => dog.breed || '未入力').join('・') : '—'}</em></div>
-                  {dogsComplete && currentStep > 2 && !codeEntryOpen && <button type="button" onClick={() => moveToStep(2)}>変更</button>}
-                </div>
-                <div className={`receipt-entry ${allRulesConfirmed && fieldConsentsComplete ? 'is-filled' : ''}`}>
-                  <span className="receipt-entry-number">04</span>
-                  <div><small>ご利用前の確認</small><strong>{checkedCount} / {checkCount} 項目 確認済み</strong><em>{allRulesConfirmed && fieldConsentsComplete ? '受付の準備ができました' : 'すべての項目をご確認ください'}</em></div>
-                </div>
-              </div>
-            )}
+            <div className="reception-complete" aria-live="polite">
+              <span className="complete-stamp">受付済</span>
+              <p>Reception number</p>
+              <strong>{receipt.receptionNumber}</strong>
+              <p className="complete-message">受付が完了しました。<br />この画面をスタッフへお見せください。</p>
+              <dl><div><dt>愛犬</dt><dd>{receipt.dogCount}頭</dd></div><div><dt>お会計</dt><dd>{formatYen(receipt.totalAmount)}</dd></div></dl>
+              {receiptCredential && <p className={`receipt-credential is-${receiptCredential}`} role="note">
+                <strong>{receiptCredential === 'confirmed' ? '証明書：確認済み' : receiptCredential === 'manual' ? '証明書：スタッフ確認待ち' : '証明書：未確認'}</strong>
+                {receiptCredential === 'confirmed' ? 'スタッフの確認は不要です。' : receiptCredential === 'manual' ? '手入力の証明書があります。スタッフが原本と照合してください。' : '証明書を確認せずに受け付けました。スタッフが証明書を確認してください。'}
+              </p>}
+              <button type="button" className="next-button" onClick={resetReception}>はじめの画面へ戻る</button>
+            </div>
 
             <footer className="receipt-footer"><span>{store?.name}</span><span>Field Cafe / Self check-in</span></footer>
           </div>
-        </aside>
+        </aside>}
       </form>
     </div>
   )
