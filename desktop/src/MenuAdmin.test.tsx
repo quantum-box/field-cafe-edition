@@ -75,7 +75,7 @@ test('adds a menu item through the API and lists it', async () => {
   expect(body.optionGroups).toBeUndefined()
 })
 
-test('registers sizes and toppings with the item', async () => {
+test('registers HOT and ICE alongside existing choices', async () => {
   const fetchMock = mockApi([
     [/\/v1\/menu\/items$/, (_url, init) =>
       init?.method === 'POST' ? json(item({ id: 'prod_new', name: 'カフェラテ' }), 201) : json({ items: [] })],
@@ -93,6 +93,9 @@ test('registers sizes and toppings with the item', async () => {
   fireEvent.click(screen.getByRole('button', { name: '選択肢を追加' }))
   fireEvent.change(screen.getByLabelText('ミルクの選択肢2の名前'), { target: { value: 'オーツミルク' } })
   fireEvent.change(screen.getByLabelText('ミルクの選択肢2の差額'), { target: { value: '80' } })
+  const addTemperature = screen.getByRole('button', { name: 'HOT / ICE を追加' })
+  fireEvent.click(addTemperature)
+  expect(addTemperature).toBeDisabled()
 
   fireEvent.click(screen.getByRole('button', { name: 'メニューに追加する' }))
   await waitFor(() =>
@@ -108,6 +111,17 @@ test('registers sizes and toppings with the item', async () => {
       options: [
         { name: '牛乳', priceDelta: 0 },
         { name: 'オーツミルク', priceDelta: 80 },
+      ],
+    },
+    {
+      name: '温度',
+      selectionType: 'single',
+      required: true,
+      minSelect: 1,
+      maxSelect: 1,
+      options: [
+        { name: 'HOT', priceDelta: 0 },
+        { name: 'ICE', priceDelta: 0 },
       ],
     },
   ])

@@ -21,6 +21,11 @@ private final class SheetListController: UITableViewController, UISearchResultsU
 {
     let model = MenuTableModel()
     var onClose: (() -> Void)?
+    var onConfirm: (() -> Void)?
+    var actionTitle = "" { didSet { if isViewLoaded { applyActions() } } }
+    var actionEnabled = false {
+        didSet { if !actionTitle.isEmpty { navigationItem.rightBarButtonItem?.isEnabled = actionEnabled } }
+    }
     private var allSections: [MenuSection] = []
     private let search = UISearchController(searchResultsController: nil)
     /// 検索欄の「例」の文字。空なら検索欄を出さない。
@@ -92,9 +97,23 @@ private final class SheetListController: UITableViewController, UISearchResultsU
         }
         definesPresentationContext = true
         applySearch()
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
+        applyActions()
+    }
+
+    private func applyActions() {
+        let close = UIBarButtonItem(
             systemItem: .close,
             primaryAction: UIAction { [weak self] _ in self?.onClose?() })
+        guard !actionTitle.isEmpty else {
+            navigationItem.leftBarButtonItem = nil
+            navigationItem.rightBarButtonItem = close
+            return
+        }
+        let action = UIBarButtonItem(title: actionTitle, style: .done, target: nil, action: nil)
+        action.primaryAction = UIAction { [weak self] _ in self?.onConfirm?() }
+        action.isEnabled = actionEnabled
+        navigationItem.leftBarButtonItem = close
+        navigationItem.rightBarButtonItem = action
     }
 }
 
@@ -104,6 +123,8 @@ public final class FieldSheetView: WhiskerUI<UIView>, UIAdaptivePresentationCont
     private var sheetTitle = ""
     private var sectionsJSON = "[]"
     private var searchPlaceholder = ""
+    private var actionTitle = ""
+    private var actionEnabled = false
     private weak var presented: UINavigationController?
     private weak var list: SheetListController?
 
@@ -138,6 +159,16 @@ public final class FieldSheetView: WhiskerUI<UIView>, UIAdaptivePresentationCont
         list?.searchPlaceholder = placeholder
     }
 
+    func setAction(_ text: String) {
+        actionTitle = text
+        list?.actionTitle = text
+    }
+
+    func setActionEnabled(_ enabled: Bool) {
+        actionEnabled = enabled
+        list?.actionEnabled = enabled
+    }
+
     private func sync() {
         if isOpen { show() } else { close(animated: true) }
     }
@@ -149,6 +180,12 @@ public final class FieldSheetView: WhiskerUI<UIView>, UIAdaptivePresentationCont
         let list = SheetListController()
         list.title = sheetTitle
         list.searchPlaceholder = searchPlaceholder
+        list.actionTitle = actionTitle
+        list.actionEnabled = actionEnabled
+        list.onConfirm = { [weak self] in
+            guard let self else { return }
+            WhiskerCustomEvent.dispatch(from: self, name: "select", params: ["key": "__confirm"])
+        }
         list.setSections(sectionsJSON)
         list.model.onSelect = { [weak self] key in
             guard let self else { return }
@@ -161,7 +198,7 @@ public final class FieldSheetView: WhiskerUI<UIView>, UIAdaptivePresentationCont
         }
         let nav = UINavigationController(rootViewController: list)
         if let sheet = nav.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
+            sheet.detents = actionTitle.isEmpty ? [.medium(), .large()] : [.large()]
             sheet.prefersGrabberVisible = true
         }
         nav.presentationController?.delegate = self

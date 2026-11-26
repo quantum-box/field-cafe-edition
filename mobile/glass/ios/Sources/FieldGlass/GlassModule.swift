@@ -57,9 +57,6 @@ public final class GlassModule: Module {
                 Events("select", "search", "refresh")
             }
             View("field-glass:Sheet", FieldSheetView.self) {
-                Prop("open") { (view: FieldSheetView, value: WhiskerValue) in
-                    view.setOpen(value.asBool ?? (value.asString == "true"))
-                }
                 Prop("title") { (view: FieldSheetView, value: WhiskerValue) in
                     view.setTitle(value.asString ?? "")
                 }
@@ -68,6 +65,15 @@ public final class GlassModule: Module {
                 }
                 Prop("search") { (view: FieldSheetView, value: WhiskerValue) in
                     view.setSearch(value.asString ?? "")
+                }
+                Prop("action") { (view: FieldSheetView, value: WhiskerValue) in
+                    view.setAction(value.asString ?? "")
+                }
+                Prop("action-enabled") { (view: FieldSheetView, value: WhiskerValue) in
+                    view.setActionEnabled(value.asBool ?? (value.asString == "true"))
+                }
+                Prop("open") { (view: FieldSheetView, value: WhiskerValue) in
+                    view.setOpen(value.asBool ?? (value.asString == "true"))
                 }
                 Events("select", "dismiss")
             }

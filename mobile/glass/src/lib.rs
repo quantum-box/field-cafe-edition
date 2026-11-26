@@ -420,6 +420,8 @@ pub fn native_sheet(
     title: Signal<String>,
     sections: Signal<String>,
     search: Signal<String>,
+    action: Signal<String>,
+    action_enabled: Signal<bool>,
     style: Style,
     on_select: MenuSelectEvent,
     on_dismiss: (),
@@ -441,15 +443,21 @@ pub fn sheet(
     title: Signal<String>,
     sections: Signal<String>,
     search: Signal<String>,
+    #[prop(default = String::new().into())]
+    action: Signal<String>,
+    #[prop(default = false.into())]
+    action_enabled: Signal<bool>,
     on_select: Callback<String>,
     on_dismiss: Callback<()>,
 ) -> Element {
     use whisker::css::PositionKind;
     NativeSheet::builder()
-        .open(open)
         .title(title)
         .sections(sections)
         .search(search)
+        .action(action)
+        .action_enabled(action_enabled)
+        .open(open)
         .style(css!(position: PositionKind::Absolute, width: px(0), height: px(0)))
         .on_select(move |e: MenuSelectEvent| on_select.run(e.detail.key))
         .on_dismiss(move || on_dismiss.run(()))

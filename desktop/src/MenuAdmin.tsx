@@ -63,6 +63,8 @@ const NEW_GROUP: OptionGroupInput = {
   options: [{ name: '', priceDelta: 0 }],
 }
 
+const TEMPERATURE_GROUP_NAME = '温度'
+
 /** Keep ERP IDs and fields that the editor does not change. */
 function draftGroups(groups: EditableOptionGroup[]): OptionGroupInput[] {
   return groups.map((group) => ({
@@ -606,6 +608,24 @@ export default function MenuAdmin() {
             onClick={() => updateGroups((groups) => [...groups, { ...NEW_GROUP, options: [...NEW_GROUP.options] }])}
           >
             選択肢のグループを追加
+          </button>
+          <button
+            type="button"
+            className="retry-api option-add-group"
+            disabled={draft.optionGroups.some((group) => group.name.trim() === TEMPERATURE_GROUP_NAME)}
+            onClick={() => updateGroups((groups) => [...groups, {
+              name: TEMPERATURE_GROUP_NAME,
+              selectionType: 'single',
+              required: true,
+              minSelect: 1,
+              maxSelect: 1,
+              options: [
+                { name: 'HOT', priceDelta: 0 },
+                { name: 'ICE', priceDelta: 0 },
+              ],
+            }])}
+          >
+            HOT / ICE を追加
           </button>
         </fieldset>
 

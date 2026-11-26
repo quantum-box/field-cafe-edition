@@ -218,6 +218,14 @@ pub fn fetch_menu(token: &str, tenant: &Tenant) -> Result<Value, String> {
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+pub fn fetch_product_selections(token: &str, tenant: &Tenant, id: &str) -> Result<Value, String> {
+    cafe_request("GET", &format!("/v1/menu/selections/{id}"), token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 /// メニューを 1 件足す・直す（desktop の MenuAdmin と同じ POST /v1/menu/items、
 /// PATCH /v1/menu/items/{id}）。保存したあとの 1 件が返る。
 pub fn save_menu_item(

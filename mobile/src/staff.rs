@@ -3,7 +3,7 @@
 //! - 注文入力：メニューを押してカートに入れ、「決定」で開くダイアログに
 //!   テーブル番号とメモを入れて注文を出す。
 //!   上の検索欄とカテゴリのチップで、目当ての商品まで絞り込める
-//!   （desktop の OrderPad をスマホ向けに絞ったもの。サイズやトッピングの選択はまだ無い）。
+//!   （desktop の OrderPad をスマホ向けに絞ったもの）。
 //! - 注文ボード：進行中の注文を 5 秒ごとに読み直し、ボタン 1 つで次の段階へ進める
 //!   （desktop の OrderQueue と同じ。開きっぱなしで使う）。
 
@@ -72,6 +72,77 @@ struct MenuEntry {
     orderable: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct CartLine {
+    product_id: String,
+    quantity: u32,
+    unit_price: i64,
+    variant_id: Option<String>,
+    option_ids: Vec<String>,
+    choice_names: Vec<String>,
+}
+
+fn add_cart_line(cart: &mut Vec<CartLine>, line: CartLine) {
+    if let Some(existing) = cart.iter_mut().find(|existing| {
+        existing.product_id == line.product_id
+            && existing.variant_id == line.variant_id
+            && existing.option_ids == line.option_ids
+    }) {
+        existing.quantity += 1;
+        existing.unit_price = line.unit_price;
+        existing.choice_names = line.choice_names;
+    } else {
+        cart.push(line);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Choice {
+    id: String,
+    name: String,
+    price_delta: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChoiceGroup {
+    id: String,
+    name: String,
+    selection_type: String,
+    required: bool,
+    min_select: usize,
+    max_select: usize,
+    options: Vec<Choice>,
+}
+
+impl ChoiceGroup {
+    fn minimum(&self) -> usize {
+        self.min_select.max(usize::from(self.required))
+    }
+
+    fn toggle(&self, selected: &mut Vec<String>, id: &str) {
+        let single = self.selection_type == "single";
+        if let Some(index) = selected.iter().position(|choice| choice == id) {
+            if !single || self.minimum() == 0 {
+                selected.remove(index);
+            }
+        } else if single {
+            selected.clear();
+            selected.push(id.to_owned());
+        } else if self.max_select == 0 || selected.len() < self.max_select {
+            selected.push(id.to_owned());
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProductSelections {
+    variants: Vec<Choice>,
+    option_groups: Vec<ChoiceGroup>,
+}
+
 /// メモの長さの上限（サーバの備考の上限 MAX_NOTE_CHARS と同じ）。
 const MAX_MEMO_CHARS: u32 = 200;
 
@@ -80,7 +151,7 @@ const MAX_MEMO_CHARS: u32 = 200;
 /// （注文ボードと伝票では、それぞれの品目の下に出る）。
 fn order_body(
     session_id: &str,
-    cart: &[(String, u32)],
+    cart: &[CartLine],
     table: &str,
     memo: &str,
     visit: Option<&str>,
@@ -90,8 +161,14 @@ fn order_body(
     let memo = memo.trim();
     let items: Vec<Value> = cart
         .iter()
-        .map(|(id, quantity)| {
-            let mut line = json!({ "productId": id, "quantity": quantity });
+        .map(|item| {
+            let mut line = json!({ "productId": item.product_id, "quantity": item.quantity });
+            if let Some(id) = &item.variant_id {
+                line["variantId"] = json!(id);
+            }
+            if !item.option_ids.is_empty() {
+                line["optionIds"] = json!(item.option_ids);
+            }
             if !memo.is_empty() {
                 line["note"] = json!(memo);
             }
@@ -213,11 +290,16 @@ fn guest_row(gender: usize, guests: RwSignal<GuestTally>) -> Element {
 /// 送信の前に見せる注文の中身。「商品名 × 個数」を 1 行ずつ、入れた順に並べる。
 /// お客さんに読み上げて確かめるので、多くても省略せずに全部出す
 /// （画面に収まらない分はスクロールで見る）。
-fn cart_summary(menu: &[MenuEntry], cart: &[(String, u32)]) -> String {
+fn cart_summary(menu: &[MenuEntry], cart: &[CartLine]) -> String {
     cart.iter()
-        .map(|(id, quantity)| {
-            let name = menu.iter().find(|m| m.id == *id).map_or("（不明な商品）", |m| m.name.as_str());
-            format!("{name} × {quantity}")
+        .map(|line| {
+            let name = menu.iter().find(|m| m.id == line.product_id).map_or("（不明な商品）", |m| m.name.as_str());
+            let quantity = line.quantity;
+            if line.choice_names.is_empty() {
+                format!("{name} × {quantity}")
+            } else {
+                format!("{name}（{}） × {quantity}", line.choice_names.join("・"))
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -345,12 +427,207 @@ pub(crate) fn chip_text_style(selected: bool) -> Css {
 }
 
 #[component]
+fn option_picker(
+    entry: MenuEntry,
+    selections: ProductSelections,
+    on_add: Callback<CartLine>,
+    on_close: Callback<()>,
+) -> Element {
+    let entry = entry.clone();
+    let selections = selections.clone();
+    let has_variants = !selections.variants.is_empty();
+    let mut groups = selections.option_groups;
+    if has_variants {
+        groups.insert(0, ChoiceGroup {
+            id: String::new(),
+            name: "サイズ・種類".into(),
+            selection_type: "single".into(),
+            required: true,
+            min_select: 1,
+            max_select: 1,
+            options: selections.variants,
+        });
+    }
+    let selected = signal(vec![Vec::<String>::new(); groups.len()]);
+    let groups = Arc::new(groups);
+    let for_rows = groups.clone();
+    let for_confirm = groups.clone();
+    let for_validation = groups.clone();
+    let complete = computed(move || selected.with(|ids| {
+        for_validation.iter().zip(ids).all(|(group, choices)| {
+            choices.len() >= group.minimum()
+        })
+    }));
+    let confirm = move || {
+        if !complete.get_untracked() {
+            return;
+        }
+        let ids = selected.get_untracked();
+        let mut line = CartLine {
+            product_id: entry.id.clone(),
+            quantity: 1,
+            unit_price: entry.price,
+            ..CartLine::default()
+        };
+        for (index, (group, ids)) in for_confirm.iter().zip(ids).enumerate() {
+            for choice in group.options.iter().filter(|choice| ids.contains(&choice.id)) {
+                if has_variants && index == 0 {
+                    line.variant_id = Some(choice.id.clone());
+                } else {
+                    line.option_ids.push(choice.id.clone());
+                }
+                line.choice_names.push(choice.name.clone());
+                line.unit_price += choice.price_delta;
+            }
+        }
+        line.unit_price = line.unit_price.max(0);
+        on_add.run(line);
+    };
+
+    #[cfg(target_os = "ios")]
+    {
+        let title = entry.name.clone();
+        let sections = computed(move || selected.with(|ids| {
+            let sections: Vec<Value> = for_rows.iter().zip(ids).enumerate().map(|(index, (group, selected))| {
+                let title = if group.minimum() > 0 {
+                    format!("{}（必須）", group.name)
+                } else {
+                    group.name.clone()
+                };
+                let rows: Vec<Value> = group.options.iter().enumerate().map(|(option_index, choice)| {
+                    let subtitle = match choice.price_delta {
+                        0 => String::new(),
+                        delta if delta > 0 => format!("+{}", yen(delta)),
+                        delta => yen(delta),
+                    };
+                    json!({
+                        "key": format!("{index}:{option_index}"),
+                        "title": choice.name,
+                        "subtitle": subtitle,
+                        "accessory": if selected.contains(&choice.id) { "check" } else { "none" },
+                    })
+                }).collect();
+                json!({ "title": title, "rows": rows })
+            }).collect();
+            Value::Array(sections).to_string()
+        }));
+        render! {
+            SystemSheet(
+                open: computed(|| true),
+                title: computed(move || title.clone()),
+                sections: sections,
+                search: computed(String::new),
+                action: computed(|| "追加".to_owned()),
+                action_enabled: complete,
+                on_select: move |key: String| {
+                    if key == "__confirm" {
+                        confirm();
+                    } else if let Some((group, option)) = key.split_once(':')
+                        && let (Ok(group_index), Ok(option_index)) = (group.parse::<usize>(), option.parse::<usize>())
+                        && let Some(group) = groups.get(group_index)
+                        && let Some(choice) = group.options.get(option_index)
+                    {
+                        selected.update(|ids| group.toggle(&mut ids[group_index], &choice.id));
+                    }
+                },
+                on_dismiss: on_close,
+            )
+        }
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    render! {
+        View(
+            style: css!(
+                position: PositionKind::Absolute,
+                top: px(0), bottom: px(0), left: px(0), right: px(0),
+                background_color: Color::rgba(0, 0, 0, 0.4),
+                padding: (px(72), px(24)),
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+            ).z_index(20),
+            on_tap_catch: |_| {},
+        ) {
+            View(style: css!(
+                background_color: hex(FILL),
+                border_radius: px(24),
+                padding: px(16),
+                gap: px(12),
+                min_height: px(0),
+                flex_shrink: 1.0,
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+            )) {
+                Text(value: entry.name, style: css!(color: hex(LABEL), font_size: px(20)))
+                ScrollView(style: css!(flex_shrink: 1.0, min_height: px(0))) {
+                    View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(10))) {
+                        ForEach(
+                            each: move || for_rows.iter().cloned().enumerate().collect::<Vec<_>>(),
+                            key: |row: &(usize, ChoiceGroup)| row.1.id.clone(),
+                            children: move |row: ReadSignal<(usize, ChoiceGroup)>| {
+                                let (index, group) = row.get_untracked();
+                                let for_toggle = group.clone();
+                                let title = if group.minimum() > 0 { format!("{}（必須）", group.name) } else { group.name };
+                                render! {
+                                    View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(6))) {
+                                        Text(value: title, style: css!(color: hex(LABEL), font_size: px(16)))
+                                        ForEach(
+                                            each: move || group.options.clone(),
+                                            key: |choice: &Choice| choice.id.clone(),
+                                            children: move |choice: ReadSignal<Choice>| {
+                                                let group = for_toggle.clone();
+                                                let choice = choice.get_untracked();
+                                                let id = choice.id;
+                                                let for_selected = id.clone();
+                                                let active = computed(move || selected.with(|ids| ids[index].contains(&for_selected)));
+                                                let label = match choice.price_delta {
+                                                    0 => choice.name,
+                                                    delta if delta > 0 => format!("{} +{}", choice.name, yen(delta)),
+                                                    delta => format!("{} {}", choice.name, yen(delta)),
+                                                };
+                                                render! {
+                                                    View(
+                                                        style: computed(move || chip_style(active.get())),
+                                                        on_tap: move |_| selected.update(|ids| {
+                                                            group.toggle(&mut ids[index], &id);
+                                                    }),
+                                                    ) {
+                                                        Text(value: label, style: computed(move || chip_text_style(active.get())))
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+                View(
+                    style: computed(move || button_style(TINT, complete.get())),
+                    on_tap: move |_| confirm(),
+                ) {
+                    Text(value: "追加する", style: button_text_style())
+                }
+                View(
+                    style: chip_style(false),
+                    on_tap: move |_| on_close.call(),
+                ) {
+                    Text(value: "キャンセル", style: chip_text_style(false))
+                }
+            }
+        }
+    }
+}
+
+#[component]
 pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> Element {
     let menu = signal(Vec::<MenuEntry>::new());
     let loading = signal(true);
     let error = signal(String::new());
-    // (商品 ID, 個数)。入れた順に並べる。
-    let cart = signal(Vec::<(String, u32)>::new());
+    let cart = signal(Vec::<CartLine>::new());
+    let choosing = signal(None::<(MenuEntry, ProductSelections)>);
+    let loading_choices = signal(false);
     let table = signal(String::new());
     let memo = signal(String::new());
     // 来店区分（新規／既存）と客層。どちらも任意で、ダイアログで入れる。
@@ -423,37 +700,50 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
         });
     }
 
-    let add = move |id: String| {
+    let append = move |line: CartLine| {
         placed.set(String::new());
-        cart.update(|cart| match cart.iter_mut().find(|(i, _)| *i == id) {
-            Some((_, n)) => *n += 1,
-            None => cart.push((id, 1)),
+        cart.update(|cart| add_cart_line(cart, line));
+    };
+    let add = move |entry: MenuEntry| {
+        if loading_choices.get_untracked() || choosing.get_untracked().is_some() {
+            return;
+        }
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        let id = entry.id.clone();
+        loading_choices.set(true);
+        error.set(String::new());
+        spawn_local(async move {
+            let result = authed(token, move |access| {
+                let body = api::fetch_product_selections(access, &current, &id)?;
+                serde_json::from_value::<ProductSelections>(body)
+                    .map_err(|e| format!("商品の選択肢を読み込めません: {e}"))
+            }).await;
+            loading_choices.set(false);
+            match result {
+                Ok(selections) if selections.variants.is_empty() && selections.option_groups.is_empty() => {
+                    append(CartLine { product_id: entry.id, quantity: 1, unit_price: entry.price, ..CartLine::default() });
+                }
+                Ok(selections) => choosing.set(Some((entry, selections))),
+                Err(message) => error.set(message),
+            }
         });
     };
     let remove = move |id: String| {
         cart.update(|cart| {
-            if let Some(pos) = cart.iter().position(|(i, _)| *i == id) {
-                if cart[pos].1 > 1 {
-                    cart[pos].1 -= 1;
+            if let Some(pos) = cart.iter().rposition(|line| line.product_id == id) {
+                if cart[pos].quantity > 1 {
+                    cart[pos].quantity -= 1;
                 } else {
                     cart.remove(pos);
                 }
             }
         });
     };
-    let total = computed(move || {
-        menu.with(|menu| {
-            cart.get()
-                .iter()
-                .map(|(id, n)| {
-                    menu.iter()
-                        .find(|m| m.id == *id)
-                        .map_or(0, |m| m.price * i64::from(*n))
-                })
-                .sum::<i64>()
-        })
-    });
-    let count = computed(move || cart.get().iter().map(|(_, n)| *n).sum::<u32>());
+    let total = computed(move || cart.with(|lines| lines.iter()
+        .map(|line| line.unit_price * i64::from(line.quantity)).sum::<i64>()));
+    let count = computed(move || cart.with(|lines| lines.iter().map(|line| line.quantity).sum::<u32>()));
 
     let submit = move || {
         if busy.get_untracked() || cart.with_untracked(Vec::is_empty) {
@@ -493,7 +783,7 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
     };
 
     let open_dialog = move || {
-        if cart.with_untracked(Vec::is_empty) {
+        if loading_choices.get_untracked() || cart.with_untracked(Vec::is_empty) {
             return;
         }
         search_input.blur();
@@ -692,11 +982,11 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                                 },
                                 Some(entry) => {
                                     let id = entry.id.clone();
-                                    let id_for_add = id.clone();
+                                    let entry_for_add = entry.clone();
                                     let id_for_remove = signal(id.clone());
                                     let orderable = entry.orderable;
                                     let qty = computed(move || {
-                                        cart.get().iter().find(|(i, _)| *i == id).map_or(0, |(_, n)| *n)
+                                        cart.with(|lines| lines.iter().filter(|line| line.product_id == id).map(|line| line.quantity).sum::<u32>())
                                     });
                                     let name = entry.name.clone();
                                     let price = if orderable { yen(entry.price) } else { "在庫切れ".to_owned() };
@@ -711,7 +1001,7 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                                                 opacity: if orderable { 1.0 } else { 0.4 },
                                             )
                                             .border_bottom(hairline()),
-                                            on_tap: move |_| if orderable { add(id_for_add.clone()) },
+                                            on_tap: move |_| if orderable { add(entry_for_add.clone()) },
                                         ) {
                                             View(
                                                 style: css!(
@@ -818,6 +1108,22 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                         Text(value: "決定", style: button_text_style())
                     }
                 }
+            }
+            Show(when: move || loading_choices.get()) {
+                View(style: css!(position: PositionKind::Absolute, top: px(0), left: px(16), right: px(16)).z_index(10)) {
+                    Notice(message: "選択肢を読み込んでいます…")
+                }
+            }
+            Show(when: move || choosing.get().is_some()) {
+                OptionPicker(
+                    entry: choosing.get_untracked().expect("open picker").0,
+                    selections: choosing.get_untracked().expect("open picker").1,
+                    on_add: move |line: CartLine| {
+                        append(line);
+                        choosing.set(None);
+                    },
+                    on_close: move |_| choosing.set(None),
+                )
             }
             // 「決定」のあとのダイアログ。画面の上寄りに出し、キーボードが出ている間は
             // その上までの高さに収める。足りない分は品目の一覧を縮めてスクロールさせる。
@@ -1801,9 +2107,13 @@ mod tests {
         assert_eq!(category_names(&menu), ["デザート", "ドリンク", "期間限定", "その他"]);
     }
 
+    fn test_line(id: &str, quantity: u32) -> CartLine {
+        CartLine { product_id: id.into(), quantity, ..CartLine::default() }
+    }
+
     #[test]
     fn order_body_carries_table_and_memo() {
-        let cart = vec![("p1".to_owned(), 2), ("p2".to_owned(), 1)];
+        let cart = vec![test_line("p1", 2), test_line("p2", 1)];
         let body = order_body("s", &cart, " 12 ", " 氷少なめ ", None, &GuestTally::default());
         assert_eq!(body["fulfillmentMethod"], "dine_in");
         assert_eq!(body["tableNumber"], "12");
@@ -1819,11 +2129,49 @@ mod tests {
     }
 
     #[test]
+    fn required_temperature_switches_between_hot_and_ice() {
+        let group = ChoiceGroup {
+            id: "temperature".into(),
+            name: "温度".into(),
+            selection_type: "single".into(),
+            required: true,
+            min_select: 1,
+            max_select: 1,
+            options: Vec::new(),
+        };
+        let mut selected = Vec::new();
+        assert!(selected.len() < group.minimum());
+        group.toggle(&mut selected, "hot");
+        group.toggle(&mut selected, "ice");
+        group.toggle(&mut selected, "ice");
+        assert_eq!(selected, ["ice"]);
+    }
+
+    #[test]
+    fn temperature_choices_are_sent_as_separate_lines() {
+        let mut cart = Vec::new();
+        for temperature in ["HOT", "ICE", "HOT"] {
+            add_cart_line(&mut cart, CartLine {
+                option_ids: vec![format!("opt_{temperature}")],
+                choice_names: vec![temperature.into()],
+                ..test_line("2", 1)
+            });
+        }
+
+        assert_eq!(cart_summary(&menu(), &cart), "抹茶ラテ（HOT） × 2\n抹茶ラテ（ICE） × 1");
+        let body = order_body("s", &cart, "", "", None, &GuestTally::default());
+        assert_eq!(body["items"], json!([
+            { "productId": "2", "quantity": 2, "optionIds": ["opt_HOT"] },
+            { "productId": "2", "quantity": 1, "optionIds": ["opt_ICE"] },
+        ]));
+    }
+
+    #[test]
     fn cart_summary_lists_every_item() {
-        let cart = vec![("2".to_owned(), 2), ("3".to_owned(), 1)];
+        let cart = vec![test_line("2", 2), test_line("3", 1)];
         assert_eq!(cart_summary(&menu(), &cart), "抹茶ラテ × 2\nパンケーキ × 1");
 
-        let many: Vec<(String, u32)> = (0..7).map(|i| (format!("x{i}"), 1)).collect();
+        let many: Vec<CartLine> = (0..7).map(|i| test_line(&format!("x{i}"), 1)).collect();
         let summary = cart_summary(&menu(), &many);
         assert_eq!(summary.lines().count(), 7);
     }
@@ -1887,7 +2235,7 @@ mod tests {
 
     #[test]
     fn order_body_carries_visit_type_and_guests_only_when_entered() {
-        let cart = vec![("p1".to_owned(), 1)];
+        let cart = vec![test_line("p1", 1)];
         let empty = order_body("s", &cart, "", "", None, &GuestTally::default());
         assert!(empty.get("visitType").is_none());
         assert!(empty.get("guestCounts").is_none());
