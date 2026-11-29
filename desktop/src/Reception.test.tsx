@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import Reception from './Reception'
 import { currentStore, selectStore } from './auth/session'
@@ -60,15 +60,12 @@ test('will not advance until a course is chosen', async () => {
   expect(screen.getByRole('alert')).toHaveTextContent('愛犬の頭数を選んでください')
 })
 
-test('Enter in a field does not submit the reception, only the button does', async () => {
+test('input fields cannot submit the reception through a native form', async () => {
   mockApi(defaultRoutes())
   await renderConnected()
 
   chooseCourse(1)
-  const name = screen.getByLabelText(/お名前 必須/)
-  // fireEvent は、既定の動作が止められたときに false を返す。
-  expect(fireEvent.keyDown(name, { key: 'Enter' })).toBe(false)
-  expect(fireEvent.keyDown(name, { key: 'a' })).toBe(true)
+  expect(screen.getByLabelText<HTMLInputElement>(/お名前 必須/).form).toBeNull()
 })
 
 test('names the owner field that is still missing', async () => {
@@ -660,8 +657,9 @@ test('asks breed, age and the checks once when Field also defines them, and offe
   expect(sent.dogs[0].customFields).toEqual({ breed: '柴犬', age: 3 })
 })
 
-test('the button that moves to the last step is not the one that submits the reception', async () => {
-  mockApi(defaultRoutes())
+test('registers only when the last step’s confirmation button is pressed', async () => {
+  const register = vi.fn(() => json({ ...RECEPTION, status: 'accepted' }, 201))
+  mockApi([[/\/v1\/receptions$/, register], ...defaultRoutes()])
   await renderConnected()
   chooseCourse(1)
   fillOwner()
@@ -669,11 +667,20 @@ test('the button that moves to the last step is not the one that submits the rec
   fillDog()
   next()
   screen.getAllByRole('checkbox').forEach((checkbox) => fireEvent.click(checkbox))
-  // 同じ要素が送信ボタンに変わると、ブラウザは「次へ進む」のクリックでそのまま受付を送信する。
   const nextButton = screen.getByRole('button', { name: /次へ進む/ })
   fireEvent.click(nextButton)
-  expect(screen.getByRole('button', { name: /この内容で受付する/ })).toBeInTheDocument()
   expect(nextButton).not.toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: '入力内容の確認' })).toBeInTheDocument()
+  expect(register).not.toHaveBeenCalled()
+
+  const confirmButton = screen.getByRole<HTMLButtonElement>('button', { name: /この内容で受付する/ })
+  await act(async () => { confirmButton.form?.requestSubmit() })
+  expect(register).not.toHaveBeenCalled()
+  expect(screen.queryByRole('heading', { name: '受付票' })).not.toBeInTheDocument()
+
+  fireEvent.click(confirmButton)
+  expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
+  expect(register).toHaveBeenCalledTimes(1)
 })
 
 const postalResult = (address1 = '千代田') => ({ postalCode: '1000001', state: '東京都', city: '千代田区', address1 })

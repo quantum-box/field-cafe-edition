@@ -7,7 +7,7 @@ import {
   keepDogLabel, receptionAmount, receptionCourse, receptionDogCount, receptionFieldLabel, receptionRule, receptionTranslator,
   type ReceptionLocale,
 } from '../../shared/reception-language'
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   confirmPreReception,
   stageStaffReception,
@@ -42,14 +42,6 @@ import {
 import { HEALTH_POLL_INTERVAL_MS, type ConnectionState } from './connection'
 import { lookupPostalAddress, normalizePostalCode, type PostalAddress } from './postalAddress'
 import { useCurrentStore } from './auth/useCurrentStore'
-
-/**
- * 入力欄で Enter を押しても受付を送信させない（日本語変換の確定の Enter を含む）。
- * 送信はボタンを押したときだけ。ボタンにフォーカスがあるときの Enter は止めない。
- */
-function blockEnterSubmit(event: KeyboardEvent<HTMLFormElement>) {
-  if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault()
-}
 
 const STEPS = [
   { short: 'コース', title: '利用コースを選ぶ', help: '一緒に利用する愛犬の頭数を選んでください。' },
@@ -521,9 +513,8 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
     return null
   }
 
-  const submitReception = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!limits || dogCount === null || reducingDogs) return
+  const submitReception = async () => {
+    if (currentStep !== REVIEW_STEP || submitting || !limits || dogCount === null || reducingDogs) return
     const blocker = submitBlocker()
     if (blocker) { setStepError(blocker); return }
     if (connection !== 'connected') {
@@ -1152,7 +1143,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
         </ol>
       </nav>
 
-      <form className={`reception-workspace ${receipt ? 'is-complete' : ''}`} onSubmit={submitReception} noValidate onKeyDown={blockEnterSubmit}>
+      <div className={`reception-workspace ${receipt ? 'is-complete' : ''}`}>
         <main className="form-column">
           <section className="page-intro">
             <div><p className="section-code">{staff || returningCustomer ? '店頭受付' : 'Self check-in'} / {businessDate}</p><h1>{t('ドッグラン受付', 'Dog park check-in')}</h1></div>
@@ -1203,12 +1194,11 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
               )}
               <footer className="step-actions">
                 {currentStep > 0 ? <button type="button" className="back-button" onClick={() => moveToStep(currentStep - 1)}>{t('戻る', 'Back')}</button> : <span />}
-                {/* key を分けないと React が同じ要素を送信ボタンに作り替え、「次へ進む」のクリックがそのまま受付の送信になる。 */}
                 {currentStep < REVIEW_STEP ? (
                   <button key="next" type="button" className="primary-button" onClick={continueToNextStep}
                     disabled={reducingDogs || (currentStep === RULES_STEP && (memberLookupPending || !allRulesConfirmed || !fieldConsentsComplete))}>{t('次へ進む', 'Continue')} <span aria-hidden="true">→</span></button>
                 ) : (
-                  <button key="submit" type="submit" className="primary-button" disabled={submitting || reducingDogs}>
+                  <button key="confirm" type="button" className="primary-button" onClick={() => void submitReception()} disabled={submitting || reducingDogs}>
                     {submitting ? t('受付票を発行中…', 'Issuing your receipt…') : t('この内容で受付する', 'Check in')}<span aria-hidden="true">→</span>
                   </button>
                 )}
@@ -1241,7 +1231,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
             <footer className="receipt-footer"><span>{store?.name}</span><span>Field Cafe / Self check-in</span></footer>
           </div>
         </aside>}
-      </form>
+      </div>
     </div>
   )
 }
