@@ -5,16 +5,19 @@ import { formatDateTime } from './format'
 
 const METHODS = [
   { value: 'contact', label: '連絡先のみ' },
+  { value: 'nameKana', label: 'フリガナのみ' },
   { value: 'dogName', label: '愛犬の名前で会員照合' },
   { value: 'memberNumber', label: '会員番号で会員照合' },
 ] as const
 
-export default function ReturningCustomerLookup({ onSelect, initialContact = '' }: {
+export default function ReturningCustomerLookup({ onSelect, initialContact = '', initialNameKana = '' }: {
   onSelect: (customer: ReturningCustomer) => void
   initialContact?: string
+  initialNameKana?: string
 }) {
   const [contact, setContact] = useState(initialContact)
-  const [method, setMethod] = useState<'contact' | MembershipMatch['by']>('contact')
+  const [nameKana, setNameKana] = useState(initialNameKana)
+  const [method, setMethod] = useState<'contact' | 'nameKana' | MembershipMatch['by']>(initialNameKana ? 'nameKana' : 'contact')
   const [verification, setVerification] = useState('')
   const [results, setResults] = useState<ReturningCustomer[] | null>(null)
   const [pending, setPending] = useState(false)
@@ -22,9 +25,10 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '' 
   const activeRequest = useRef<AbortController | null>(null)
   useEffect(() => () => activeRequest.current?.abort(), [])
 
-  const isMemberMatch = method !== 'contact'
+  const kanaLookup = method === 'nameKana'
+  const isMemberMatch = method === 'dogName' || method === 'memberNumber'
   const verificationLabel = method === 'dogName' ? '愛犬の名前' : '会員番号'
-  const canSearch = !pending && Boolean(contact.trim() && (!isMemberMatch || verification.trim()))
+  const canSearch = !pending && Boolean((kanaLookup ? nameKana : contact).trim() && (!isMemberMatch || verification.trim()))
   const resetResults = () => {
     activeRequest.current?.abort()
     setResults(null)
@@ -41,9 +45,9 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '' 
     setError('')
     setPending(true)
     try {
-      const customers = await lookupReceptionCustomer({
+      const customers = await lookupReceptionCustomer(kanaLookup ? { nameKana: nameKana.trim() } : {
         contact: contact.trim(),
-        ...(method === 'contact' ? {} : { membership: { by: method, value: verification.trim() } }),
+        ...(isMemberMatch ? { membership: { by: method, value: verification.trim() } } : {}),
       }, controller.signal)
       if (!controller.signal.aborted) setResults(customers)
     } catch (cause) {
@@ -69,9 +73,9 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '' 
         resetResults()
       }} />
       <div className={`returning-customer-fields ${isMemberMatch ? 'is-member' : ''}`}>
-        <label>電話番号またはメールアドレス
-          <input value={contact} maxLength={254} autoComplete="off" aria-describedby="returning-customer-help" onChange={event => {
-            setContact(event.target.value)
+        <label>{kanaLookup ? 'お名前のフリガナ' : '電話番号またはメールアドレス'}
+          <input value={kanaLookup ? nameKana : contact} maxLength={kanaLookup ? 100 : 254} autoComplete="off" aria-describedby="returning-customer-help" onChange={event => {
+            (kanaLookup ? setNameKana : setContact)(event.target.value)
             resetResults()
           }} />
         </label>
@@ -88,13 +92,13 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '' 
     </div>
     <p id="returning-customer-help">{isMemberMatch
       ? `登録した連絡先と${verificationLabel}を入力してください。`
-      : '登録した連絡先をすべて入力してください。'}</p>
+      : kanaLookup ? '登録したお名前のフリガナをすべて入力してください。' : '登録した連絡先をすべて入力してください。'}</p>
     {error && <p role="alert" className="staff-error">{error}</p>}
     <div role="status">
       {pending && (isMemberMatch ? '会員情報を照合しています…' : 'お客さまを検索しています…')}
       {results?.length === 0 && (isMemberMatch
         ? '一致する会員が見つかりません。入力した情報を確認してください。'
-        : '一致するお客さまが見つかりません。登録した連絡先を確認してください。')}
+        : '一致するお客さまが見つかりません。登録した検索情報を確認してください。')}
       {results && results.length > 0 && (isMemberMatch
         ? `${results.length}件の会員情報が一致しました。お名前を確認して選んでください。`
         : `${results.length}件見つかりました。お名前と愛犬を確認して選んでください。`)}

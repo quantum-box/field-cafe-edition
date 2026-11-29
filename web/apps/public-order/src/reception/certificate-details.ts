@@ -2,6 +2,7 @@ import { validBirthDate } from '../../../../../shared/reception-prefill'
 import type { DogSex } from './contract'
 
 export interface CertificateDetails {
+  rabiesOnly?: true
   ownerName?: string
   ownerBirthDate?: string
   dogName?: string
@@ -34,7 +35,7 @@ const sexField = field(sexLabel)
 const dogSexField = field(dogSexLabel)
 // Keep the final 犬 in a spaced breed such as "柴 犬 性別 メス".
 const inlineSexLabel = sexLabel + '|(?:' + dog + ')\\s*の\\s*(?:' + japanese('性別') + ")|(?:dog|pet)\\s*['’]s\\s+(?:sex|gender)\\b"
-const sexInBreedRow = new RegExp('(?:^|[\\s|]+)(?=(?:' + inlineSexLabel + ')(?:[:|\\s]|$))', 'iu')
+const inlineSexField = new RegExp('(?:^|[\\s|]+)(?=(?:' + inlineSexLabel + ')(?:[:|\\s]|$))', 'iu')
 const ownerSection = field(owner + '|owner\\b')
 const dogSection = field(dogLabel + '(?:' + japanese('情報', '詳細') + ')|' + englishDogLabel + '(?:details|information)\\b')
 
@@ -86,10 +87,13 @@ function readDogAttributes(lines: string[]): Pick<CertificateDetails, 'dogBreed'
     if (breedPrefix) {
       dogContext = true
       const value = line.slice(breedPrefix[0].length)
-      const adjacentSex = sexInBreedRow.exec(value)
+      const adjacentSex = inlineSexField.exec(value)
       const breed = readBreed(adjacentSex ? value.slice(0, adjacentSex.index).trim() : value)
       if (breed) breeds.add(breed)
       sexLine = adjacentSex ? value.slice(adjacentSex.index + adjacentSex[0].length) : ''
+    } else if (dogContext && !dogSexField.test(line)) {
+      const adjacentSex = inlineSexField.exec(line)
+      if (adjacentSex) sexLine = line.slice(adjacentSex.index + adjacentSex[0].length)
     }
 
     // A bare sex label can also appear in the owner's details. Animal terms
@@ -109,6 +113,14 @@ function readDogAttributes(lines: string[]): Pick<CertificateDetails, 'dogBreed'
 
 export function readCertificateDetails(text: string): CertificateDetails {
   const lines = text.normalize('NFKC').split(/\r?\n/u).map(line => line.replace(/[ \t]+/gu, ' ').trim())
+  // A vaccination record may include both vaccines. Match explicit rabies
+  // certificate headings without requiring a particular mixed-vaccine layout.
+  const mixedVaccine = lines.some(line => /混合(?:ワクチン|予防接種)/u.test(line.replace(/\s/gu, ''))
+    || /\b(?:combination|combined|multivalent)\s+(?:vaccine|vaccination)\b/iu.test(line))
+  const rabiesCertificate = lines.some(line => /^(?:(?:犬|愛犬|ペット)の)?狂犬病(?:予防)?(?:ワクチン)?(?:接種|注射)(?:済[証票]|(?:済)?証明書)/u.test(line.replace(/\s/gu, ''))
+    || /^(?:canine\s+)?(?:rabies(?:\s+(?:vaccine|vaccination))?\s+certificate|certificate\s+of\s+rabies(?:\s+vaccination)?)\b/iu.test(line))
+  if (rabiesCertificate && !mixedVaccine) return { rabiesOnly: true }
+
   const details: CertificateDetails = readDogAttributes(lines)
   for (const key of Object.keys(labels) as (keyof typeof labels)[]) {
     const candidates = new Set<string>()

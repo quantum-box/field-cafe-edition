@@ -1,4 +1,5 @@
 import { createWorker, OEM, type Worker } from 'tesseract.js'
+import { matchesCertificateName } from '../../../../../shared/reception-prefill'
 import { readCertificateDetails, type CertificateDetails } from './certificate-details'
 
 const MAX_IMAGE_SIDE = 2400
@@ -30,6 +31,7 @@ export async function readCertificatePhoto(file: File): Promise<CertificateDetai
   // Load the OCR engine and dictionaries from this app. The photo stays in the browser.
   const assetPath = new URL('/reception-ocr/v7', window.location.origin).href
   let worker: Worker | undefined
+  let primary: CertificateDetails | undefined
   let timeout: ReturnType<typeof setTimeout> | undefined
   let finished = false
   let reportFailure: (error: unknown) => void = () => {}
@@ -50,10 +52,24 @@ export async function readCertificatePhoto(file: File): Promise<CertificateDetai
         return undefined
       }
       worker = created
-      const result = await worker.recognize(image)
-      return result.data.text
+      const { data } = await worker.recognize(image)
+      if (finished) return
+      primary = readCertificateDetails(data.text)
+      if (primary.rabiesOnly || (primary.dogBreed && primary.dogSex) || !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(data.text)) return primary
+
+      // Mixed-language recognition can mistake short Japanese labels for
+      // Latin letters, such as 犬種 for RE. Keep the first pass's fields.
+      await worker.reinitialize('jpn')
+      if (finished) return primary
+      const japanese = readCertificateDetails((await worker.recognize(image)).data.text)
+      if (japanese.rabiesOnly) return japanese
+      if (!matchesCertificateName(primary.dogName ?? '', japanese.dogName)) return primary
+      return { ...primary, dogBreed: primary.dogBreed ?? japanese.dogBreed, dogSex: primary.dogSex ?? japanese.dogSex }
     })
-    return readCertificateDetails(await Promise.race([failure, reading]) ?? '')
+    return await Promise.race([failure, reading]) ?? {}
+  } catch (error) {
+    if (primary) return primary
+    throw error
   } finally {
     finished = true
     clearTimeout(timeout)

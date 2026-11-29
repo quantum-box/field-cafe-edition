@@ -4,7 +4,7 @@ import { readCertificateDetails } from './certificate-details'
 describe('extracting details from public reception scans', () => {
   it('reads spaced Japanese labels, Gregorian dates, and Japanese eras', () => {
     expect(readCertificateDetails([
-      '犬 の 狂犬 病 予防 注射 済 証',
+      '犬 の 混合 ワク チン 接種 証 明 書',
       '飼い 主 氏 名 架空 花子',
       '飼い 主 の 生年 月 日 昭和 61 年 7 月 14 日',
       '犬 名 モカ',
@@ -40,5 +40,15 @@ describe('extracting details from public reception scans', () => {
     expect(readCertificateDetails('犬種:　性別: ♀')).toEqual({ dogSex: 'female' })
     expect(readCertificateDetails('犬種: 不明\n性別: オス / メス')).toEqual({})
     expect(readCertificateDetails('犬の性別: ♂\nペットの性別: メス')).toEqual({})
+  })
+
+  it('reads a sex label even when the adjacent breed label is misread', () => {
+    expect(readCertificateDetails('犬 名 モカ\nRE 柴犬 性 別 メス')).toEqual({ dogName: 'モカ', dogSex: 'female' })
+  })
+
+  it('recognizes a standalone rabies certificate and accepts a record containing combination vaccination', () => {
+    expect(readCertificateDetails('犬 の 狂犬 病 予防 注射 済 証\n犬名 モカ')).toEqual({ rabiesOnly: true })
+    expect(readCertificateDetails('Rabies Vaccination Certificate\nDog name: Mocha')).toEqual({ rabiesOnly: true })
+    expect(readCertificateDetails('狂犬病予防注射済証\n5種混合ワクチン\n犬名 モカ')).toEqual({ dogName: 'モカ' })
   })
 })

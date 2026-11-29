@@ -32,7 +32,7 @@ function startCertificateScan() {
   if (!input) throw new Error('Missing certificate file input')
   fireEvent.change(input, { target: { files: [new File(['fixture'], 'certificate.jpg', { type: 'image/jpeg' })] } })
   expect(screen.getByRole('status')).toHaveTextContent('写真を読み取り中')
-  return () => act(async () => { finishScan(details) })
+  return (result = details) => act(async () => { finishScan(result) })
 }
 
 describe('automatic certificate prefill', () => {
@@ -63,6 +63,16 @@ describe('automatic certificate prefill', () => {
     expect(within(secondDog).getByLabelText('誕生日', { exact: true })).toHaveValue('2021-03-16')
     expect(within(secondDog).getByRole('textbox', { name: /^犬種/ })).toHaveValue('柴犬')
     expect(within(secondDog).getByRole('radio', { name: 'メス' })).toBeChecked()
+  })
+
+  it('asks for a combination vaccine certificate when the photo shows a rabies certificate', async () => {
+    const finishScan = startCertificateScan()
+    await finishScan({ rabiesOnly: true })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('混合ワクチンの接種証明書の写真を選んでください。')
+    expect(screen.getByRole('button', { name: '別の写真を選ぶ' })).toBeEnabled()
+    expect(screen.getByRole('textbox', { name: /^お名前/ })).toHaveValue('')
+    expect(screen.queryByText(/自動入力しました/)).not.toBeInTheDocument()
   })
 
   it('discards a pending scan when the guest removes its dog', async () => {

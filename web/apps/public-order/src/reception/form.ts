@@ -51,6 +51,32 @@ export const EMPTY_OWNER: OwnerForm = {
 
 export const emptyDog = (): DogForm => ({ name: '', breed: '', ageYears: '', sex: '' })
 
+export type ReturningLookupBy = 'phone' | 'email' | 'nameKana'
+
+export function validateReturningLookup(by: ReturningLookupBy, value: string, limits: Limits, locale: ReceptionLocale): string | null {
+  const t = receptionTranslator(locale)
+  const input = value.trim()
+  switch (by) {
+    case 'phone': {
+      const digits = digitsOf(input).length
+      return /^[\d\s()-]+$/u.test(input) && digits >= limits.phoneDigits.min && digits <= limits.phoneDigits.max
+        ? null : t('登録した電話番号を市外局番から入力してください。', 'Enter your registered phone number, including the area code.')
+    }
+    case 'email':
+      return input.length <= 254 && isEmailLike(input)
+        ? null : t('登録したメールアドレスを入力してください。', 'Enter your registered email address.')
+    case 'nameKana': {
+      const kana = input.normalize('NFKC').replace(/\s/gu, '')
+      return input.length <= 100 && /[ぁ-ゖァ-ヺ]/u.test(kana) && /^[ぁ-ゖァ-ヺゝゞヽヾ・ー]+$/u.test(kana)
+        ? null : t('登録したお名前のフリガナを入力してください。', 'Enter the full phonetic spelling of your registered name in kana.')
+    }
+  }
+}
+
+export function toReturningOwnerInput(by: ReturningLookupBy, value: string): OwnerInput {
+  return { name: '', nameKana: '', phone: '', [by]: value.trim() }
+}
+
 export interface CertificatePrefillResult {
   owner: Partial<OwnerForm>
   dog: Partial<DogForm>

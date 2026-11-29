@@ -21,12 +21,15 @@ import {
   prefillFromCertificate,
   toDogInput,
   toOwnerInput,
+  toReturningOwnerInput,
   validateDog,
   validateDogs,
   validateOwner,
+  validateReturningLookup,
   type CertificatePrefillResult,
   type DogForm,
   type OwnerForm,
+  type ReturningLookupBy,
 } from './form'
 import { forgetPreReception, recallPreReception, rememberPreReception } from './storage'
 
@@ -75,6 +78,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
   const [currentStep, setCurrentStep] = useState(0)
   const [locale, setLocale] = useState<ReceptionLocale>('ja')
   const [returningVisit, setReturningVisit] = useState(false)
+  const [returnLookupBy, setReturnLookupBy] = useState<ReturningLookupBy>('phone')
   const [dogCount, setDogCount] = useState<number | null>(null)
   const [reducingDogs, setReducingDogs] = useState(false)
   const [draft, setDraft] = useState<ReceptionDraft>(() => ({ owner: EMPTY_OWNER, dogs: [emptyDog()] }))
@@ -102,12 +106,16 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
     try { localStorage.setItem('field-cafe.public-reception-language', language) } catch { /* Optional preference. */ }
   }
   const { limits } = form
-  const boxes = returningVisit ? {
-    ...form.boxes,
-    nameKana: { ...form.boxes.nameKana, shown: form.boxes.nameKana.shown && form.boxes.nameKana.required },
-    email: { ...form.boxes.email, shown: form.boxes.email.shown && form.boxes.email.required },
-    address: { ...form.boxes.address, shown: form.boxes.address.shown && form.boxes.address.required },
-  } : form.boxes
+  const boxes = form.boxes
+  const returnLookupValue = owner[returnLookupBy] ?? ''
+  const lookupOptions = [
+    { value: 'phone', label: t('電話番号', 'Phone number') },
+    { value: 'email', label: t('メールアドレス', 'Email address') },
+    { value: 'nameKana', label: t('お名前のフリガナ', 'Name in kana') },
+  ] as const
+  const validateGuest = () => returningVisit
+    ? validateReturningLookup(returnLookupBy, returnLookupValue, limits, locale)
+    : validateOwner(owner, limits, boxes, locale)
   const course = form.courses.find((entry) => entry.dogCount === dogCount) ?? null
   const allRulesConfirmed =
     form.rules.length > 0 && form.rules.every((rule) => confirmedRules.includes(rule.id))
@@ -190,6 +198,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
       const dog = current.dogs[index]
       if (!dog) return current
       const certificate = prefillFromCertificate(current.owner, dog, details, boxes, limits)
+      if (returningVisit) certificate.owner = {}
       return {
         owner: { ...current.owner, ...certificate.owner },
         dogs: current.dogs.map((entry, dogIndex) => dogIndex === index ? { ...entry, ...certificate.dog } : entry),
@@ -198,6 +207,11 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
     })
     setStepError(null)
   }
+
+  const certificatePrefill = onScanCertificate && <CertificatePrefill
+    key={dogs.length} dogs={dogs} locale={locale} result={draft.certificate}
+    readPhoto={onScanCertificate} onRead={applyCertificate}
+  />
 
   const toggleRule = (ruleId: string) => {
     setConfirmedRules((current) =>
@@ -211,7 +225,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
       return
     }
     if (currentStep === 1) {
-      const error = validateOwner(owner, limits, boxes, locale)
+      const error = validateGuest()
       if (error) {
         setStepError(error)
         return
@@ -230,7 +244,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (dogCount === null || reducingDogs) return
-    const error = validateOwner(owner, limits, boxes, locale) ?? validateDogs(dogs, limits, locale, boxes.dogBirthDate)
+    const error = validateGuest() ?? validateDogs(dogs, limits, locale, boxes.dogBirthDate)
     if (error || !allRulesConfirmed) {
       setStepError(error ?? t('未入力の項目があります。入力内容をご確認ください。', 'Complete the required fields and confirm each item.'))
       return
@@ -240,7 +254,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
     setSubmitError(null)
     try {
       const created = await onSubmitReception({
-        owner: toOwnerInput(owner, boxes),
+        owner: returningVisit ? toReturningOwnerInput(returnLookupBy, returnLookupValue) : toOwnerInput(owner, boxes),
         dogs: dogs.map(dog => toDogInput(dog, boxes.dogBirthDate)),
         confirmedRules,
         ...(returningVisit ? { returningVisit: true } : {}),
@@ -260,6 +274,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
     setResult(null)
     setCurrentStep(0)
     setReturningVisit(false)
+    setReturnLookupBy('phone')
     setDogCount(null)
     setReducingDogs(false)
     setDraft({ owner: EMPTY_OWNER, dogs: [emptyDog()] })
@@ -284,7 +299,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
               : t('店頭の受付端末で「事前受付コードを入力する」を選び、この6桁を入力してください。そのときに受付番号が発行されます。', 'At the check-in tablet, choose “Enter a pre-check-in code” and enter these six digits to get your check-in number.')}
           </p>
           <dl className="order-total-details">
-            <div><dt>{t('お名前', 'Name')}</dt><dd>{result.ownerName}</dd></div>
+            {result.ownerName && <div><dt>{t('お名前', 'Name')}</dt><dd>{result.ownerName}</dd></div>}
             <div><dt>{t('愛犬', 'Dogs')}</dt><dd>{receptionDogCount(result.dogCount, locale)}</dd></div>
             <div><dt>{t('お会計（目安）', 'Estimated total')}</dt><dd>{receptionAmount(result.totalAmount, locale)}</dd></div>
           </dl>
@@ -292,7 +307,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
             <p className="reception-expiry">{t(`有効期限: ${formatExpiry(result.expiresAt)} まで`, `Expires ${formatExpiry(result.expiresAt, 'en')} (Japan time)`)}</p>
           )}
           <p className="reception-note">
-            {t('この画面を閉じても、同じURLを開くとコードを表示できます。施設で指定された接種証明書は店頭でご提示ください。', 'Reopen this page to see your code again. Please show staff the vaccination certificates required by the facility.')}
+            {t('この画面を閉じても、同じURLを開くとコードを表示できます。混合ワクチンの接種証明書は店頭でご提示ください。', 'Reopen this page to see your code again. Please show staff the combination vaccine certificate.')}
           </p>
           <div className="form-actions complete-actions">
             <button type="button" className="button button-secondary" onClick={startOver}>
@@ -326,7 +341,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
       <form className="reception-card" onSubmit={submit} noValidate onKeyDown={blockEnterSubmit}>
         <header className="reception-step-heading">
           <h1 id="reception-title" ref={stepHeadingRef} tabIndex={-1}>{steps[currentStep].title}</h1>
-          <p className="reception-help">{currentStep === 1 && returningVisit ? t('前回登録した電話番号を入力してください。店頭で登録情報を確認します。', 'Enter the phone number you registered last time. Staff will verify your details at check-in.') : steps[currentStep].help}</p>
+          <p className="reception-help">{currentStep === 1 && returningVisit ? t('前回登録した情報を1つ入力してください。店頭で登録情報を検索します。', 'Enter one of your registered details. Staff will look up your record at check-in.') : steps[currentStep].help}</p>
         </header>
 
         <div className="reception-step-body">
@@ -355,12 +370,27 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
             </div>
           )}
 
-          {currentStep === 1 && (
+          {currentStep === 1 && returningVisit && (
             <div className="rc-fields">
-              {onScanCertificate && <CertificatePrefill
-                key={dogs.length} dogs={dogs} locale={locale} result={draft.certificate}
-                readPhoto={onScanCertificate} onRead={applyCertificate}
-              />}
+              <ChoiceSelect label={t('検索に使う情報', 'Search field')} value={returnLookupBy} options={lookupOptions.map(option => ({ ...option }))}
+                onChange={value => {
+                  const option = lookupOptions.find(choice => choice.value === value)
+                  if (option) setReturnLookupBy(option.value)
+                  setStepError(null)
+                }} />
+              <label className="rc-field">
+                <span>{lookupOptions.find(option => option.value === returnLookupBy)?.label}</span>
+                <input key={returnLookupBy} type={returnLookupBy === 'phone' ? 'tel' : returnLookupBy === 'email' ? 'email' : 'text'}
+                  autoComplete={returnLookupBy === 'phone' ? 'tel' : returnLookupBy === 'email' ? 'email' : 'off'}
+                  maxLength={returnLookupBy === 'email' ? 254 : returnLookupBy === 'nameKana' ? 100 : 20}
+                  value={returnLookupValue} onChange={event => updateOwner(returnLookupBy, event.target.value)} />
+              </label>
+            </div>
+          )}
+
+          {currentStep === 1 && !returningVisit && (
+            <div className="rc-fields">
+              {certificatePrefill}
               <label className="rc-field">
                 <span>{t('お名前', 'Name')} <b>{t('必須', 'Required')}</b></span>
                 <input autoComplete="name" value={owner.name} onChange={(event) => updateOwner('name', event.target.value)} placeholder={t('山田 花子', 'Jane Smith')} />
@@ -418,6 +448,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
 
           {currentStep === 2 && (
             <div className="rc-dogs">
+              {returningVisit && certificatePrefill}
               {dogs.map((dog, index) => (
                 <fieldset className="rc-dog" key={index}>
                   <legend><span>Dog</span>{String(index + 1).padStart(2, '0')}</legend>
@@ -513,9 +544,9 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
             <dd>{course ? `${receptionCourse(course, locale).title} · ${receptionAmount(course.amount, locale)}` : t('未選択', 'No pass selected')}</dd>
             {course && currentStep > 0 && <button type="button" onClick={() => moveToStep(0)}>{t('変更', 'Edit')}</button>}
           </div>
-          <div className={validateOwner(owner, limits, boxes) === null ? 'is-filled' : ''}>
+          <div className={validateGuest() === null ? 'is-filled' : ''}>
             <dt>{t('お客さま', 'Guest')}</dt>
-            <dd>{owner.name.trim() || t('入力待ち', 'Awaiting details')}</dd>
+            <dd>{(returningVisit ? returnLookupValue.trim() && t('検索情報を入力済み', 'Search details entered') : owner.name.trim()) || t('入力待ち', 'Awaiting details')}</dd>
             {currentStep > 1 && <button type="button" onClick={() => moveToStep(1)}>{t('変更', 'Edit')}</button>}
           </div>
           <div className={dogCount !== null && validateDogs(dogs, limits, locale, boxes.dogBirthDate) === null ? 'is-filled' : ''}>

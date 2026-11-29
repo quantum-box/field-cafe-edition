@@ -132,12 +132,12 @@ fn guest_fields(fields: &[PublicReceptionField]) -> Vec<GuestReceptionField> {
 /// 画面も同じ判断をするが、画面だけの必須はお願いにすぎないので、預かる
 /// 前にここでも確かめる。電話番号は設定に関係なく `validate_public` が
 /// 必須にしている。
-fn validate_guest_requirements(
-    fields: &[GuestReceptionField],
+fn validate_guest_requirements<'a>(
+    fields: impl IntoIterator<Item = &'a GuestReceptionField>,
     reception: &receptions::ValidReception,
 ) -> Result<(), String> {
     let owner = &reception.owner;
-    for field in fields.iter().filter(|field| field.required) {
+    for field in fields.into_iter().filter(|field| field.required) {
         let answered = match field.field_key.as_str() {
             "customer_name_kana" => !owner.name_kana.is_empty(),
             "customer_phone" => !owner.phone.is_empty(),
@@ -535,8 +535,13 @@ pub async fn create_pre_reception(
         ));
     }
     let now = state.config.now();
-    let mut reception =
-        receptions::validate_public(request, now).map_err(ApiError::invalid_reception)?;
+    let lookup_only = returning_visit && request.owner.name.trim().is_empty();
+    let mut reception = if lookup_only {
+        receptions::validate_public_returning_lookup(request, now)
+    } else {
+        receptions::validate_public(request, now)
+    }
+    .map_err(ApiError::invalid_reception)?;
 
     // 店舗の実在確認を先にする。存在しない店舗の予算を消費させない。
     let store_name = state
@@ -568,7 +573,13 @@ pub async fn create_pre_reception(
     {
         return Err(ApiError::invalid_reception("生年月日をご確認ください。"));
     }
-    validate_guest_requirements(&guest_fields, &reception).map_err(ApiError::invalid_reception)?;
+    validate_guest_requirements(
+        guest_fields
+            .iter()
+            .filter(|field| !lookup_only || !field.field_key.starts_with("customer_")),
+        &reception,
+    )
+    .map_err(ApiError::invalid_reception)?;
     state.public_reception.spend(&tenant_id)?;
 
     let (code, expires_at, dog_count) =
@@ -870,7 +881,12 @@ async fn confirm_pending(
     let outcome = async {
         // 預かったときと同じ検証を通す。確認事項の定義が変わっていれば、ここで
         // 弾かれて端末に日本語で理由が出る。
+        let lookup_only = row.returning_visit && row.owner_name.is_empty();
         let mut request = row.into_request();
+        let lookup = lookup_only
+            .then(|| crate::customers::ExactContact::from_returning_owner(&request.owner))
+            .transpose()
+            .map_err(ApiError::invalid_reception)?;
         if let Some(input) = payload {
             if let Some(updated) = input.reception {
                 if updated.dogs.len() > request.dogs.len() {
@@ -883,6 +899,32 @@ async fn confirm_pending(
                 request.field_consents = consents;
             }
         }
+        let matched_customer = if let Some(lookup) = lookup {
+            let id = request
+                .confirmed_customer_id
+                .as_deref()
+                .filter(|id| {
+                    id.starts_with("cus_")
+                        && id.len() <= 64
+                        && id
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+                })
+                .ok_or_else(|| {
+                    ApiError::invalid_reception("登録済みのお客さまを検索して選択してください。")
+                })?;
+            let customer = state.field.get_customer(credentials, id).await?;
+            if !lookup.matches(&customer)
+                || receptions::name_key(&request.owner.name) != receptions::name_key(&customer.name)
+            {
+                return Err(ApiError::invalid_reception(
+                    "受付コードの情報と一致するお客さまを選択してください。",
+                ));
+            }
+            Some(customer)
+        } else {
+            None
+        };
         let request_snapshot = serde_json::to_value(&request).map_err(ApiError::internal)?;
         let reception = receptions::validate_dynamic(request, state.config.now())
             .map_err(ApiError::invalid_reception)?;
@@ -891,6 +933,7 @@ async fn confirm_pending(
             credentials,
             &reception,
             Some((pre_reception_id, tenant_id, request_snapshot)),
+            matched_customer,
         )
         .await?;
         let id = receptions::persist_with_retry_for_pre_reception(
