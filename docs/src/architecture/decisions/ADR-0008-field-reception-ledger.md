@@ -22,6 +22,8 @@ Cafe の受付番号採番と確定状態は MySQL のトランザクション�
 
 ## 検証
 
+確定前の事前受付では、当日受付する愛犬を1頭に絞れる。受付コードで預かった頭数を上限とし、料金表に載っている頭数を確定する。確定後の再送は、選び直した愛犬と受付時点の料金を含む保存済みの内容を使う。頭数と料金の対応は API 統合テストで確認する。
+
 `mise run formal:usage-reception` の TLC モデルは、2店舗・2担当者で、並行送信と応答喪失の順序を検証する。
 `Stage` は `receptions::persist` の受付行と保留状態の保存、`Read`・`Post`・`Finalize` は
 `pre_receptions::finish_usage_reception` の保存済みリクエスト・Field 呼び出し・確定更新に対応する。

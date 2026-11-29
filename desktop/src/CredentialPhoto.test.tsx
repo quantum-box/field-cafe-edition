@@ -5,11 +5,11 @@ import { afterEach, expect, test, vi } from 'vitest'
 import CredentialPhoto, { anniversary } from './CredentialPhoto'
 import { json, mockApi } from './test/mockApi'
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-function Harness() {
+function Harness({ locale }: { locale?: 'ja' | 'en' } = {}) {
   const [dates, setDates] = useState<{ issuedOn?: string | null; expiresOn?: string | null }>({})
-  return <CredentialPhoto label="証明書" dates={dates} disabled={false}
+  return <CredentialPhoto label="証明書" dates={dates} disabled={false} locale={locale}
     onChange={changes => setDates(current => ({ ...current, ...changes }))} onBusyChange={() => {}} />
 }
 
@@ -24,6 +24,21 @@ test('reads the photo and shows the explicit expiry for review', async () => {
   expect(await screen.findByRole('button', { name: '証明書の有効期限' })).toHaveTextContent('2027/05/01')
   expect(screen.getByRole('checkbox')).not.toBeChecked()
   expect(new Headers(fetch.mock.calls[0][1]?.headers).get('Content-Type')).toBe('image/jpeg')
+})
+
+test('shows the actual expiry date when a scanned certificate has expired', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-11-28T15:00:00Z'))
+  mockApi([[/\/v1\/reception-credentials\/extract$/, () => json({ issuedOn: '2025-11-28', expiresOn: '2026-11-28', expiryAbsent: false })]])
+  const { rerender } = render(<Harness />)
+  photograph()
+  expect(await screen.findByRole('alert')).toHaveTextContent('証明書の有効期限が切れています')
+  expect(screen.getByRole('alert')).toHaveTextContent('有効期限は 2026/11/28 です')
+  rerender(<Harness locale="en" />)
+  expect(screen.getByRole('alert')).toHaveTextContent('The expiry date was 2026-11-28.')
+  fireEvent.click(screen.getByRole('button', { name: 'Enter dates manually' }))
+  fireEvent.change(screen.getByLabelText('証明書 expiry date'), { target: { value: '2026-11-29' } })
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 
 test('shows the anniversary rule only for a missing expiry', async () => {
@@ -45,6 +60,29 @@ test('an unreadable expiry stays empty and can be reviewed manually', async () =
   expect(screen.getByRole('button', { name: '証明書の有効期限' })).toHaveTextContent('日付を選択')
   fireEvent.click(screen.getByRole('checkbox'))
   expect(screen.getByRole('button', { name: '証明書の有効期限' })).toHaveTextContent('2027/11/09')
+})
+
+test('shows the observed AI reason in the selected language and clears it on a successful retake', async () => {
+  let calls = 0
+  mockApi([[/\/v1\/reception-credentials\/extract$/, () => ++calls === 1
+    ? json({
+        issuedOn: null, expiresOn: null, expiryAbsent: false,
+        issue: {
+          code: 'notCertificate',
+          reasonJa: '写真はレシートで、接種証明書の項目が見当たりません。',
+          reasonEn: 'The photo shows a receipt without vaccination certificate details.',
+        },
+      })
+    : json({ issuedOn: '2026-11-09', expiresOn: '2027-11-09', expiryAbsent: false })]])
+  const { rerender } = render(<Harness />)
+  photograph()
+  expect(await screen.findByRole('alert')).toHaveTextContent('写真はレシートで、接種証明書の項目が見当たりません。')
+  expect(screen.getByRole('button', { name: '証明書の有効期限' })).toHaveTextContent('日付を選択')
+  rerender(<Harness locale="en" />)
+  expect(screen.getByRole('alert')).toHaveTextContent('The photo shows a receipt without vaccination certificate details.')
+  fireEvent.change(screen.getByLabelText('証明書 photo'), { target: { files: [new File(['jpeg'], 'retry.jpg', { type: 'image/jpeg' })] } })
+  await waitFor(() => expect(screen.getByRole('button', { name: '証明書 expiry date' })).toHaveTextContent('2027/11/09'))
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 
 test('an API failure clears the previous dates before a retake', async () => {

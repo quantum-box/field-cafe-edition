@@ -1,6 +1,7 @@
 /target/
 **/node_modules/
 desktop/dist/
+desktop/storybook-static/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 desktop/*.tsbuildinfo

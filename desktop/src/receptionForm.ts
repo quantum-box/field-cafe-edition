@@ -1,3 +1,4 @@
+import { receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../shared/reception-language'
 /**
  * セルフ受付の入力状態と検証。
  *
@@ -52,40 +53,43 @@ const digitsOf = (value: string) => value.replace(/\D/g, '')
 const isEmailLike = (value: string) => /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(value)
 
 /** 最初に見つかった不足を返す。問題がなければ `null`。 */
-export function validateOwner(owner: ReceptionOwnerInput, limits: Limits, form?: ReceptionForm): string | null {
+export function validateOwner(owner: ReceptionOwnerInput, limits: Limits, form?: ReceptionForm, locale: ReceptionLocale = 'ja'): string | null {
+  const t = receptionTranslator(locale)
   if (form?.receptionFields) owner = toOwnerInput(owner, form)
-  if (!owner.name.trim()) return 'お名前を入力してください。'
-  if (requiredField(form, 'customer_name_kana', true) && !owner.nameKana.trim()) return `${fieldSetting(form, 'customer_name_kana', 'ふりがな').label}を入力してください。`
-  if (requiredField(form, 'customer_phone', true) && !owner.phone.trim()) return `${fieldSetting(form, 'customer_phone', '電話番号').label}を入力してください。`
+  if (!owner.name.trim()) return t('お名前を入力してください。', 'Enter your name.')
+  if (requiredField(form, 'customer_name_kana', true) && !owner.nameKana.trim()) return t(`${fieldSetting(form, 'customer_name_kana', 'ふりがな').label}を入力してください。`, 'Enter your name in kana.')
+  if (requiredField(form, 'customer_phone', true) && !owner.phone.trim()) return t(`${fieldSetting(form, 'customer_phone', '電話番号').label}を入力してください。`, 'Enter your phone number.')
 
   const digits = digitsOf(owner.phone).length
   if (owner.phone.trim() && (digits < limits.phoneDigits.min || digits > limits.phoneDigits.max)) {
-    return `電話番号は市外局番からの${limits.phoneDigits.min}桁または${limits.phoneDigits.max}桁を、数字とハイフンで入力してください。`
+    return t(`電話番号は市外局番からの${limits.phoneDigits.min}桁または${limits.phoneDigits.max}桁を、数字とハイフンで入力してください。`,
+      `Enter a ${limits.phoneDigits.min}- or ${limits.phoneDigits.max}-digit phone number including the area code.`)
   }
 
   const email = owner.email?.trim()
-  if (email && !isEmailLike(email)) return 'メールアドレスの形式をご確認ください。'
+  if (email && !isEmailLike(email)) return t('メールアドレスの形式をご確認ください。', 'Enter a valid email address.')
 
   for (const [key, value] of [['customer_email', owner.email], ['customer_birth_date', owner.birthDate], ['customer_sex', owner.sex], ['customer_address', owner.address?.address1]] as const) {
-    if (requiredField(form, key, false) && !value?.trim()) return `${fieldSetting(form, key).label}を入力してください。`
+    if (requiredField(form, key, false) && !value?.trim()) return t(`${fieldSetting(form, key).label}を入力してください。`, `Complete “${receptionFieldLabel(fieldSetting(form, key).label, locale)}”.`)
   }
-  if (owner.birthDate && !validDate(owner.birthDate)) return '生年月日をご確認ください。'
-  const customError = validateCustom(form, 'consumer', owner.customFields)
+  if (owner.birthDate && !validDate(owner.birthDate)) return t('生年月日をご確認ください。', 'Check your date of birth.')
+  const customError = validateCustom(form, 'consumer', owner.customFields, locale)
   if (customError) return customError
   const address = owner.address
   if (address && Object.values(address).some((value) => value?.trim())) {
-    if (!/^([0-9]{7}|[0-9]{3}-[0-9]{4})$/.test(address.postalCode.trim())) return '郵便番号は7桁の数字で入力してください。'
-    if (!address.state.trim()) return '都道府県を入力してください。'
-    if (!address.city.trim()) return '市区町村を入力してください。'
-    if (!address.address1.trim()) return '番地を入力してください。'
+    if (!/^([0-9]{7}|[0-9]{3}-[0-9]{4})$/.test(address.postalCode.trim())) return t('郵便番号は7桁の数字で入力してください。', 'Enter a seven-digit postal code.')
+    if (!address.state.trim()) return t('都道府県を入力してください。', 'Enter your prefecture.')
+    if (!address.city.trim()) return t('市区町村を入力してください。', 'Enter your city or ward.')
+    if (!address.address1.trim()) return t('番地を入力してください。', 'Enter your street address.')
   }
   return null
 }
 
-export function validateDog(index: number, dog: DogForm, limits: Limits, form?: ReceptionForm): string | null {
+export function validateDog(index: number, dog: DogForm, limits: Limits, form?: ReceptionForm, locale: ReceptionLocale = 'ja'): string | null {
+  const t = receptionTranslator(locale)
   const position = index + 1
-  if (!dog.name.trim()) return `${position}頭目の${fieldSetting(form, 'subject_name', '愛犬のお名前').label}を入力してください。`
-  if (!dog.breed.trim()) return `${position}頭目の犬種を入力してください。`
+  if (!dog.name.trim()) return t(`${position}頭目の${fieldSetting(form, 'subject_name', '愛犬のお名前').label}を入力してください。`, `Enter the name of dog ${position}.`)
+  if (!dog.breed.trim()) return t(`${position}頭目の犬種を入力してください。`, `Enter the breed of dog ${position}.`)
 
   const age = Number(dog.ageYears)
   const ageIsValid =
@@ -94,21 +98,22 @@ export function validateDog(index: number, dog: DogForm, limits: Limits, form?: 
     age >= limits.dogAgeYears.min &&
     age <= limits.dogAgeYears.max
   if (!ageIsValid) {
-    return `${position}頭目の年齢は${limits.dogAgeYears.min}〜${limits.dogAgeYears.max}歳の範囲で入力してください。`
+    return t(`${position}頭目の年齢は${limits.dogAgeYears.min}〜${limits.dogAgeYears.max}歳の範囲で入力してください。`,
+      `Enter an age between ${limits.dogAgeYears.min} and ${limits.dogAgeYears.max} for dog ${position}.`)
   }
 
-  if (requiredField(form, 'subject_sex', true) && !dog.sex) return `${position}頭目の${fieldSetting(form, 'subject_sex', '性別').label}を選択してください。`
+  if (requiredField(form, 'subject_sex', true) && !dog.sex) return t(`${position}頭目の${fieldSetting(form, 'subject_sex', '性別').label}を選択してください。`, `Select the sex of dog ${position}.`)
 
   for (const [key, value] of [['subject_birth_date', dog.birthDate], ['subject_note', dog.note]] as const) {
-    if (requiredField(form, key, false) && !value?.trim()) return `${position}頭目の${fieldSetting(form, key).label}を入力してください。`
+    if (requiredField(form, key, false) && !value?.trim()) return t(`${position}頭目の${fieldSetting(form, key).label}を入力してください。`, `Complete “${receptionFieldLabel(fieldSetting(form, key).label, locale)}” for dog ${position}.`)
   }
-  if (fieldSetting(form, 'subject_birth_date').enabled && dog.birthDate && !validDate(dog.birthDate)) return '愛犬の誕生日をご確認ください。'
-  return validateCustom(form, 'customer_subject', dog.customFields)
+  if (fieldSetting(form, 'subject_birth_date').enabled && dog.birthDate && !validDate(dog.birthDate)) return t('愛犬の誕生日をご確認ください。', 'Check your dog’s date of birth.')
+  return validateCustom(form, 'customer_subject', dog.customFields, locale)
 }
 
-export function validateDogs(dogs: DogForm[], limits: Limits, form?: ReceptionForm): string | null {
+export function validateDogs(dogs: DogForm[], limits: Limits, form?: ReceptionForm, locale: ReceptionLocale = 'ja'): string | null {
   for (const [index, dog] of dogs.entries()) {
-    const error = validateDog(index, dog, limits, form)
+    const error = validateDog(index, dog, limits, form, locale)
     if (error) return error
   }
   return null
@@ -168,12 +173,13 @@ function requiredField(form: ReceptionForm | undefined, key: string, fallback: b
   return field.enabled && field.required
 }
 
-export function validateCustom(form: ReceptionForm | undefined, entity: string, values: CustomValues = {}): string | null {
+export function validateCustom(form: ReceptionForm | undefined, entity: string, values: CustomValues = {}, locale: ReceptionLocale = 'ja'): string | null {
+  const t = receptionTranslator(locale)
   for (const field of form?.customFieldDefinitions?.filter((field) => field.active && field.entityType === entity && !duplicatesBuiltInField(field)) ?? []) {
     const value = values[field.fieldKey]
     const missing = value === undefined || value === null || (typeof value === 'string' && !value.trim())
     if (missing) {
-      if (field.required) return `${field.label}を入力してください。`
+      if (field.required) return t(`${field.label}を入力してください。`, `Complete “${field.label}”.`)
       continue
     }
     const valid = field.fieldType === 'number' ? typeof value === 'number' && Number.isFinite(value)
@@ -181,7 +187,7 @@ export function validateCustom(form: ReceptionForm | undefined, entity: string, 
       : field.fieldType === 'select' ? typeof value === 'string' && field.options?.includes(value)
       : field.fieldType === 'date' ? typeof value === 'string' && validDate(value)
       : typeof value === 'string'
-    if (!valid) return `${field.label}の入力内容をご確認ください。`
+    if (!valid) return t(`${field.label}の入力内容をご確認ください。`, `Check “${field.label}”.`)
   }
   return null
 }

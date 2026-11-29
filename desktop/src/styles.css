@@ -1803,6 +1803,9 @@ button { border-radius: 0; }
 .credential-date-fields > label { display: grid; gap: 8px; min-width: 0; }
 .credential-no-expiry { display: flex; align-items: center; gap: 8px; }
 .credential-photo-note { color: #526665; font-size: 14px; }
+.credential-reading-issue { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.credential-reading-issue > strong { display: flex; align-items: center; gap: 8px; }
+.credential-reading-issue > p { margin: 0; }
 @media (max-width: 600px) {
   .credential-section { padding: 16px; }
   .credential-card { padding: 12px; }
@@ -1875,6 +1878,17 @@ button { border-radius: 0; }
 .reception-admin .record-panel { padding: 24px; }
 .reception-admin h2 { margin: 0 0 20px; font-size: 1.2rem; }
 .reception-admin-code, .reception-admin-toolbar, .reception-admin-toolbar form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.returning-customer-form { display: grid; gap: 12px; }
+.returning-customer-form .choice-select { width: fit-content; max-width: 100%; }
+.returning-customer-fields { display: grid; grid-template-columns: minmax(0, 320px) auto; align-items: end; justify-content: start; gap: 12px; }
+.returning-customer-fields.is-member { grid-template-columns: repeat(2, minmax(0, 320px)) auto; }
+.returning-customer-form label { min-width: 0; }
+.returning-customer-form input { width: 100%; }
+.returning-customer-form .primary-button { min-width: 0; min-height: 44px; justify-content: center; }
+.returning-customer-results li > div { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .returning-customer-fields, .returning-customer-fields.is-member { grid-template-columns: minmax(0, 1fr); justify-content: stretch; }
+}
 .reception-admin-toolbar { justify-content: space-between; }
 .reception-admin label { display: grid; gap: 8px; font-weight: 600; }
 .reception-admin input { min-height: 44px; padding: 10px 12px; border: 1px solid #adbbb8; background: white; color: #172b34; }
@@ -1892,6 +1906,12 @@ button { border-radius: 0; }
 
 .reception-admin .reception-review-filter { display: flex; align-items: center; gap: 10px; padding: 10px 0; }
 .reception-admin .reception-review-filter input { width: 20px; height: 20px; min-height: 20px; accent-color: #123047; }
+.dog-reduction { min-width: 0; margin: 16px 0 0; padding: 0; border: 0; }
+.dog-reduction legend { margin-bottom: 8px; font-weight: 600; }
+.dog-reduction > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.dog-reduction button { overflow-wrap: anywhere; }
+.reception-language { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+.step-body > .back-button, .code-review > .back-button { margin-top: 12px; }
 .credential-review-badge { justify-self: start; padding: 4px 10px; font-size: 0.8rem; font-weight: 700; border: 1px solid #c8d0cd; background: #edf1ee; color: #425a50; }
 .credential-review-badge.is-pending { border-color: #dec18b; background: #fff8e9; color: #63451d; }
 .credential-review-badge.is-unknown { border-color: #c88787; background: #fff0ed; color: #8a3025; }

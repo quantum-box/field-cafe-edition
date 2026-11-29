@@ -242,6 +242,18 @@ pub fn validate_custom(
     Ok(())
 }
 
+pub(crate) async fn read_values(
+    field: &FieldClient,
+    credentials: FieldCredentials<'_>,
+    entity: &str,
+    id: &str,
+) -> Result<Values, ApiError> {
+    let path = format!("/v1/erp/custom-fields/values/{entity}/{id}");
+    let stored: Value = field.request(Method::GET, &path, credentials, None).await?;
+    serde_json::from_value(stored["values"].clone())
+        .map_err(|_| ApiError::bad_request("Fieldの登録済み回答を読み取れませんでした。"))
+}
+
 async fn merge_values(
     field: &FieldClient,
     credentials: FieldCredentials<'_>,
@@ -254,9 +266,7 @@ async fn merge_values(
         return Ok(());
     }
     let path = format!("/v1/erp/custom-fields/values/{entity}/{id}");
-    let stored: Value = field.request(Method::GET, &path, credentials, None).await?;
-    let mut values: Values = serde_json::from_value(stored["values"].clone())
-        .map_err(|_| ApiError::bad_request("Fieldの登録済み回答を読み取れませんでした。"))?;
+    let mut values = read_values(field, credentials, entity, id).await?;
     values.retain(|key, _| {
         definitions
             .iter()

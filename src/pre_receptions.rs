@@ -161,6 +161,7 @@ pub struct PreReceptionCreatedResponse {
     pub dog_count: u8,
     pub total_amount: u32,
     pub expires_at: NaiveDateTime,
+    pub returning_visit: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -196,6 +197,7 @@ pub struct PreReceptionSummary {
     pub dog_count: u8,
     pub total_amount: u32,
     pub confirmed_rules: Vec<String>,
+    pub returning_visit: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reception: Option<ReceptionRequest>,
 }
@@ -230,6 +232,7 @@ struct PreReceptionRow {
     created_at: NaiveDateTime,
     expires_at: NaiveDateTime,
     draft_request: Option<sqlx::types::Json<ReceptionRequest>>,
+    returning_visit: bool,
 }
 
 impl PreReceptionRow {
@@ -263,6 +266,7 @@ impl PreReceptionRow {
             dog_count: self.dog_count,
             total_amount,
             confirmed_rules: serde_json::from_str(&self.confirmed_rules).unwrap_or_default(),
+            returning_visit: self.returning_visit,
             reception: self.draft_request.map(|draft| draft.0),
         }
     }
@@ -311,7 +315,7 @@ impl PreReceptionRow {
 
 const PRE_RECEPTION_SELECT: &str = r"SELECT
         id, code, status, owner_name, owner_name_kana, owner_phone, owner_email, owner_address,
-        dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at, draft_request
+        dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at, draft_request, returning_visit
     FROM pre_receptions";
 
 // ── 公開経路の門番 ──────────────────────────────────────────────────────
@@ -484,17 +488,28 @@ pub async fn public_reception(
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicReceptionSubmission {
+    #[serde(flatten)]
+    reception: ReceptionRequest,
+    #[serde(default)]
+    returning_visit: bool,
+}
+
 /// `POST /v1/public/reception/{tenant_id}/pre-receptions` — 事前受付を預かる。
 ///
-/// 事前受付で空欄を認めないのは、店舗が「お客様入力で必須」にした欄だけ。
-/// スタッフ入力の必須は店頭で補えるので、ここでは求めない。店頭確定時には
-/// Field の最新の受付設定で再検証する。
+/// 事前受付では店舗が「お客様入力で必須」にした欄を検証する。
+/// 店頭確定時には Field の最新の受付設定で再検証する。
 pub async fn create_pre_reception(
     State(state): State<AppState>,
     Path(tenant_id): Path<String>,
-    payload: Result<Json<ReceptionRequest>, JsonRejection>,
+    payload: Result<Json<PublicReceptionSubmission>, JsonRejection>,
 ) -> Result<(StatusCode, Json<PreReceptionCreatedResponse>), ApiError> {
-    let Json(request) = payload.map_err(|rejection| {
+    let Json(PublicReceptionSubmission {
+        reception: request,
+        returning_visit,
+    }) = payload.map_err(|rejection| {
         ApiError::invalid_reception("受付内容を読み取れませんでした。入力内容をご確認ください。")
             .with_source(anyhow::Error::new(rejection))
     })?;
@@ -525,7 +540,7 @@ pub async fn create_pre_reception(
     state.public_reception.spend(&tenant_id)?;
 
     let (code, expires_at, dog_count) =
-        insert_pending(&state, &tenant_id, &reception, None).await?;
+        insert_pending(&state, &tenant_id, &reception, None, returning_visit).await?;
     Ok((
         StatusCode::CREATED,
         Json(PreReceptionCreatedResponse {
@@ -536,6 +551,7 @@ pub async fn create_pre_reception(
             dog_count,
             total_amount: reception.total_amount,
             expires_at,
+            returning_visit,
         }),
     ))
 }
@@ -568,7 +584,7 @@ async fn stage_staff_request(
     let draft = serde_json::to_value(&request).map_err(ApiError::internal)?;
     let reception = receptions::validate_dynamic(request, state.config.now())
         .map_err(ApiError::invalid_reception)?;
-    let (code, _, _) = insert_pending(state, tenant_id, &reception, Some(&draft)).await?;
+    let (code, _, _) = insert_pending(state, tenant_id, &reception, Some(&draft), false).await?;
     Ok(code)
 }
 
@@ -586,6 +602,7 @@ async fn insert_pending(
     tenant_id: &str,
     reception: &receptions::ValidReception,
     draft: Option<&serde_json::Value>,
+    returning_visit: bool,
 ) -> Result<(String, NaiveDateTime, u8), ApiError> {
     let now = clock::naive_now();
     let expires_at = now + PRE_RECEPTION_TTL;
@@ -617,8 +634,8 @@ async fn insert_pending(
         let inserted = sqlx::query(
             r"INSERT INTO pre_receptions
                 (tenant_id, code, status, owner_name, owner_name_kana, owner_phone, owner_email, owner_address,
-                 dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at, draft_request)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at, draft_request, returning_visit)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(tenant_id)
         .bind(&code)
@@ -635,6 +652,7 @@ async fn insert_pending(
         .bind(now)
         .bind(expires_at)
         .bind(draft.map(sqlx::types::Json))
+        .bind(returning_visit)
         .execute(&state.pool)
         .await;
 
@@ -821,9 +839,9 @@ async fn confirm_pending(
         let mut request = row.into_request();
         if let Some(input) = payload {
             if let Some(updated) = input.reception {
-                if updated.dogs.len() != request.dogs.len() {
+                if updated.dogs.len() > request.dogs.len() {
                     return Err(ApiError::invalid_reception(
-                        "事前受付の頭数は変更できません。",
+                        "事前受付の頭数を増やす場合は、新しく受付してください。",
                     ));
                 }
                 request = updated;

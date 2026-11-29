@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { fetchPreReceptions, fetchReceptionPage, recoverPreReception, type PreReceptionSummary, type ReceptionRecord } from './api'
+import { fetchPreReceptions, fetchReceptionPage, recoverPreReception, type PreReceptionSummary, type ReceptionRecord, type ReturningCustomer } from './api'
 import { useCurrentStore } from './auth/useCurrentStore'
 import { formatDateTime, formatSex, formatYen } from './format'
 import MembershipSummary from './MembershipSummary'
 import Reception from './Reception'
+import ReturningCustomerLookup from './ReturningCustomerLookup'
 import { credentialReview, readReceptionReviews, type CredentialReview, type ReviewedReception } from './receptionReview'
 
 function businessDate() {
@@ -22,6 +23,7 @@ export default function ReceptionAdmin() {
   const [selected, setSelected] = useState<ReceptionRecord | null>(null)
   const [code, setCode] = useState('')
   const [confirmingCode, setConfirmingCode] = useState<string | null>(null)
+  const [returningCustomer, setReturningCustomer] = useState<ReturningCustomer | null>(null)
   const [cursor, setCursor] = useState<{ beforeReceivedAt: string; beforeId: number } | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -102,8 +104,16 @@ export default function ReceptionAdmin() {
 
   if (confirmingCode !== null) return <div className="reception-admin">
     <button type="button" className="refresh-button" onClick={() => { setConfirmingCode(null); reload() }}>受付確認の一覧へ戻る</button>
-    <Reception key={confirmingCode} initialCode={confirmingCode} onCancel={() => { setConfirmingCode(null); reload() }} />
+    <Reception key={confirmingCode} initialCode={confirmingCode} staff onCancel={() => { setConfirmingCode(null); reload() }} />
   </div>
+
+  if (returningCustomer) {
+    const close = () => { setReturningCustomer(null); reload() }
+    return <div className="reception-admin">
+      <button type="button" className="refresh-button" onClick={close}>受付確認の一覧へ戻る</button>
+      <Reception returningCustomer={returningCustomer} onCancel={close} />
+    </div>
+  }
 
   return <div className="reception-admin">
     <section className="page-intro">
@@ -111,6 +121,7 @@ export default function ReceptionAdmin() {
       <p>事前受付を確定し、Cafeで受付したお客さまの証明書を確認します。</p>
       {store && <a className="refresh-button" href={`https://fieldv2.txcloud.app/tenants/${encodeURIComponent(store.id)}/usage-receptions`} target="_blank" rel="noreferrer">Fieldの受付台帳を開く</a>}
     </section>
+    <ReturningCustomerLookup onSelect={setReturningCustomer} />
     <section className="record-panel reception-admin-pending" aria-labelledby="pending-title">
       <h2 id="pending-title">事前受付の確認</h2>
       <form className="reception-admin-code" onSubmit={event => { event.preventDefault(); if (/^\d{6}$/.test(code)) setConfirmingCode(code) }}>
@@ -122,7 +133,7 @@ export default function ReceptionAdmin() {
       {pendingLoading && <p role="status">事前受付を読み込んでいます…</p>}
       {!pendingLoading && pending.length === 0 && !pendingError && <p>受付待ちの事前受付はありません。</p>}
       <ul className="reception-admin-pending-list">{pending.map(item => <li key={item.code}>
-        <div><strong>{item.owner.name}</strong><span>受付コード {item.code} · {item.dogs.map(dog => dog.name).join('・')} · {formatYen(item.totalAmount)}</span></div>
+        <div><strong>{item.owner.name}{item.returningVisit && '（再来店）'}</strong><span>受付コード {item.code} · {item.dogs.map(dog => dog.name).join('・')} · {formatYen(item.totalAmount)}</span></div>
         {item.status === 'pending'
           ? <button type="button" className="refresh-button" onClick={() => setConfirmingCode(item.code)}>受付内容を確認</button>
           : <span>受付結果を確認中</span>}

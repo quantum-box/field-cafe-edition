@@ -3,9 +3,61 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, test, vi } from 'vitest'
 import ReceptionAdmin from './ReceptionAdmin'
 import { selectStore } from './auth/session'
-import { defaultRoutes, json, mockApi, PRE_RECEPTION, RECEPTION } from './test/mockApi'
+import { CUSTOMER, defaultRoutes, json, mockApi, PRE_RECEPTION, RECEPTION } from './test/mockApi'
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); selectStore(null) })
+afterEach(() => { cleanup(); vi.restoreAllMocks(); selectStore(null); window.localStorage.clear() })
+
+test('looks up a returning guest in the staff reception and uses only the selected registration', async () => {
+  selectStore({ id: 'tn_test', name: 'テスト店舗' })
+  const owner = { name: CUSTOMER.name, nameKana: CUSTOMER.nameKana, phone: CUSTOMER.phone, email: CUSTOMER.email }
+  const customer = { customerId: CUSTOMER.customerId, owner, dogs: CUSTOMER.dogs, lastVisitedAt: CUSTOMER.lastVisitedAt }
+  let staged: unknown
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/receptions\/customer-lookup$/, (_url, init) => {
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body))).toEqual({ contact: '09012345678' })
+    return json([
+      customer,
+      { ...customer, customerId: 'cus_other', owner: { ...owner, name: '山田 太郎' }, dogs: [] },
+    ])
+  }])
+  routes.unshift([/\/v1\/pre-receptions$/, (_url, init) => {
+    if (init?.method !== 'POST') return json({ preReceptions: [] })
+    staged = JSON.parse(String(init.body))
+    return json({ code: '123456' }, 201)
+  }])
+  mockApi(routes)
+  render(<ReceptionAdmin />)
+  fireEvent.change(screen.getByLabelText('電話番号またはメールアドレス'), { target: { value: '09012345678' } })
+  fireEvent.click(screen.getByRole('button', { name: '検索する' }))
+  expect(await screen.findByText('愛犬 モカ')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '山田 太郎さまの情報で受付する' })).toBeInTheDocument()
+  expect(staged).toBeUndefined()
+
+  fireEvent.click(screen.getByRole('button', { name: '山田 花子さまの情報で受付する' }))
+  await screen.findByRole('heading', { name: '利用コースを選ぶ' })
+  const next = () => fireEvent.click(screen.getByRole('button', { name: /次へ進む/ }))
+  fireEvent.click(screen.getByLabelText(/愛犬 1頭/))
+  next()
+  expect(screen.getByLabelText(/お名前 必須/)).toHaveValue(owner.name)
+  expect(screen.getByLabelText(/電話番号 必須/)).toHaveValue(owner.phone)
+  expect(screen.getByLabelText('メール')).toHaveValue(owner.email)
+  next()
+  fireEvent.change(screen.getByLabelText(/愛犬のお名前 必須/), { target: { value: 'モカ' } })
+  fireEvent.change(screen.getByLabelText(/犬種 必須/), { target: { value: 'トイプードル' } })
+  fireEvent.change(screen.getByLabelText(/年齢 必須/), { target: { value: '5' } })
+  fireEvent.click(screen.getByRole('radio', { name: 'メス' }))
+  next()
+  screen.getAllByRole('checkbox').forEach(checkbox => fireEvent.click(checkbox))
+  next()
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByRole('heading', { name: '受付票' })
+  expect(staged).toMatchObject({ owner, confirmedCustomerId: customer.customerId })
+  expect(staged).not.toHaveProperty('planId')
+  fireEvent.click(screen.getByRole('button', { name: '受付確認へ戻る' }))
+  expect(screen.getByLabelText('電話番号またはメールアドレス')).toHaveValue('')
+  expect(screen.queryByText('愛犬 モカ')).not.toBeInTheDocument()
+})
 
 test('opens a completed reception and loads its certificates for staff review', async () => {
   selectStore({ id: 'tn_test', name: 'テスト店舗' })

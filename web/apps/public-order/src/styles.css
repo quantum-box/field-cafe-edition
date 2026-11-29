@@ -203,6 +203,14 @@ a { color: inherit; }
 .reception-step-body { margin-top: 24px; }
 
 .rc-course-options { display: grid; gap: 12px; }
+.rc-dog-reduction { min-width: 0; margin: 16px 0 0; padding: 0; border: 0; }
+.rc-dog-reduction legend { margin-bottom: 8px; font-weight: 700; }
+.rc-dog-reduction > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.rc-dog-reduction button { overflow-wrap: anywhere; }
+.reception-language { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+@media (max-width: 520px) {
+  .reception-language { display: grid; justify-items: end; }
+}
 
 .rc-course-option { position: relative; display: grid; gap: 4px; padding: 18px 18px 16px; border: 1px solid var(--line); border-radius: 18px; background: rgb(255 253 248 / 78%); cursor: pointer; transition: border-color 150ms ease, background 150ms ease; }
 

@@ -105,6 +105,14 @@ mise run public-order:dev
 ブラウザで `http://127.0.0.1:5173` を開くと、Vite のプロキシを通して API へ接続します。
 ヘッダーのタブで各画面を行き来できます。
 
+ドッグランのスタッフ受付・公開受付は、サンプルデータを使って Storybook で確認できます。
+
+```bash
+npm --prefix desktop run storybook
+```
+
+会員番号での照合は、Field の顧客の追加項目にキー `member_number`（テキスト）として登録した値を使います。
+
 Tauri アプリとして起動する場合は次を実行します。API はアプリの中で動くため、
 `api:dev` を別に立ち上げる必要はありません。
 

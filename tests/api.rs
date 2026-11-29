@@ -55,10 +55,12 @@ struct FieldStub {
     usage_receipts: Arc<Mutex<UsageReceipts>>,
     usage_requests: Arc<Mutex<Vec<Value>>>,
     drop_usage_response: Arc<Mutex<bool>>,
+    allow_missing_phone: Arc<Mutex<bool>>,
     require_plan: Arc<Mutex<bool>>,
     require_credential: Arc<Mutex<bool>>,
     credentials: Arc<Mutex<std::collections::HashMap<String, Vec<Value>>>>,
     plans: Arc<Mutex<std::collections::HashMap<String, Value>>>,
+    customer_custom_values: Arc<Mutex<std::collections::HashMap<String, Value>>>,
     /// 台帳への書き込みを 500 で落とす。上流の不調を再現するときに立てる。
     fail_writes: Arc<Mutex<bool>>,
 }
@@ -483,13 +485,21 @@ async fn start_field_stub() -> (SocketAddr, FieldStub) {
         .route("/v1/storekit/carts/{cart_id}/items", post(stub_cart))
         .route("/v1/storekit/checkout_sessions", post(stub_checkout_order))
         .route("/v1/erp/membership/reception-fields", get(|State(stub): State<FieldStub>| async move {
-            let mut items = vec![json!({"fieldKey":"subject_name","label":"愛犬名","enabled":true,"required":true}), json!({"fieldKey":"customer_name_kana","label":"ふりがな","enabled":true,"required":true}), json!({"fieldKey":"customer_phone","label":"電話番号","enabled":true,"required":true}), json!({"fieldKey":"subject_sex","label":"性別","enabled":true,"required":true})];
+            let require_phone = !*stub.allow_missing_phone.lock().unwrap();
+            let mut items = vec![json!({"fieldKey":"subject_name","label":"愛犬名","enabled":true,"required":true}), json!({"fieldKey":"customer_name_kana","label":"ふりがな","enabled":true,"required":true}), json!({"fieldKey":"customer_phone","label":"電話番号","enabled":true,"required":require_phone}), json!({"fieldKey":"subject_sex","label":"性別","enabled":true,"required":true})];
             if *stub.require_plan.lock().unwrap() { items.push(json!({"fieldKey":"plan","label":"会員プラン","enabled":true,"required":true})); }
             if *stub.require_credential.lock().unwrap() { items.push(json!({"fieldKey":"credential","label":"証明書","enabled":true,"required":true})); }
             Json(json!({"items": items}))
         }))
         .route("/v1/erp/membership/plans", get(|| async { Json(json!({"items":[{"id":"free-plan","name":"無料会員","feeJpy":0,"active":true},{"id":"paid-plan","name":"有料会員","feeJpy":500,"active":true}]})) }))
         .route("/v1/erp/custom-fields/definitions", get(|| async { Json(json!({"items": []})) }))
+        .route("/v1/erp/custom-fields/values/consumer/{customer_id}", get(
+            |State(stub): State<FieldStub>, Path(customer_id): Path<String>| async move {
+                let values = stub.customer_custom_values.lock().unwrap()
+                    .get(&customer_id).cloned().unwrap_or_else(|| json!({}));
+                Json(json!({ "values": values }))
+            }
+        ))
         .route("/v1/erp/membership/subjects/{id}", axum::routing::put(|| async { Json(json!({})) }))
         .route(
             "/v1/erp/membership/consent-items",
@@ -1213,6 +1223,228 @@ async fn searches_customers_by_name_kana_and_phone() {
 
     let (_, body) = app.get("/v1/customers?query=該当なし").await;
     assert!(body["customers"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn returning_guest_lookup_requires_exact_contact_and_keeps_shared_numbers_separate() {
+    let app = test_app!("returning_guest_lookup");
+    let path = "/v1/receptions/customer-lookup";
+    let mut guest = reception("090-5555-0002", 1);
+    guest["owner"]["address"] = json!({
+        "postalCode": "1000001", "state": "東京都", "city": "千代田区", "address1": "千代田1"
+    });
+    let (status, first) = app.post_reception(&guest).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    guest["owner"]["name"] = json!("山田 太郎");
+    guest["owner"]["email"] = json!("taro@example.com");
+    let (status, _) = app.post_reception(&guest).await;
+    assert_eq!(status, StatusCode::CREATED);
+    app.field.customers.lock().unwrap().push(json!({
+        "id": "cus_partial", "name": "部分一致", "phone": "090555500299"
+    }));
+
+    let request = json!({ "contact": " (090) 5555-0002 " });
+    assert_eq!(
+        app.post_anonymous(path, &request).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        app.post_as("tn_01unlisted000000000000000", path, &request)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.post(path, &json!({ "contact": "5555-0002" })).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        app.post(path, &json!({ "contact": "山田 花子" })).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, candidates) = app.post(path, &request).await;
+    assert_eq!(status, StatusCode::OK, "{candidates}");
+    let candidates = candidates.as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    let customer = candidates
+        .iter()
+        .find(|candidate| candidate["customerId"] == first["customer"]["customerId"])
+        .unwrap();
+    assert_eq!(customer["owner"]["address"]["postalCode"], "1000001");
+    assert_eq!(customer["dogs"][0]["name"], first["dogs"][0]["name"]);
+    assert!(customer["lastVisitedAt"].is_string());
+
+    let (status, candidates) = app
+        .post(path, &json!({ "contact": " HANAKO@EXAMPLE.COM " }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(candidates.as_array().unwrap().len(), 1);
+    assert_eq!(candidates[0]["customerId"], first["customer"]["customerId"]);
+    let (_, candidates) = app
+        .post(path, &json!({ "contact": "hanako@example.co" }))
+        .await;
+    assert_eq!(candidates, json!([]));
+}
+
+#[tokio::test]
+async fn member_lookup_matches_only_the_active_members_exact_dog_or_number() {
+    let app = test_app!("reception_member_lookup");
+    let path = "/v1/receptions/customer-lookup";
+    let mut guest = reception("090-5555-0002", 1);
+    guest["dogs"][0]["name"] = json!("モカ");
+    let (status, receipt) = app.post_reception(&guest).await;
+    assert_eq!(status, StatusCode::CREATED, "{receipt}");
+    let customer_id = receipt["customer"]["customerId"].as_str().unwrap();
+    app.field.plans.lock().unwrap().insert(
+        customer_id.into(),
+        json!({
+            "id": "free-plan", "name": "ドッグラン年間会員", "active": true
+        }),
+    );
+    app.field.customer_custom_values.lock().unwrap().insert(
+        customer_id.into(),
+        json!({
+            "member_number": "0042", "other": "staff only"
+        }),
+    );
+    app.field
+        .subjects
+        .lock()
+        .unwrap()
+        .get_mut(customer_id)
+        .unwrap()
+        .push(json!({
+            "id": "old_dog", "subjectType": "dog", "name": "ラテ", "archived": true
+        }));
+    guest["owner"]["name"] = json!("山田 太郎");
+    assert_eq!(app.post_reception(&guest).await.0, StatusCode::CREATED);
+
+    for (by, value) in [("dogName", " モカ "), ("memberNumber", "0042")] {
+        let (status, candidates) = app
+            .post(
+                path,
+                &json!({
+                    "contact": "09055550002", "membership": { "by": by, "value": value }
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{candidates}");
+        assert_eq!(candidates.as_array().unwrap().len(), 1);
+        assert_eq!(candidates[0]["customerId"], customer_id);
+        assert_eq!(candidates[0]["membershipPlan"], "ドッグラン年間会員");
+        assert!(!candidates.to_string().contains("staff only"));
+        assert!(!candidates.to_string().contains("0042"));
+    }
+
+    for (contact, by, value) in [
+        ("09055550002", "dogName", "モ"),
+        ("09055550002", "dogName", "ラテ"),
+        ("09055550002", "memberNumber", "42"),
+        ("09055550003", "memberNumber", "0042"),
+    ] {
+        let (status, candidates) = app
+            .post(
+                path,
+                &json!({
+                    "contact": contact, "membership": { "by": by, "value": value }
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{candidates}");
+        assert_eq!(candidates, json!([]));
+    }
+}
+
+#[tokio::test]
+async fn the_public_returning_flow_leaves_matching_to_the_signed_in_staff() {
+    let app = test_app!("public_returning_flow");
+    let mut guest = reception("090-5555-0002", 1);
+    assert_eq!(app.post_reception(&guest).await.0, StatusCode::CREATED);
+    guest["returningVisit"] = json!(true);
+    guest["owner"]["nameKana"] = json!("");
+    let (status, pending) = app
+        .post_anonymous(
+            &format!("/v1/public/reception/{OPERATOR_ID}/pre-receptions"),
+            &guest,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{pending}");
+    assert_eq!(pending["returningVisit"], true);
+    assert!(pending.get("owner").is_none() && pending.get("customerId").is_none());
+    assert_eq!(app.field.count(), 1);
+
+    let path = format!("/v1/pre-receptions/{}", pending["code"].as_str().unwrap());
+    assert_eq!(app.get_anonymous(&path).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        app.get_as(OTHER_OPERATOR_ID, &path).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, preview) = app.get(&path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview["returningVisit"], true);
+    assert_eq!(preview["owner"]["nameKana"], "");
+    assert!(preview.get("reception").is_none());
+}
+
+#[tokio::test]
+async fn confirms_the_selected_dog_and_reprices_a_two_dog_pre_reception() {
+    let app = test_app!("reduce_pre_reception_dogs");
+    let original = reception("090-5555-0012", 2);
+    let code = app.pre_register(OPERATOR_ID, &original).await;
+    let path = format!("/v1/pre-receptions/{code}/confirm");
+    let rejected = app
+        .post(
+            &path,
+            &json!({ "reception": reception("090-5555-0012", 3) }),
+        )
+        .await;
+    assert_eq!(rejected.0, StatusCode::BAD_REQUEST);
+    assert_eq!(app.field.count(), 0);
+
+    let mut reduced = original.clone();
+    reduced["dogs"] = json!([original["dogs"][1]]);
+    let (status, receipt) = app.post(&path, &json!({ "reception": reduced })).await;
+    assert_eq!(status, StatusCode::CREATED, "{receipt}");
+    assert_eq!(receipt["dogCount"], 1);
+    assert_eq!(receipt["totalAmount"], 1600);
+    assert_eq!(receipt["dogs"][0]["name"], original["dogs"][1]["name"]);
+    let ledger = app.field.usage_requests.lock().unwrap();
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(ledger[0]["subjectIds"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn reuses_an_explicitly_selected_guest_with_email_only_and_no_plan() {
+    let app = test_app!("returning_guest_email");
+    let mut guest = reception("090-5555-0002", 1);
+    let (status, first) = app.post_reception(&guest).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    *app.field.allow_missing_phone.lock().unwrap() = true;
+    guest["owner"]["phone"] = json!("");
+    guest["confirmedCustomerId"] = first["customer"]["customerId"].clone();
+    let (status, stage) = app.post("/v1/pre-receptions", &guest).await;
+    assert_eq!(status, StatusCode::CREATED, "{stage}");
+    let confirm_path = format!(
+        "/v1/pre-receptions/{}/confirm",
+        stage["code"].as_str().unwrap()
+    );
+    let mut wrong_contact = guest.clone();
+    wrong_contact["owner"]["email"] = json!("another@example.com");
+    let (status, rejected) = app
+        .post(&confirm_path, &json!({ "reception": wrong_contact }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert_eq!(app.field.count(), 1);
+
+    let (status, accepted) = app
+        .post(&confirm_path, &json!({ "reception": guest }))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{accepted}");
+    assert_eq!(
+        accepted["customer"]["customerId"],
+        first["customer"]["customerId"]
+    );
+    assert_eq!(app.field.count(), 1);
 }
 
 #[tokio::test]

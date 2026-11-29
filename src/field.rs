@@ -440,8 +440,8 @@ impl FieldClient {
         &self,
         credentials: FieldCredentials<'_>,
         query: CustomerQuery<'_>,
-    ) -> Result<(Vec<Customer>, bool), FieldError> {
-        let list: StoreKitList<Customer> = self
+    ) -> Result<(Vec<CustomerProfile>, bool), FieldError> {
+        let list: StoreKitList<CustomerProfile> = self
             .request(Method::GET, &customers_path(&query), credentials, None)
             .await?;
         let has_more = list.has_more.ok_or_else(|| {
@@ -823,6 +823,15 @@ pub struct Customer {
     pub name_kana: Option<String>,
     #[serde(default)]
     pub phone: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CustomerProfile {
+    #[serde(flatten)]
+    pub customer: Customer,
+    pub address: Option<crate::receptions::OwnerAddress>,
+    pub birth_date: Option<String>,
+    pub sex: Option<String>,
 }
 
 impl Customer {

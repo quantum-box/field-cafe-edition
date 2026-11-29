@@ -2,6 +2,11 @@ import CredentialPhoto from './CredentialPhoto'
 import { DatePicker } from './DatePicker'
 import { ChoiceSelect } from './ChoiceSelect'
 import { OwnerFields, CustomFields } from './ReceptionFields'
+import ReturningCustomerLookup from './ReturningCustomerLookup'
+import {
+  keepDogLabel, receptionAmount, receptionCourse, receptionDogCount, receptionFieldLabel, receptionRule, receptionTranslator,
+  type ReceptionLocale,
+} from '../../shared/reception-language'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   confirmPreReception,
@@ -20,8 +25,9 @@ import {
   type ReceptionForm,
   type ReceptionOwnerInput,
   type CustomerRecord,
+  type ReturningCustomer,
 } from './api'
-import { formatSex, formatYen, today } from './format'
+import { formatSex, today } from './format'
 import {
   fieldSetting,
   EMPTY_OWNER,
@@ -43,6 +49,14 @@ const STEPS = [
   { short: '愛犬', title: '愛犬について', help: '本日利用する愛犬の情報を入力してください。' },
   { short: '確認事項', title: 'ご利用前の確認', help: '安全にご利用いただくため、確認事項にご同意ください。' },
   { short: '最終確認', title: '入力内容の確認', help: '内容にお間違いがなければ、受付してください。' },
+] as const
+
+const ENGLISH_STEPS = [
+  { short: 'Pass', title: 'Choose an admission pass', help: 'Choose how many dogs are visiting today.' },
+  { short: 'Guest', title: 'Your details', help: 'Enter your contact details for check-in.' },
+  { short: 'Dogs', title: 'Your dogs', help: 'Enter the details of the dogs visiting today.' },
+  { short: 'Checklist', title: 'Before you visit', help: 'Read and confirm each item before continuing.' },
+  { short: 'Review', title: 'Review your check-in', help: 'Check your details before submitting.' },
 ] as const
 
 /** 確認事項・会員確認・証明書を扱う段階。会員候補の照会はここから始める。 */
@@ -76,7 +90,13 @@ export function msUntilNextPricingBoundary(now: Date): number {
   return next - elapsed
 }
 
-export default function Reception({ initialCode = '', onCancel }: { initialCode?: string; onCancel?: () => void } = {}) {
+export default function Reception({ initialCode = '', onCancel, returningCustomer, staff = false }: { initialCode?: string; onCancel?: () => void; returningCustomer?: ReturningCustomer; staff?: boolean } = {}) {
+  const [locale, setLocale] = useState<ReceptionLocale>('ja')
+  const t = receptionTranslator(locale)
+  const steps = locale === 'en' ? ENGLISH_STEPS : STEPS
+  const amount = (value: number) => receptionAmount(value, locale)
+  const sexName = (value: string) => t(formatSex(value), value === 'male' ? 'Male' : value === 'female' ? 'Female' : value)
+  const fieldLabel = (value: string) => receptionFieldLabel(value, locale)
   const [connection, setConnection] = useState<ConnectionState>('loading')
   const [form, setForm] = useState<ReceptionForm | null>(null)
   const formRef = useRef(form)
@@ -104,8 +124,11 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
   const [formError, setFormError] = useState<string | null>(null)
   const [currentStep, setCurrentStep] = useState(0)
   const [dogCount, setDogCount] = useState<number | null>(null)
-  const [owner, setOwner] = useState<ReceptionOwnerInput>(EMPTY_OWNER)
-  const [postalMessage, setPostalMessage] = useState('')
+  const [reducingDogs, setReducingDogs] = useState(false)
+  const [memberStepReached, setMemberStepReached] = useState(false)
+  const preservedDogNames = useRef<string | null>(null)
+  const [owner, setOwner] = useState<ReceptionOwnerInput>(returningCustomer?.owner ?? EMPTY_OWNER)
+  const [postalMessage, setPostalMessage] = useState<'' | 'searching' | 'filled' | 'choose' | 'missing' | 'error'>('')
   const [postalCandidates, setPostalCandidates] = useState<PostalAddress[]>([])
   const [postalRetry, setPostalRetry] = useState(0)
   const addressRevision = useRef(0)
@@ -126,6 +149,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
   const restoredDraftCode = useRef<string | null>(null)
   const restoredLinksCode = useRef<string | null>(null)
   const [preview, setPreview] = useState<PreReceptionSummary | null>(null)
+  const [linkedPreviewCustomerId, setLinkedPreviewCustomerId] = useState('')
   const [codeError, setCodeError] = useState<string | null>(null)
   const [codeBusy, setCodeBusy] = useState(false)
   const stepHeadingRef = useRef<HTMLHeadingElement>(null)
@@ -213,7 +237,9 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
   useEffect(() => {
     setCurrentStep(0)
     setDogCount(null)
-    setOwner(EMPTY_OWNER)
+    setReducingDogs(false)
+    setMemberStepReached(false)
+    setOwner(returningCustomer?.owner ?? EMPTY_OWNER)
     setDogs([emptyDog()])
     setConfirmedRules([])
     setFieldConsents({})
@@ -225,12 +251,23 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     setSubmitError(null)
   }, [store?.id])
 
-  // 最終確認へ進んでも会員の確認結果は消さない。段階の番号ではなく「確認事項まで来たか」で見る。
-  const memberStepReached = currentStep >= RULES_STEP
+  const membershipConfirmationEnabled = Boolean(form?.receptionFields.some(field =>
+    (field.fieldKey === 'plan' || field.fieldKey === 'credential') && field.enabled))
+  const selectedCustomerId = preview ? linkedPreviewCustomerId || preview.reception?.confirmedCustomerId : returningCustomer?.customerId
+  const receptionCustomerId = selectedCustomerId || confirmedCustomerId
+  const staffHandoff = Boolean(preview?.returningVisit && !staff)
+
+  // 入力を直しに戻っても、連絡先が変わらなければ会員と愛犬の照合結果を使う。
   useEffect(() => {
     const controller = new AbortController()
     setMemberCandidates([]); setConfirmedCustomerId(''); setMemberLookupError(null)
-    if ((!preview && !memberStepReached) || !form?.receptionFields.some(field => (field.fieldKey === 'plan' || field.fieldKey === 'credential') && field.enabled) || !owner.phone.trim()) { setMemberLookupPending(false); return () => controller.abort() }
+    setMemberLookupPending(false)
+    if (staffHandoff || (!preview && !memberStepReached) || !membershipConfirmationEnabled) return
+    if (selectedCustomerId) {
+      setConfirmedCustomerId(selectedCustomerId)
+      return
+    }
+    if (!owner.phone.trim()) return
     setMemberLookupPending(true)
     const nameKey = owner.name.replace(/\s/gu, '')
     const phoneKey = owner.phone.replace(/\D/gu, '')
@@ -238,12 +275,10 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
       if (!controller.signal.aborted) {
         const matches = items.filter(item => item.name.replace(/\s/gu, '') === nameKey && (item.phone ?? '').replace(/\D/gu, '') === phoneKey)
         setMemberCandidates(matches)
-        const savedCustomerId = preview?.reception?.confirmedCustomerId
-        if (savedCustomerId && matches.some(item => item.customerId === savedCustomerId)) setConfirmedCustomerId(savedCustomerId)
       }
     }).catch(cause => { if (!controller.signal.aborted) setMemberLookupError(cause instanceof Error ? cause.message : '会員候補を確認できません。') }).finally(() => { if (!controller.signal.aborted) setMemberLookupPending(false) })
     return () => controller.abort()
-  }, [preview, memberStepReached, form, owner.name, owner.phone, store?.id])
+  }, [preview, staffHandoff, memberStepReached, membershipConfirmationEnabled, selectedCustomerId, owner.name, owner.phone, store?.id])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -259,7 +294,12 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
   }, [confirmedCustomerId, store?.id])
 
   const dogNames = JSON.stringify(dogs.map(dog => dog.name))
-  useEffect(() => { setSubjectChoices([]); setConfirmedCredentialIds([]); setNewCredentials([]); setCredentialUpdates([]) }, [dogNames])
+  useEffect(() => {
+    const preserved = preservedDogNames.current === dogNames
+    preservedDogNames.current = null
+    if (preserved) return
+    setSubjectChoices([]); setConfirmedCredentialIds([]); setNewCredentials([]); setCredentialUpdates([])
+  }, [dogNames])
 
   const subjectsConfirmed = !confirmedCustomerId || (memberDetails?.id === confirmedCustomerId && !subjectError && dogs.every((_, index) => subjectChoices[index] !== undefined))
   const confirmedSubjects = () => confirmedCustomerId ? { confirmedSubjectIds: dogs.map((_, index) => subjectChoices[index] ?? null), ...(confirmedCredentialIds.length ? { confirmedCredentialIds } : {}), ...(credentialUpdates.length ? { credentialUpdates: credentialUpdates.map(({ expiryAbsent: _expiryAbsent, manual, ...update }) => ({ ...update, verified: manual ? false : update.verified })) } : {}) } : {}
@@ -277,7 +317,9 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     void loadForm()
   }
 
-  const businessDate = useMemo(today, [])
+  const businessDate = useMemo(() => locale === 'ja' ? today() : new Intl.DateTimeFormat('en', {
+    timeZone: 'Asia/Tokyo', month: 'long', day: 'numeric', weekday: 'short',
+  }).format(new Date()), [locale])
   const limits = form?.limits
   const course = form?.courses.find((entry) => entry.dogCount === dogCount)
   const totalAmount = course?.amount ?? 0
@@ -296,9 +338,52 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     fieldConsentItems.filter((item) => fieldConsents[item.consentKey] === true).length
 
   const selectCourse = (size: number) => {
+    if (size === 1 && dogs.length === 2 && dogs.some(dog =>
+      dog.name || dog.breed || dog.ageYears || dog.sex || dog.birthDate || dog.note || dog.customFields)) {
+      setReducingDogs(true)
+      return
+    }
+    setReducingDogs(false)
+    if (size > dogs.length) preservedDogNames.current = JSON.stringify([...dogs.map(dog => dog.name), ...Array<string>(size - dogs.length).fill('')])
     setDogCount(size)
     setDogs((current) => Array.from({ length: size }, (_, index) => current[index] ?? emptyDog()))
     setStepError(null)
+  }
+
+  const keepDog = (index: number) => {
+    const dog = dogs[index]
+    if (!dog || readingPhotos.size > 0 || submitting || codeBusy) return
+    const subject = subjectChoices[index]
+    const retainedCredentials = new Set(memberDetails?.data.credentials
+      .filter(item => !item.archived && (!item.subjectId || item.subjectId === subject))
+      .map(item => item.id))
+    preservedDogNames.current = JSON.stringify([dog.name])
+    setDogs([dog])
+    setDogCount(1)
+    setSubjectChoices([subject])
+    setConfirmedCredentialIds(current => current.filter(id => retainedCredentials.has(id)))
+    setCredentialUpdates(current => current.filter(update => retainedCredentials.has(update.id)))
+    setNewCredentials(current => current.filter(item => item.dogIndex === index).map(item => ({ ...item, dogIndex: 0 })))
+    setReducingDogs(false)
+    setStepError(null)
+    setCodeError(null)
+    setSubmitError(null)
+    focusStep()
+  }
+
+  const renderDogReduction = (showButton: boolean) => {
+    if (dogs.length !== 2 || !form?.courses.some(option => option.dogCount === 1)) return null
+    const disabled = submitting || codeBusy || readingPhotos.size > 0
+    if (!reducingDogs) return showButton && <button type="button" className="back-button" disabled={disabled} onClick={() => setReducingDogs(true)}>{t('1頭に変更する', 'Change to one dog')}</button>
+    return <fieldset className="dog-reduction" disabled={disabled}>
+      <legend>{t('受付する1頭を選んでください', 'Choose the dog you are checking in')}</legend>
+      <div>
+        {dogs.map((_, index) => <button type="button" className="back-button" key={index} onClick={() => keepDog(index)}>
+          {keepDogLabel(dogs.map(dog => dog.name), index, locale)}
+        </button>)}
+        <button type="button" className="back-button" onClick={() => setReducingDogs(false)}>{t('2頭のままにする', 'Keep both dogs')}</button>
+      </div>
+    </fieldset>
   }
 
   useEffect(() => {
@@ -306,27 +391,28 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     setPostalCandidates([])
     setPostalMessage('')
     if (!form || !fieldSetting(form, 'customer_address', '住所').enabled || !/^\d{7}$/.test(normalized)) return
+    if (returningCustomer?.owner.address?.postalCode === postalCode && addressRevision.current === 0 && postalRetry === 0) return
     let active = true
     const revision = addressRevision.current
     const controller = new AbortController()
     const timer = window.setTimeout(async () => {
       if (addressRevision.current !== revision) return
-      setPostalMessage('住所を検索しています…')
+      setPostalMessage('searching')
       const timeout = window.setTimeout(() => controller.abort(), 8000)
       try {
         const addresses = await lookupPostalAddress(normalized, controller.signal)
         if (!active || controller.signal.aborted || addressRevision.current !== revision) return
         if (addresses.length === 1) {
           setOwner((current) => current.address ? { ...current, address: { ...current.address, ...addresses[0] } } : current)
-          setPostalMessage('住所を入力しました。番地・建物名を追記してください。')
+          setPostalMessage('filled')
         } else if (addresses.length > 1) {
           setPostalCandidates(addresses)
-          setPostalMessage('住所の候補を選んでください。')
+          setPostalMessage('choose')
         } else {
-          setPostalMessage('住所が見つかりません。郵便番号を確認するか、手入力してください。')
+          setPostalMessage('missing')
         }
       } catch {
-        if (active && addressRevision.current === revision) setPostalMessage('住所を取得できませんでした。再検索するか、手入力してください。')
+        if (active && addressRevision.current === revision) setPostalMessage('error')
       } finally {
         window.clearTimeout(timeout)
       }
@@ -336,7 +422,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [postalCode, postalRetry, form, store?.id])
+  }, [postalCode, postalRetry, form, store?.id, returningCustomer])
 
   const addressSummary = owner.address
     ? [owner.address.postalCode, owner.address.state, owner.address.city, owner.address.address1, owner.address.address2].filter(Boolean).join(' ')
@@ -360,6 +446,8 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
 
   const focusStep = () => window.requestAnimationFrame(() => stepHeadingRef.current?.focus())
   const moveToStep = (step: number) => {
+    if (step >= RULES_STEP) setMemberStepReached(true)
+    setReducingDogs(false)
     setCurrentStep(step)
     setStepError(null)
     setSubmitError(null)
@@ -369,18 +457,18 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
   const continueToNextStep = () => {
     if (!limits) return
     if (currentStep === 0 && dogCount === null) {
-      setStepError('利用する愛犬の頭数を選んでください。')
+      setStepError(t('利用する愛犬の頭数を選んでください。', 'Choose how many dogs are visiting.'))
       return
     }
     if (currentStep === 1) {
-      const error = validateOwner(owner, limits, form ?? undefined)
+      const error = ownerError()
       if (error) {
         setStepError(error)
         return
       }
     }
     if (currentStep === 2) {
-      const error = validateDogs(dogs, limits, form ?? undefined)
+      const error = validateDogs(dogs, limits, form ?? undefined, locale)
       if (error) {
         setStepError(error)
         return
@@ -396,27 +484,41 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     moveToStep(Math.min(currentStep + 1, REVIEW_STEP))
   }
 
+  function ownerError() {
+    if (!limits) return null
+    const error = validateOwner(owner, limits, form ?? undefined, locale)
+    if (error || !returningCustomer) return error
+    const submitted = toOwnerInput(owner, form ?? undefined)
+    const saved = returningCustomer.owner
+    const sameName = submitted.name.replace(/\s/gu, '') === saved.name.replace(/\s/gu, '')
+    const phone = submitted.phone.replace(/\D/gu, '')
+    const samePhone = phone && phone === saved.phone.replace(/\D/gu, '')
+    const sameEmail = submitted.email && submitted.email.toLowerCase() === saved.email?.trim().toLowerCase()
+    return sameName && (samePhone || sameEmail) ? null
+      : 'お名前と登録済みの連絡先を確認してください。別のお客さまの場合は、受付確認の一覧から検索し直してください。'
+  }
+
   /** 受付を送れない理由。最終確認へ進む前と、送信の直前の両方で確かめる。 */
   const submitBlocker = (): string | null => {
     if (!limits) return null
-    if (readingPhotos.size > 0) return '写真の読み取りが終わるまでお待ちください。'
-    if (!credentialUpdatesValid) return '更新する証明書の情報を確認してください。'
-    if (!newCredentialsValid) return '証明書の有効期限を入力してください。写真から読み取った場合は、日付の確認も必要です。'
-    if (!credentialConfirmed) return '証明書を確認してください。登録がない場合は Field で登録してください。'
-    if (!subjectsConfirmed) return '愛犬の登録情報を確認し、それぞれ選択してください。'
-    if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) return '既存会員の候補を確認し、該当するお客さまを選択してください。'
-    const error = validateOwner(owner, limits, form ?? undefined) ?? validateDogs(dogs, limits, form ?? undefined)
+    if (readingPhotos.size > 0) return t('写真の読み取りが終わるまでお待ちください。', 'Wait for the photo scan to finish.')
+    if (!credentialUpdatesValid) return t('更新する証明書の情報を確認してください。', 'Review the information for the certificate you are updating.')
+    if (!newCredentialsValid) return t('証明書の有効期限を入力してください。写真から読み取った場合は、日付の確認も必要です。', 'Enter the certificate expiry date. If you scanned a photo, confirm the date as well.')
+    if (!credentialConfirmed) return t('証明書を確認してください。登録がない場合は Field で登録してください。', 'Check the vaccination certificate. Ask staff if you need to add one.')
+    if (!subjectsConfirmed) return t('愛犬の登録情報を確認し、それぞれ選択してください。', 'Choose a registered dog or add a new dog for each entry.')
+    if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) return t('既存会員の候補を確認し、該当するお客さまを選択してください。', 'Review the member matches and select the correct guest.')
+    const error = ownerError() ?? validateDogs(dogs, limits, form ?? undefined, locale)
     if (error) return error
-    if (!allRulesConfirmed || !fieldConsentsComplete) return '確認事項にチェックが入っていません。「確認事項」へ戻ってご確認ください。'
+    if (!allRulesConfirmed || !fieldConsentsComplete) return t('確認事項にチェックが入っていません。「確認事項」へ戻ってご確認ください。', 'Go back to the checklist and confirm every required item.')
     return null
   }
 
   const submitReception = async () => {
-    if (currentStep !== REVIEW_STEP || submitting || !limits || dogCount === null) return
+    if (currentStep !== REVIEW_STEP || submitting || !limits || dogCount === null || reducingDogs) return
     const blocker = submitBlocker()
     if (blocker) { setStepError(blocker); return }
     if (connection !== 'connected') {
-      setSubmitError('受付サービスへ接続できません。再接続してからお試しください。')
+      setSubmitError(t('受付サービスへ接続できません。再接続してからお試しください。', 'Check-in is unavailable. Reconnect and try again.'))
       return
     }
 
@@ -427,7 +529,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
         owner: toOwnerInput(owner, form ?? undefined),
         dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)),
         confirmedRules,
-        ...(confirmedCustomerId ? { confirmedCustomerId } : {}),
+        ...(receptionCustomerId ? { confirmedCustomerId: receptionCustomerId } : {}),
         ...confirmedSubjects(),
         ...(planId ? { planId } : {}),
         ...(newCredentials.length ? { newCredentials: newCredentials.map(({ draftId: _draftId, expiryAbsent: _expiryAbsent, manual, ...credential }) => ({ ...credential, verified: manual ? false : credential.verified })) } : {}),
@@ -448,13 +550,17 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
       setReceipt(result)
       setReceiptCredential(credentialOutcome())
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : '受付を登録できませんでした')
+      setSubmitError(locale === 'ja' && error instanceof Error ? error.message : t('受付を登録できませんでした', 'Could not complete check-in. Ask staff to check the result.'))
     } finally {
       setSubmitting(false)
     }
   }
 
   const resetReception = () => {
+    if (returningCustomer && onCancel) { onCancel(); return }
+    setLocale('ja')
+    setReducingDogs(false)
+    setMemberStepReached(false)
     setCurrentStep(0)
     setDogCount(null)
     setOwner(EMPTY_OWNER)
@@ -489,6 +595,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     if (onCancel) { onCancel(); return }
     // 覗いた内容を残さない。次のお客さまの画面に前の人が出ないように。
     setCodeEntryOpen(false)
+    setReducingDogs(false)
     setCode('')
     setPreview(null)
     setCodeError(null)
@@ -504,18 +611,18 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
   const lookUpCode = async (value = code) => {
     const entered = value.replace(/\D/g, '')
     if (entered.length !== PRE_RECEPTION_CODE_LEN) {
-      setCodeError(`受付コードは${PRE_RECEPTION_CODE_LEN}桁の数字です。もう一度ご確認ください。`)
+      setCodeError(t(`受付コードは${PRE_RECEPTION_CODE_LEN}桁の数字です。もう一度ご確認ください。`, `Enter the ${PRE_RECEPTION_CODE_LEN}-digit check-in code.`))
       return
     }
     setCodeBusy(true)
     setCodeError(null)
+    setLinkedPreviewCustomerId('')
     const storeId = store?.id
     try {
       const found = await fetchPreReception(entered)
       if (currentStoreId.current !== storeId) return
       const draft = found.reception
       setPreview(found)
-      setConfirmedCustomerId(draft?.confirmedCustomerId ?? '')
       setDogCount(found.dogCount)
       setOwner({
         ...(draft?.owner ?? found.owner),
@@ -541,7 +648,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
           return
         }
       } catch { /* Keep the original lookup error. */ }
-      setCodeError(error instanceof Error ? error.message : '受付コードを確認できませんでした')
+      setCodeError(locale === 'ja' && error instanceof Error ? error.message : t('受付コードを確認できませんでした', 'Could not find that code. Check the digits and try again.'))
     } finally {
       setCodeBusy(false)
     }
@@ -561,7 +668,7 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
       restoredLinksCode.current = null
       return
     }
-    if (confirmedCustomerId !== (draft.confirmedCustomerId ?? '')) return
+    if (membershipConfirmationEnabled && confirmedCustomerId !== (draft.confirmedCustomerId ?? '')) return
     if (restoredDraftCode.current !== preview.code) {
       restoredDraftCode.current = preview.code
       setPlanId(draft.planId ?? '')
@@ -570,39 +677,39 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
         .map(answer => [answer.consentKey, answer.accepted])))
       setNewCredentials((draft.newCredentials ?? []).map(credential => ({ ...credential, draftId: crypto.randomUUID(), manual: !credential.verified })))
     }
-    if (restoredLinksCode.current !== preview.code && (!draft.confirmedCustomerId || memberDetails?.id === draft.confirmedCustomerId)) {
+    if (restoredLinksCode.current !== preview.code && (!membershipConfirmationEnabled || !draft.confirmedCustomerId || memberDetails?.id === draft.confirmedCustomerId)) {
       restoredLinksCode.current = preview.code
       setSubjectChoices(draft.confirmedSubjectIds ?? [])
       setConfirmedCredentialIds(draft.confirmedCredentialIds ?? [])
       setCredentialUpdates((draft.credentialUpdates ?? []).map(update => ({ ...update, manual: update.verified !== true })))
     }
-  }, [preview, confirmedCustomerId, memberDetails?.id])
+  }, [preview, confirmedCustomerId, memberDetails?.id, membershipConfirmationEnabled])
 
   const confirmCode = async () => {
-    if (!preview || !fieldConsentsComplete || !limits) return
-    if (readingPhotos.size > 0) { setCodeError('写真の読み取りが終わるまでお待ちください。'); return }
-    if (!credentialUpdatesValid) { setCodeError("更新する証明書の情報を確認してください。"); return }
-    if (!newCredentialsValid) { setCodeError('証明書の有効期限を入力してください。写真から読み取った場合は、日付の確認も必要です。'); return }
-    if (!credentialConfirmed) { setCodeError('証明書を確認してください。登録がない場合は Field で登録してください。'); return }
-    if (!subjectsConfirmed) { setCodeError("愛犬の登録情報を確認し、それぞれ選択してください。"); return }
-    if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setCodeError('既存会員の候補を確認し、該当するお客さまを選択してください。'); return }
-    const error = validateOwner(owner, limits, form ?? undefined) ?? validateDogs(dogs, limits, form ?? undefined)
+    if (!preview || staffHandoff || reducingDogs || !fieldConsentsComplete || !limits) return
+    if (readingPhotos.size > 0) { setCodeError(t('写真の読み取りが終わるまでお待ちください。', 'Wait for the photo scan to finish.')); return }
+    if (!credentialUpdatesValid) { setCodeError(t('更新する証明書の情報を確認してください。', 'Review the information for the certificate you are updating.')); return }
+    if (!newCredentialsValid) { setCodeError(t('証明書の有効期限を入力してください。写真から読み取った場合は、日付の確認も必要です。', 'Enter the certificate expiry date. If you scanned a photo, confirm the date as well.')); return }
+    if (!credentialConfirmed) { setCodeError(t('証明書を確認してください。登録がない場合は Field で登録してください。', 'Check the vaccination certificate. Ask staff if you need to add one.')); return }
+    if (!subjectsConfirmed) { setCodeError(t('愛犬の登録情報を確認し、それぞれ選択してください。', 'Choose a registered dog or add a new dog for each entry.')); return }
+    if (memberLookupPending || memberLookupError || (memberCandidates.length > 0 && !confirmedCustomerId)) { setCodeError(t('既存会員の候補を確認し、該当するお客さまを選択してください。', 'Review the member matches and select the correct guest.')); return }
+    const error = validateOwner(owner, limits, form ?? undefined, locale) ?? validateDogs(dogs, limits, form ?? undefined, locale)
     if (error) { setCodeError(error); return }
     if (connection !== 'connected') {
-      setCodeError('受付サービスへ接続できません。再接続してからお試しください。')
+      setCodeError(t('受付サービスへ接続できません。再接続してからお試しください。', 'Check-in is unavailable. Reconnect and try again.'))
       return
     }
     setCodeBusy(true)
     setCodeError(null)
     try {
-      const result = await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(confirmedCustomerId ? { confirmedCustomerId } : {}), ...confirmedSubjects(), ...(newCredentials.length ? { newCredentials: newCredentials.map(({ draftId: _draftId, expiryAbsent: _expiryAbsent, manual, ...credential }) => ({ ...credential, verified: manual ? false : credential.verified })) } : {}) })
+      const result = await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(receptionCustomerId ? { confirmedCustomerId: receptionCustomerId } : {}), ...confirmedSubjects(), ...(newCredentials.length ? { newCredentials: newCredentials.map(({ draftId: _draftId, expiryAbsent: _expiryAbsent, manual, ...credential }) => ({ ...credential, verified: manual ? false : credential.verified })) } : {}) })
       if (store?.id && window.localStorage.getItem(`field-cafe.pending-staff.${store.id}`) === preview.code) {
         window.localStorage.removeItem(`field-cafe.pending-staff.${store.id}`); setPendingStaffCode(null)
       }
       setReceipt(result)
       setReceiptCredential(credentialOutcome())
     } catch (error) {
-      setCodeError(error instanceof Error ? error.message : '受付を登録できませんでした')
+      setCodeError(locale === 'ja' && error instanceof Error ? error.message : t('受付を登録できませんでした', 'Could not complete check-in. Ask staff to check the result.'))
     } finally {
       setCodeBusy(false)
     }
@@ -636,63 +743,63 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
 
   const renderPendingStaff = () => pendingStaffCode && <div role="alert">
     <p>前回の受付コード {pendingStaffCode} の結果を確認してください。受付履歴または受付一覧で状態を確認するまで、同じお客さまを再登録しないでください。</p>
-    <button type="button" disabled={pendingResultBusy} onClick={() => void checkPendingResult()}>受付結果を確認</button>
+    <button type="button" disabled={pendingResultBusy} onClick={() => void checkPendingResult()}>{t('受付結果を確認', 'Check the previous result')}</button>
     {pendingResultMessage && <p>{pendingResultMessage}</p>}
-    <button type="button" onClick={() => { if (store?.id) window.localStorage.removeItem(`field-cafe.pending-staff.${store.id}`); setPendingStaffCode(null) }}>受付状況を確認して解除</button>
+    <button type="button" onClick={() => { if (store?.id) window.localStorage.removeItem(`field-cafe.pending-staff.${store.id}`); setPendingStaffCode(null) }}>{t('受付状況を確認して解除', 'Clear after checking the result')}</button>
   </div>
 
-  const renderPlanSelection = () => form?.receptionFields.some(field => field.fieldKey === 'plan' && field.enabled) && <label className="field"><span>会員プラン（登録済みの場合は選択不要）</span><ChoiceSelect label="会員プラン" value={planId} onChange={setPlanId} options={[{ value: '', label: '登録済み、または選択しない' }, ...(form.membershipPlans ?? []).map(plan => ({ value: plan.id, label: `${plan.name}${plan.feeJpy !== 0 ? '（Field で料金・登録を確認）' : ''}`, disabled: plan.feeJpy !== 0 }))]} /></label>
+  const renderPlanSelection = () => form?.receptionFields.some(field => field.fieldKey === 'plan' && field.enabled) && <label className="field"><span>{t('会員プラン（登録済みの場合は選択不要）', 'Membership plan (skip if already enrolled)')}</span><ChoiceSelect label={t('会員プラン', 'Membership plan')} value={planId} onChange={setPlanId} options={[{ value: '', label: t('登録済み、または選択しない', 'Already enrolled or skip') }, ...(form.membershipPlans ?? []).map(plan => ({ value: plan.id, label: `${plan.name}${plan.feeJpy !== 0 ? t('（Field で料金・登録を確認）', ' (ask staff about registration)') : ''}`, disabled: plan.feeJpy !== 0 }))]} /></label>
 
   const renderFieldConsents = () => fieldConsentItems.length > 0 && (
     <fieldset className="rules-list field-consents" aria-labelledby="field-consents-title">
-      <p id="field-consents-title" className="field-consents-title">お客さま登録の確認事項</p>
+      <p id="field-consents-title" className="field-consents-title">{t('お客さま登録の確認事項', 'Guest registration checklist')}</p>
       {fieldConsentItems.map((item) => (
         <label key={item.consentKey} className={fieldConsents[item.consentKey] ? 'is-checked' : ''}>
           <input type="checkbox" checked={fieldConsents[item.consentKey] === true}
             onChange={(event) => setFieldConsents((current) => ({ ...current, [item.consentKey]: event.target.checked }))} />
           <span className="check-box" aria-hidden="true">✓</span>
-          <span><strong>{item.label}{item.required && '（必須）'}</strong>{item.body && <small>{item.body}</small>}</span>
+          <span><strong>{item.label}{item.required && t('（必須）', ' (required)')}</strong>{item.body && <small>{item.body}</small>}</span>
         </label>
       ))}
     </fieldset>
   )
 
   const renderMemberConfirmation = () => <>
-    {memberLookupError && <p role="alert">{memberLookupError}</p>}
-    {memberCandidates.length > 0 && <fieldset><legend>既存会員の本人確認</legend><p>候補の情報を確認して該当するお客さまを選んでください。</p>{memberCandidates.map(candidate => <label key={candidate.customerId}><input type="radio" name="confirmed-customer" checked={confirmedCustomerId === candidate.customerId} onChange={() => setConfirmedCustomerId(candidate.customerId)} />{candidate.name} · 電話番号下4桁: {(candidate.phone ?? '').replace(/\D/gu, '').slice(-4)} · 愛犬: {candidate.dogs.map(dog => dog.name).join('、') || '登録なし'}</label>)}</fieldset>}
-    {subjectError && <p role="alert">{subjectError}</p>}
-    {confirmedCustomerId && !memberDetails && !subjectError && <p role="status">愛犬の登録情報を確認しています…</p>}
-    {memberDetails?.id === confirmedCustomerId && dogs.map((dog, index) => <label key={index}>愛犬「{dog.name}」の登録確認
-      <ChoiceSelect label={`愛犬 ${dog.name} の登録確認`} value={subjectChoices[index] === undefined ? '' : subjectChoices[index] === null ? 'new' : `existing:${subjectChoices[index]}`} onChange={value => {
+    {memberLookupError && <p role="alert">{t(memberLookupError, 'Could not look up membership. Ask staff for help.')}</p>}
+    {memberCandidates.length > 0 && <fieldset><legend>{t('既存会員の本人確認', 'Verify an existing member')}</legend><p>{t('候補の情報を確認して該当するお客さまを選んでください。', 'Review the results and select the matching guest.')}</p>{memberCandidates.map(candidate => <label key={candidate.customerId}><input type="radio" name="confirmed-customer" checked={confirmedCustomerId === candidate.customerId} onChange={() => setConfirmedCustomerId(candidate.customerId)} />{candidate.name} · {t('電話番号下4桁', 'Last 4 phone digits')} {(candidate.phone ?? '').replace(/\D/gu, '').slice(-4)} · {t('愛犬', 'Dogs')} {candidate.dogs.map(dog => dog.name).join('、') || t('登録なし', 'None registered')}</label>)}</fieldset>}
+    {subjectError && <p role="alert">{t(subjectError, 'Could not load the registered dogs. Ask staff for help.')}</p>}
+    {confirmedCustomerId && !memberDetails && !subjectError && <p role="status">{t('愛犬の登録情報を確認しています…', 'Loading the registered dogs…')}</p>}
+    {memberDetails?.id === confirmedCustomerId && dogs.map((dog, index) => <label key={index}>{t(`愛犬「${dog.name}」の登録確認`, `Registration for ${dog.name}`)}
+      <ChoiceSelect label={t(`愛犬 ${dog.name} の登録確認`, `Registration for ${dog.name}`)} value={subjectChoices[index] === undefined ? '' : subjectChoices[index] === null ? 'new' : `existing:${subjectChoices[index]}`} onChange={value => {
         setConfirmedCredentialIds([]); setNewCredentials([]); setCredentialUpdates([])
         setSubjectChoices(current => { const next = [...current]; next[index] = value === 'new' ? null : value.startsWith('existing:') ? value.slice(9) : undefined; return next })
-      }} options={[{ value: '', label: '選択してください' }, { value: 'new', label: '新規登録する' }, ...memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => ({ value: `existing:${subject.id}`, label: `${subject.name}（${subject.id}）` }))]} />
+      }} options={[{ value: '', label: t('選択してください', 'Select a dog') }, { value: 'new', label: t('新規登録する', 'Register a new dog') }, ...memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => ({ value: `existing:${subject.id}`, label: `${subject.name}（${subject.id}）` }))]} />
     </label>)}
-    {credentialSetting && <fieldset className="credential-section" disabled={submitting || codeBusy}><legend>{credentialSetting.label}の確認{credentialSetting.required && '（必須）'}</legend>
-      <p>写真で読み取るか、日付を手入力してください。手入力した内容はスタッフが後から確認します。有効期限の記載がない場合は接種日から1年間です。</p>
+    {credentialSetting && <fieldset className="credential-section" disabled={submitting || codeBusy}><legend>{t(`${credentialSetting.label}の確認`, `Verify ${fieldLabel(credentialSetting.label).toLowerCase()}`)}{credentialSetting.required && t('（必須）', ' (required)')}</legend>
+      <p>{t('写真で読み取るか、日付を手入力してください。手入力した内容はスタッフが後から確認します。有効期限の記載がない場合は接種日から1年間です。', 'Scan a photo or enter the dates by hand. Staff will verify manually entered dates. If no expiry date is shown, the certificate is valid for one year from vaccination.')}</p>
       {memberDetails?.id === confirmedCustomerId && memberDetails.data.credentials.filter(item => !item.archived && (!item.subjectId || subjectChoices.includes(item.subjectId))).map(item => {
         const update = credentialUpdates.find(entry => entry.id === item.id)
         return <div key={item.id}><label><input type="checkbox" checked={confirmedCredentialIds.includes(item.id)} onChange={event => {
           setConfirmedCredentialIds(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))
           if (!event.target.checked) setCredentialUpdates(current => current.filter(entry => entry.id !== item.id))
-        }} />{item.label} · {memberDetails.data.subjects.find(subject => subject.id === item.subjectId)?.name ?? '会員本人'} · 有効期限: {item.expiresOn ?? '未登録'} · {item.verifiedAt ? '確認記録あり' : '確認記録なし'}</label>
-        {confirmedCredentialIds.includes(item.id) && !update && <button type="button" className="credential-action" disabled={!item.updatedAt} onClick={() => setCredentialUpdates(current => [...current, { id: item.id, expectedUpdatedAt: item.updatedAt!, label: item.label, issuedOn: item.issuedOn, expiresOn: item.expiresOn, verified: null }])}>この証明書を更新</button>}
+        }} />{item.label} · {memberDetails.data.subjects.find(subject => subject.id === item.subjectId)?.name ?? t('会員本人', 'Guest')} · {t('有効期限', 'Expiry date')} {item.expiresOn ?? t('未登録', 'No date')} · {item.verifiedAt ? t('確認記録あり', 'Verified') : t('確認記録なし', 'Not yet verified')}</label>
+        {confirmedCredentialIds.includes(item.id) && !update && <button type="button" className="credential-action" disabled={!item.updatedAt} onClick={() => setCredentialUpdates(current => [...current, { id: item.id, expectedUpdatedAt: item.updatedAt!, label: item.label, issuedOn: item.issuedOn, expiresOn: item.expiresOn, verified: null }])}>{t('この証明書を更新', 'Update this certificate')}</button>}
         {update && <fieldset><legend>{item.label}の更新</legend>
-          <CredentialPhoto label={`${item.label} の更新`} dates={update} disabled={submitting || codeBusy}
+          <CredentialPhoto locale={locale} label={t(`${item.label} の更新`, `Update ${item.label}`)} dates={update} disabled={submitting || codeBusy}
             onBusyChange={busy => photoBusy(item.id, busy)}
             onChange={dates => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, ...dates, verified: null } : entry))} />
-          {!update.manual && <label><input type="checkbox" checked={update.verified === true} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, verified: event.target.checked ? true : null } : entry))} />更新した証明書を確認した</label>}
-          <button type="button" className="credential-action credential-action-quiet" onClick={() => setCredentialUpdates(current => current.filter(entry => entry.id !== item.id))}>更新を取り消す</button>
+          {!update.manual && <label><input type="checkbox" checked={update.verified === true} onChange={event => setCredentialUpdates(current => current.map(entry => entry.id === item.id ? { ...entry, verified: event.target.checked ? true : null } : entry))} />{t('更新した証明書を確認した', 'I checked the updated certificate')}</label>}
+          <button type="button" className="credential-action credential-action-quiet" onClick={() => setCredentialUpdates(current => current.filter(entry => entry.id !== item.id))}>{t('更新を取り消す', 'Cancel update')}</button>
         </fieldset>}</div>
       })}
-      {<><button type="button" className="primary-button" onClick={() => setNewCredentials(current => [...current, { draftId: crypto.randomUUID(), dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', verified: false }])} disabled={readingPhotos.size > 0}>証明書を追加する</button>
+      {<><button type="button" className="primary-button" onClick={() => setNewCredentials(current => [...current, { draftId: crypto.randomUUID(), dogIndex: 0, kind: 'vaccination', label: 'ワクチン接種証明書', verified: false }])} disabled={readingPhotos.size > 0}>{t('証明書を追加する', 'Add a certificate')}</button>
         {newCredentials.map((item, index) => <div className="credential-card" key={item.draftId}>
-          <label>対象の愛犬<ChoiceSelect label={`証明書 ${index + 1} の愛犬`} value={String(item.dogIndex)} onChange={value => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, dogIndex: Number(value), verified: false } : entry))} options={dogs.map((dog, dogIndex) => ({ value: String(dogIndex), label: dog.name }))} /></label>
-          <CredentialPhoto label={`証明書 ${index + 1} `} dates={item} disabled={submitting || codeBusy}
+          <label>{t('対象の愛犬', 'Dog covered by this certificate')}<ChoiceSelect label={t(`証明書 ${index + 1} の愛犬`, `Dog for certificate ${index + 1}`)} value={String(item.dogIndex)} onChange={value => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, dogIndex: Number(value), verified: false } : entry))} options={dogs.map((dog, dogIndex) => ({ value: String(dogIndex), label: dog.name }))} /></label>
+          <CredentialPhoto locale={locale} label={t(`証明書 ${index + 1} `, `Certificate ${index + 1}`)} dates={item} disabled={submitting || codeBusy}
             onBusyChange={busy => photoBusy(item.draftId, busy)}
             onChange={dates => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, manual: dates.manual ?? entry.manual, expiryAbsent: dates.expiryAbsent ?? entry.expiryAbsent, issuedOn: dates.issuedOn === undefined ? entry.issuedOn : dates.issuedOn ?? undefined, expiresOn: dates.expiresOn === undefined ? entry.expiresOn : dates.expiresOn ?? undefined, verified: false } : entry))} />
-          {!item.manual && <label><input type="checkbox" checked={item.verified} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, verified: event.target.checked } : entry))} />証明書を確認した</label>}
-          <button type="button" className="credential-action credential-action-remove" disabled={readingPhotos.size > 0} onClick={() => setNewCredentials(current => current.filter((_, i) => i !== index))}>この証明書を削除</button>
+          {!item.manual && <label><input type="checkbox" checked={item.verified} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, verified: event.target.checked } : entry))} />{t('証明書を確認した', 'I checked the certificate')}</label>}
+          <button type="button" className="credential-action credential-action-remove" disabled={readingPhotos.size > 0} onClick={() => setNewCredentials(current => current.filter((_, i) => i !== index))}>{t('この証明書を削除', 'Remove this certificate')}</button>
         </div>)}
       </>}
     </fieldset>}
@@ -700,9 +807,9 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
 
   const manualCredentials = [...newCredentials, ...credentialUpdates].filter(item => item.manual)
   const renderManualCredentialReminder = () => manualCredentials.length > 0 && (
-    <section className="credential-manual-reminder" aria-label="スタッフの目視確認">
-      <strong>手入力した証明書は、スタッフが後から確認します</strong>
-      <p>手入力した証明書が{manualCredentials.length}件あります。未確認のまま受付を進められます。スタッフは証明書の原本と照合し、必要に応じて日付を修正してください。</p>
+    <section className="credential-manual-reminder" aria-label={t('スタッフの目視確認', 'Staff verification')}>
+      <strong>{t('手入力した証明書は、スタッフが後から確認します', 'Staff will verify manually entered certificates')}</strong>
+      <p>{t(`手入力した証明書が${manualCredentials.length}件あります。未確認のまま受付を進められます。スタッフは証明書の原本と照合し、必要に応じて日付を修正してください。`, 'You can continue now. Staff will compare the dates you entered with the original certificates.')}</p>
     </section>
   )
 
@@ -711,15 +818,15 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
       <header className="step-heading">
         <span>Code</span>
         <div>
-          <h2 id="step-heading" ref={stepHeadingRef} tabIndex={-1}>{preview ? '事前受付内容を確認する' : '事前受付コードを入力する'}</h2>
-          <p>{preview ? 'お客さまの入力内容を確認し、必要な項目を補ってください。' : 'スマートフォンの画面に表示された6桁の受付コードを入力してください。'}</p>
+          <h2 id="step-heading" ref={stepHeadingRef} tabIndex={-1}>{preview ? t('事前受付内容を確認する', 'Review pre-check-in') : t('事前受付コードを入力する', 'Enter a pre-check-in code')}</h2>
+          <p>{preview ? t('お客さまの入力内容を確認し、必要な項目を補ってください。', 'Review your details and complete any missing fields.') : t('スマートフォンの画面に表示された6桁の受付コードを入力してください。', 'Enter the six-digit code shown on your phone.')}</p>
         </div>
       </header>
       <div className="step-body">
         {!preview ? (
           <div className="code-form">
             <label className="field code-field">
-              <span>受付コード <b>必須</b></span>
+              <span>{t('受付コード', 'Check-in code')} <b>{t('必須', 'Required')}</b></span>
               <input
                 inputMode="numeric"
                 autoComplete="one-time-code"
@@ -737,73 +844,96 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
               />
             </label>
             <button type="button" className="primary-button" onClick={() => void lookUpCode()} disabled={codeBusy}>
-              {codeBusy ? '確認中…' : '内容を確認する'}<span aria-hidden="true">→</span>
+              {codeBusy ? t('確認中…', 'Checking…') : t('内容を確認する', 'Review details')}<span aria-hidden="true">→</span>
             </button>
           </div>
+        ) : staffHandoff ? (
+          <p role="status">{t('再来店の受付です。受付コード ', 'Show your return-visit code ')}<strong>{preview.code}</strong>{t('をスタッフにお伝えください。', ' to staff.')}</p>
         ) : (
           <div className="code-review" aria-live="polite">
             <p className="code-review-lead">
-              受付コード <strong>{preview.code}</strong> の内容です。お間違いがなければ受付してください。
+              {t('受付コード ', 'Check-in code ')}<strong>{preview.code}</strong>{t(' の内容です。お間違いがなければ受付してください。', '. Review your details before checking in.')}
             </p>
             <dl className="code-review-fields">
-              <div><dt>お名前</dt><dd>{preview.owner.name}<small>{preview.owner.nameKana}</small></dd></div>
-              <div><dt>電話番号</dt><dd>{preview.owner.phone}</dd></div>
-              {addressSummary && <div><dt>住所</dt><dd>{addressSummary}</dd></div>}
-              <div><dt>ご利用コース</dt><dd>愛犬 {preview.dogCount}頭 / {formatYen(preview.totalAmount)}</dd></div>
+              <div><dt>{t('お名前', 'Name')}</dt><dd>{preview.owner.name}<small>{preview.owner.nameKana}</small></dd></div>
+              <div><dt>{t('電話番号', 'Phone number')}</dt><dd>{preview.owner.phone}</dd></div>
+              {addressSummary && <div><dt>{t('住所', 'Address')}</dt><dd>{addressSummary}</dd></div>}
+              <div><dt>{t('ご利用コース', 'Admission pass')}</dt><dd>{t('愛犬 ', '')}{receptionDogCount(dogCount ?? preview.dogCount, locale)} / {amount(dogCount !== preview.dogCount && course ? course.amount : preview.totalAmount)}</dd></div>
               <div>
-                <dt>愛犬</dt>
+                <dt>{t('愛犬', 'Dogs')}</dt>
                 <dd>
                   <ul className="code-review-dogs">
-                    {preview.dogs.map((dog, index) => (
+                    {dogs.map((dog, index) => (
                       <li key={index}>
                         <strong>{dog.name}</strong>
-                        <span>{dog.breed} / {dog.ageYears}歳 / {formatSex(dog.sex)}</span>
+                        <span>{dog.breed} / {dog.ageYears}{t('歳', ' years')} / {sexName(dog.sex)}</span>
                       </li>
                     ))}
                   </ul>
                 </dd>
               </div>
               <div>
-                <dt>ご利用前の確認</dt>
-                <dd>{preview.confirmedRules.length} 項目 確認済み</dd>
+                <dt>{t('ご利用前の確認', 'Before you visit')}</dt>
+                <dd>{preview.confirmedRules.length} {t('項目 確認済み', 'confirmed')}</dd>
               </div>
             </dl>
+            {renderDogReduction(true)}
+            {preview.returningVisit && (linkedPreviewCustomerId
+              ? <div>
+                <p role="status">登録済みのお客さま情報を呼び出しました。</p>
+                <button type="button" className="refresh-button" onClick={() => {
+                  setLinkedPreviewCustomerId('')
+                  setOwner({ ...preview.owner, email: preview.owner.email ?? '' })
+                  setFieldConsents({})
+                }}>お客さまを選び直す</button>
+              </div>
+              : <ReturningCustomerLookup initialContact={preview.owner.phone || preview.owner.email || ''} onSelect={candidate => {
+                setLinkedPreviewCustomerId(candidate.customerId)
+                setOwner({
+                  ...candidate.owner,
+                  nameKana: candidate.owner.nameKana || preview.owner.nameKana,
+                  phone: candidate.owner.phone || preview.owner.phone,
+                  email: candidate.owner.email || preview.owner.email || '',
+                  address: candidate.owner.address ?? preview.owner.address,
+                })
+                setFieldConsents({})
+              }} />)}
             {form && <>
-              <h3>お客さま情報の確認・追加入力</h3>
+              <h3>{t('お客さま情報の確認・追加入力', 'Review or complete guest details')}</h3>
               {renderMemberConfirmation()}
               {renderPlanSelection()}
-              <OwnerFields form={form} owner={owner} onChange={setOwner} />
+              <OwnerFields locale={locale} form={form} owner={owner} onChange={setOwner} />
               {dogs.map((dog, index) => <fieldset className="dog-card" key={index}>
-                <legend>{dog.name}の追加入力</legend>
+                <legend>{t(`${dog.name}の追加入力`, `Additional details for ${dog.name}`)}</legend>
                 <div className="field-grid">
                   {(['birthDate', 'note', 'sex'] as const).map((key) => {
                     const field = fieldSetting(form, key === 'birthDate' ? 'subject_birth_date' : key === 'note' ? 'subject_note' : 'subject_sex', key, key === 'sex')
-                    return field.enabled && <label className="field" key={key}><span>{field.label} {field.required && <b>必須</b>}</span>
-                      {key === 'sex' ? <ChoiceSelect label="性別" value={dog.sex} onChange={(value) => updateDog(index, 'sex', value as DogForm['sex'])} options={[{ value: '', label: '未選択' }, { value: 'male', label: 'オス' }, { value: 'female', label: 'メス' }]} />
-                        : key === 'birthDate' ? <DatePicker label={field.label} value={dog.birthDate ?? ''} onChange={(value) => updateDog(index, 'birthDate', value)} /> : <input type="text" value={dog[key] ?? ''} onChange={(e) => updateDog(index, key, e.target.value)} />}
+                    return field.enabled && <label className="field" key={key}><span>{fieldLabel(field.label)} {field.required && <b>{t('必須', 'Required')}</b>}</span>
+                      {key === 'sex' ? <ChoiceSelect label={t('性別', 'Sex')} value={dog.sex} onChange={(value) => updateDog(index, 'sex', value as DogForm['sex'])} options={[{ value: '', label: t('未選択', 'Select') }, { value: 'male', label: t('オス', 'Male') }, { value: 'female', label: t('メス', 'Female') }]} />
+                        : key === 'birthDate' ? <DatePicker locale={locale} label={fieldLabel(field.label)} value={dog.birthDate ?? ''} onChange={(value) => updateDog(index, 'birthDate', value)} /> : <input type="text" value={dog[key] ?? ''} onChange={(e) => updateDog(index, key, e.target.value)} />}
                     </label>
                   })}
-                  <CustomFields definitions={form.customFieldDefinitions} entity="customer_subject" values={dog.customFields} onChange={(values) => updateDog(index, 'customFields', values)} />
+                  <CustomFields locale={locale} definitions={form.customFieldDefinitions} entity="customer_subject" values={dog.customFields} onChange={(values) => updateDog(index, 'customFields', values)} />
                 </div>
               </fieldset>)}
             </>}
             {renderFieldConsents()}
             {renderManualCredentialReminder()}
-            <p className="code-review-note">混合ワクチンの接種証明書をご提示ください。</p>
+            <p className="code-review-note">{t('混合ワクチンの接種証明書をご提示ください。', 'Please show your dog’s combination vaccination certificate to staff.')}</p>
           </div>
         )}
       </div>
-      {codeError && <><p className="step-error" role="alert">{codeError}</p>{preview && <button type="button" className="retry-api" onClick={() => void loadForm()}>確認事項を読み直す</button>}</>}
+      {codeError && <><p className="step-error" role="alert">{codeError}</p>{preview && <button type="button" className="retry-api" onClick={() => void loadForm()}>{t('確認事項を読み直す', 'Reload the checklist')}</button>}</>}
       {connection === 'error' && (
-        <button type="button" className="retry-api" onClick={retry}>受付サービスへ再接続する</button>
+        <button type="button" className="retry-api" onClick={retry}>{t('受付サービスへ再接続する', 'Reconnect to check-in')}</button>
       )}
       <footer className="step-actions">
         <button type="button" className="back-button" onClick={closeCodeEntry}>
-          {preview ? 'やめる' : 'はじめの画面へ戻る'}
+          {preview ? t('やめる', 'Cancel') : t('はじめの画面へ戻る', 'Back to start')}
         </button>
-        {preview ? (
-          <button type="button" className="primary-button" onClick={() => void confirmCode()} disabled={codeBusy || memberLookupPending || !fieldConsentsComplete}>
-            {codeBusy ? '受付票を発行中…' : 'この内容で受付する'}<span aria-hidden="true">→</span>
+        {preview && !staffHandoff ? (
+          <button type="button" className="primary-button" onClick={() => void confirmCode()} disabled={codeBusy || reducingDogs || memberLookupPending || !fieldConsentsComplete}>
+            {codeBusy ? t('受付票を発行中…', 'Issuing your receipt…') : t('この内容で受付する', 'Check in')}<span aria-hidden="true">→</span>
           </button>
         ) : (
           <span />
@@ -831,45 +961,54 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
                   checked={dogCount === option.dogCount}
                   onChange={() => selectCourse(option.dogCount)}
                 />
-                <span className="course-dog-count">{option.title}</span>
-                <strong>{formatYen(option.amount)}</strong>
-                <small>{option.note}</small>
+                <span className="course-dog-count">{receptionCourse(option, locale).title}</span>
+                <strong>{amount(option.amount)}</strong>
+                <small>{receptionCourse(option, locale).note}</small>
                 <span className="selection-mark" aria-hidden="true">✓</span>
               </label>
             ))}
           </div>
-          <div className="precheck-link">
-            <span>スマートフォンで事前受付を済ませた方</span>
-            <button type="button" onClick={openCodeEntry}>事前受付コードを入力する</button>
-          </div>
+          {!returningCustomer && <div className="precheck-link">
+            <span>{t('スマートフォンで事前受付を済ませた方', 'Already checked in online?')}</span>
+            <button type="button" onClick={openCodeEntry}>{t(t('事前受付コードを入力する', 'Enter a pre-check-in code'), 'Enter a pre-check-in code')}</button>
+          </div>}
         </>
       )
     }
 
-    if (currentStep === 1) return <OwnerFields form={form} owner={owner} onChange={(nextOwner) => {
-      if (nextOwner.address !== owner.address) {
-        addressRevision.current += 1
-        setPostalMessage('')
-        setPostalCandidates([])
-      }
-      setOwner(nextOwner)
-    }} addressAssist={
-      <div className="address-guidance">
-        <p role="status">{postalMessage || '郵便番号を7桁入力すると住所を自動入力します。'}</p>
-        {postalCandidates.length > 1 && <label className="field">
-          <span>住所の候補</span>
-          <ChoiceSelect label="住所の候補" value="" onChange={(value) => {
-            const selected = postalCandidates[Number(value)]
-            if (!selected) return
-            addressRevision.current += 1
-            setOwner((current) => current.address ? { ...current, address: { ...current.address, ...selected } } : current)
-            setPostalCandidates([])
-            setPostalMessage('住所を入力しました。番地・建物名を追記してください。')
-          }} options={postalCandidates.map((candidate, index) => ({ value: String(index), label: `${candidate.state}${candidate.city}${candidate.address1}` }))} />
-        </label>}
-        <button type="button" className="retry-api" disabled={!/^\d{7}$/.test(normalizePostalCode(postalCode))} onClick={() => setPostalRetry((value) => value + 1)}>郵便番号から再検索</button>
-      </div>
-    } />
+    if (currentStep === 1) return <>
+      {returningCustomer && <p>登録済みのお客さま情報を呼び出しました。内容をご確認ください。</p>}
+      <OwnerFields locale={locale} form={form} owner={owner} onChange={(nextOwner) => {
+        if (nextOwner.address !== owner.address) {
+          addressRevision.current += 1
+          setPostalMessage('')
+          setPostalCandidates([])
+        }
+        setOwner(nextOwner)
+      }} addressAssist={
+        <div className="address-guidance">
+          <p role="status">{postalMessage ? {
+                searching: t('住所を検索しています…', 'Looking up the postal code…'),
+                filled: t('住所を入力しました。番地・建物名を追記してください。', 'Address filled in. Check the street and add the building or room number if needed.'),
+                choose: t('住所の候補を選んでください。', 'Choose an address from the results.'),
+                missing: t('住所が見つかりません。郵便番号を確認するか、手入力してください。', 'No address found. Check the postal code or enter your address by hand.'),
+                error: t('住所を取得できませんでした。再検索するか、手入力してください。', 'Could not look up the address. Try again or enter it by hand.'),
+              }[postalMessage] : t('郵便番号を7桁入力すると住所を自動入力します。', 'Enter your seven-digit postal code to look up your address.')}</p>
+          {postalCandidates.length > 1 && <label className="field">
+            <span>{t('住所の候補', 'Address matches')}</span>
+            <ChoiceSelect label={t('住所の候補', 'Address matches')} value="" onChange={(value) => {
+              const selected = postalCandidates[Number(value)]
+              if (!selected) return
+              addressRevision.current += 1
+              setOwner((current) => current.address ? { ...current, address: { ...current.address, ...selected } } : current)
+              setPostalCandidates([])
+              setPostalMessage('filled')
+            }} options={postalCandidates.map((candidate, index) => ({ value: String(index), label: `${candidate.state}${candidate.city}${candidate.address1}` }))} />
+          </label>}
+          <button type="button" className="retry-api" disabled={!/^\d{7}$/.test(normalizePostalCode(postalCode))} onClick={() => setPostalRetry((value) => value + 1)}>{t('郵便番号から再検索', 'Look up postal code again')}</button>
+        </div>
+      } />
+    </>
 
     if (currentStep === 2) {
       return (
@@ -879,15 +1018,15 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
               <legend><span>Dog</span>{String(index + 1).padStart(2, '0')}</legend>
               <div className="field-grid dog-grid">
                 <label className="field">
-                  <span>{fieldSetting(form, 'subject_name', '愛犬のお名前', true).label} <b>必須</b></span>
-                  <input value={dog.name} onChange={(event) => updateDog(index, 'name', event.target.value)} placeholder="モカ" />
+                  <span>{fieldLabel(fieldSetting(form, 'subject_name', '愛犬のお名前', true).label)} <b>{t('必須', 'Required')}</b></span>
+                  <input value={dog.name} onChange={(event) => updateDog(index, 'name', event.target.value)} placeholder={t('モカ', 'Mocha')} />
                 </label>
                 <label className="field">
-                  <span>犬種 <b>必須</b></span>
-                  <input value={dog.breed} onChange={(event) => updateDog(index, 'breed', event.target.value)} placeholder="トイプードル" />
+                  <span>{t('犬種', 'Breed')} <b>{t('必須', 'Required')}</b></span>
+                  <input value={dog.breed} onChange={(event) => updateDog(index, 'breed', event.target.value)} placeholder={t('トイプードル', 'Toy poodle')} />
                 </label>
                 <label className="field field-compact">
-                  <span>年齢 <b>必須</b></span>
+                  <span>{t('年齢', 'Age')} <b>{t('必須', 'Required')}</b></span>
                   <span className="input-suffix">
                     <input
                       type="number"
@@ -897,24 +1036,24 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
                       value={dog.ageYears}
                       onChange={(event) => updateDog(index, 'ageYears', event.target.value)}
                       placeholder="3"
-                    />歳
+                    />{t('歳', 'years')}
                   </span>
                 </label>
                 {fieldSetting(form, 'subject_sex', '性別', true).enabled && <label className="field field-compact">
-                  <span>{fieldSetting(form, 'subject_sex', '性別', true).label} {fieldSetting(form, 'subject_sex', '性別', true).required && <b>必須</b>}</span>
-                  <ChoiceSelect label="性別" value={dog.sex} onChange={(value) => updateDog(index, 'sex', value as DogForm['sex'])} options={[{ value: '', label: '未選択' }, { value: 'male', label: 'オス' }, { value: 'female', label: 'メス' }]} />
+                  <span>{fieldLabel(fieldSetting(form, 'subject_sex', '性別', true).label)} {fieldSetting(form, 'subject_sex', '性別', true).required && <b>{t('必須', 'Required')}</b>}</span>
+                  <ChoiceSelect label={t('性別', 'Sex')} value={dog.sex} onChange={(value) => updateDog(index, 'sex', value as DogForm['sex'])} options={[{ value: '', label: t('未選択', 'Select') }, { value: 'male', label: t('オス', 'Male') }, { value: 'female', label: t('メス', 'Female') }]} />
                 </label>}
                 {(['birthDate', 'note'] as const).map((key) => {
                   const field = fieldSetting(form, key === 'birthDate' ? 'subject_birth_date' : 'subject_note')
                   return form.receptionFields && field.enabled && <label className="field" key={key}>
-                    <span>{field.label} {field.required && <b>必須</b>}</span>
-                    {key === 'birthDate' ? <DatePicker label={field.label} value={dog.birthDate ?? ''} onChange={(value) => updateDog(index, 'birthDate', value)} /> : <input type="text" value={dog.note ?? ''} maxLength={2000} onChange={(e) => updateDog(index, 'note', e.target.value)} />}
+                    <span>{fieldLabel(field.label)} {field.required && <b>{t('必須', 'Required')}</b>}</span>
+                    {key === 'birthDate' ? <DatePicker locale={locale} label={fieldLabel(field.label)} value={dog.birthDate ?? ''} onChange={(value) => updateDog(index, 'birthDate', value)} /> : <input type="text" value={dog.note ?? ''} maxLength={2000} onChange={(e) => updateDog(index, 'note', e.target.value)} />}
                   </label>
                 })}
-                <CustomFields definitions={form.customFieldDefinitions} entity="customer_subject" values={dog.customFields} onChange={(values) => updateDog(index, 'customFields', values)} />
+                <CustomFields locale={locale} definitions={form.customFieldDefinitions} entity="customer_subject" values={dog.customFields} onChange={(values) => updateDog(index, 'customFields', values)} />
               </div>
-              {validateDog(index, dog, limits, form) === null && (
-                <p className="dog-card-status" aria-hidden="true">入力できました</p>
+              {validateDog(index, dog, limits, form, locale) === null && (
+                <p className="dog-card-status" aria-hidden="true">{t('入力できました', 'Details complete')}</p>
               )}
             </fieldset>
           ))}
@@ -925,17 +1064,17 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     if (currentStep === REVIEW_STEP) {
       const credential = credentialOutcome()
       const edit = (step: number, label: string) => (
-        <button type="button" className="review-edit" onClick={() => moveToStep(step)} aria-label={`${label}を変更`}>変更</button>
+        <button type="button" className="review-edit" onClick={() => moveToStep(step)} aria-label={t(`${label}を変更`, `Edit ${label}`)}>{t('変更', 'Edit')}</button>
       )
       return (
         <dl className="review-list">
           <div>
-            <dt>ご利用コース</dt>
-            <dd><strong>{course?.title}</strong>{course && <span>{formatYen(totalAmount)} / 飲食割引券{formatYen(course.mealVoucherAmount)}付き</span>}</dd>
-            {edit(0, 'ご利用コース')}
+            <dt>{t('ご利用コース', 'Admission pass')}</dt>
+            <dd><strong>{course && receptionCourse(course, locale).title}</strong>{course && <span>{amount(totalAmount)} / {t(`飲食割引券${amount(course.mealVoucherAmount)}付き`, `${amount(course.mealVoucherAmount)} food and drink voucher`)}</span>}</dd>
+            {edit(0, t('ご利用コース', 'Admission pass'))}
           </div>
           <div>
-            <dt>お客さま</dt>
+            <dt>{t('お客さま', 'Guest')}</dt>
             <dd>
               <strong>{owner.name}</strong>
               {owner.nameKana && <span>{owner.nameKana}</span>}
@@ -943,27 +1082,27 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
               {owner.email && <span>{owner.email}</span>}
               {addressSummary && <span>{addressSummary}</span>}
             </dd>
-            {edit(1, 'お客さま')}
+            {edit(1, t('お客さま', 'Guest details'))}
           </div>
           <div>
-            <dt>愛犬</dt>
+            <dt>{t('愛犬', 'Dogs')}</dt>
             <dd>
               {dogs.map((dog, index) => (
                 <p key={index}>
                   <strong>{dog.name}</strong>
-                  <span>{[dog.breed, dog.ageYears && `${dog.ageYears}歳`, dog.sex && formatSex(dog.sex)].filter(Boolean).join(' / ')}</span>
+                  <span>{[dog.breed, dog.ageYears && t(`${dog.ageYears}歳`, `${dog.ageYears} years`), dog.sex && sexName(dog.sex)].filter(Boolean).join(' / ')}</span>
                 </p>
               ))}
             </dd>
-            {edit(2, '愛犬')}
+            {edit(2, t('愛犬', 'Dogs'))}
           </div>
           <div>
-            <dt>ご利用前の確認</dt>
+            <dt>{t('ご利用前の確認', 'Before you visit')}</dt>
             <dd>
-              <strong>{checkedCount} / {checkCount} 項目 確認済み</strong>
-              {credential && <span>{credential === 'confirmed' ? '証明書：確認済み' : credential === 'manual' ? '証明書：スタッフ確認待ち' : '証明書：未確認'}</span>}
+              <strong>{checkedCount} / {checkCount} {t('項目 確認済み', 'confirmed')}</strong>
+              {credential && <span>{credential === 'confirmed' ? t('証明書：確認済み', 'Certificate verified') : credential === 'manual' ? t('証明書：スタッフ確認待ち', 'Certificate awaiting staff review') : t('証明書：未確認', 'Certificate not checked')}</span>}
             </dd>
-            {edit(RULES_STEP, 'ご利用前の確認')}
+            {edit(RULES_STEP, t('ご利用前の確認', 'Checklist'))}
           </div>
         </dl>
       )
@@ -972,12 +1111,12 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
     return (
       <>
         {form.rules.length > 0 && <fieldset className="rules-list">
-          <legend className="sr-only">ご利用前の確認事項</legend>
+          <legend className="sr-only">{t('ご利用前の確認事項', 'Pre-visit checklist')}</legend>
           {form.rules.map((rule) => (
             <label key={rule.id} className={confirmedRules.includes(rule.id) ? 'is-checked' : ''}>
               <input type="checkbox" checked={confirmedRules.includes(rule.id)} onChange={() => toggleRule(rule.id)} />
               <span className="check-box" aria-hidden="true">✓</span>
-              <span><strong>{rule.title}</strong><small>{rule.detail}</small></span>
+              <span><strong>{receptionRule(rule, locale).title}</strong><small>{receptionRule(rule, locale).detail}</small></span>
             </label>
           ))}
         </fieldset>}
@@ -990,10 +1129,10 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
   }
 
   return (
-    <div className="reception-app">
-      <nav className="step-navigation" aria-label="受付の進み具合">
+    <div className="reception-app" lang={locale}>
+      <nav className="step-navigation" aria-label={t('受付の進み具合', 'Check-in progress')}>
         <ol>
-          {STEPS.map((step, index) => (
+          {steps.map((step, index) => (
             <li
               key={step.short}
               className={receipt || index < currentStep ? 'is-done' : index === currentStep ? 'is-current' : ''}
@@ -1007,9 +1146,17 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
       <div className={`reception-workspace ${receipt ? 'is-complete' : ''}`}>
         <main className="form-column">
           <section className="page-intro">
-            <div><p className="section-code">Self check-in / {businessDate}</p><h1>ドッグラン受付</h1></div>
-            <p>画面に沿って入力し、最後に内容を確認して受付します。所要時間は約3分です。</p>
+            <div><p className="section-code">{staff || returningCustomer ? '店頭受付' : 'Self check-in'} / {businessDate}</p><h1>{t('ドッグラン受付', 'Dog park check-in')}</h1></div>
+            <p>{t('画面に沿って入力し、最後に内容を確認して受付します。所要時間は約3分です。', 'Follow the steps and review your details before checking in. It takes about three minutes.')}</p>
           </section>
+          {!staff && !returningCustomer && <div className="reception-language">
+            <button type="button" className="back-button" lang={locale === 'ja' ? 'en' : 'ja'} onClick={() => {
+              setLocale(locale === 'ja' ? 'en' : 'ja')
+              setStepError(null)
+              setSubmitError(null)
+              setCodeError(null)
+            }}>{locale === 'ja' ? 'English' : '日本語'}</button>
+          </div>}
 
           {!receipt && renderPendingStaff()}
 
@@ -1018,11 +1165,11 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
               <div className="step-body loading-body" role="status">
                 {formError ? (
                   <>
-                    <p>{formError}</p>
-                    <button type="button" className="retry-api" onClick={retry}>受付サービスへ再接続する</button>
+                    <p>{t(formError, 'Could not load the check-in form. Reconnect and try again.')}</p>
+                    <button type="button" className="retry-api" onClick={retry}>{t('受付サービスへ再接続する', 'Reconnect to check-in')}</button>
                   </>
                 ) : (
-                  <p>受付フォームを読み込んでいます…</p>
+                  <p>{t('受付フォームを読み込んでいます…', 'Loading the check-in form…')}</p>
                 )}
               </div>
             </section>
@@ -1034,26 +1181,29 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
             <section className="checkin-card" aria-labelledby="step-heading">
               <header className="step-heading">
                 <span>Step {String(currentStep + 1).padStart(2, '0')}</span>
-                <div><h2 id="step-heading" ref={stepHeadingRef} tabIndex={-1}>{STEPS[currentStep].title}</h2><p>{STEPS[currentStep].help}</p></div>
+                <div><h2 id="step-heading" ref={stepHeadingRef} tabIndex={-1}>{steps[currentStep].title}</h2><p>{steps[currentStep].help}</p></div>
               </header>
-              <div className="step-body">{renderCurrentStep()}</div>
+              <div className="step-body">
+                {renderCurrentStep()}
+                {renderDogReduction(currentStep >= 2)}
+              </div>
               {stepError && <p className="step-error" role="alert">{stepError}</p>}
-              {submitError && <><p className="step-error" role="alert">{submitError}</p><button type="button" className="retry-api" onClick={() => void loadForm()}>確認事項を読み直す</button></>}
+              {submitError && <><p className="step-error" role="alert">{submitError}</p><button type="button" className="retry-api" onClick={() => void loadForm()}>{t('確認事項を読み直す', 'Reload the checklist')}</button></>}
               {connection === 'error' && currentStep === REVIEW_STEP && (
-                <button type="button" className="retry-api" onClick={retry}>受付サービスへ再接続する</button>
+                <button type="button" className="retry-api" onClick={retry}>{t('受付サービスへ再接続する', 'Reconnect to check-in')}</button>
               )}
               <footer className="step-actions">
-                {currentStep > 0 ? <button type="button" className="back-button" onClick={() => moveToStep(currentStep - 1)}>戻る</button> : <span />}
+                {currentStep > 0 ? <button type="button" className="back-button" onClick={() => moveToStep(currentStep - 1)}>{t('戻る', 'Back')}</button> : <span />}
                 {currentStep < REVIEW_STEP ? (
                   <button key="next" type="button" className="primary-button" onClick={continueToNextStep}
-                    disabled={currentStep === RULES_STEP && (memberLookupPending || !allRulesConfirmed || !fieldConsentsComplete)}>次へ進む <span aria-hidden="true">→</span></button>
+                    disabled={reducingDogs || (currentStep === RULES_STEP && (memberLookupPending || !allRulesConfirmed || !fieldConsentsComplete))}>{t('次へ進む', 'Continue')} <span aria-hidden="true">→</span></button>
                 ) : (
-                  <button key="confirm" type="button" className="primary-button" onClick={() => void submitReception()} disabled={submitting}>
-                    {submitting ? '受付票を発行中…' : 'この内容で受付する'}<span aria-hidden="true">→</span>
+                  <button key="confirm" type="button" className="primary-button" onClick={() => void submitReception()} disabled={submitting || reducingDogs}>
+                    {submitting ? t('受付票を発行中…', 'Issuing your receipt…') : t('この内容で受付する', 'Check in')}<span aria-hidden="true">→</span>
                   </button>
                 )}
               </footer>
-              <p className="privacy-note">入力内容は受付が完了するまで保存されません。</p>
+              <p className="privacy-note">{t('入力内容は受付が完了するまで保存されません。', 'Your details are saved when you submit your check-in.')}</p>
             </section>
           )}
         </main>
@@ -1062,20 +1212,20 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
           <div className="receipt-paper">
             <div className="receipt-notch" aria-hidden="true" />
             <header className="receipt-header">
-              <div><span>Day pass</span><h2 id="receipt-title">受付票</h2></div><strong>{businessDate}</strong>
+              <div><span>Day pass</span><h2 id="receipt-title">{t('受付票', 'Check-in receipt')}</h2></div><strong>{businessDate}</strong>
             </header>
 
             <div className="reception-complete" aria-live="polite">
-              <span className="complete-stamp">受付済</span>
+              <span className="complete-stamp">{t('受付済', 'Checked in')}</span>
               <p>Reception number</p>
               <strong>{receipt.receptionNumber}</strong>
-              <p className="complete-message">受付が完了しました。<br />この画面をスタッフへお見せください。</p>
-              <dl><div><dt>愛犬</dt><dd>{receipt.dogCount}頭</dd></div><div><dt>お会計</dt><dd>{formatYen(receipt.totalAmount)}</dd></div></dl>
+              <p className="complete-message">{t('受付が完了しました。', 'Check-in complete.')}{!returningCustomer && <><br />{t('この画面をスタッフへお見せください。', 'Please show this screen to staff.')}</>}</p>
+              <dl><div><dt>{t('愛犬', 'Dogs')}</dt><dd>{receptionDogCount(receipt.dogCount, locale)}</dd></div><div><dt>{t('お会計', 'Total')}</dt><dd>{amount(receipt.totalAmount)}</dd></div></dl>
               {receiptCredential && <p className={`receipt-credential is-${receiptCredential}`} role="note">
-                <strong>{receiptCredential === 'confirmed' ? '証明書：確認済み' : receiptCredential === 'manual' ? '証明書：スタッフ確認待ち' : '証明書：未確認'}</strong>
-                {receiptCredential === 'confirmed' ? 'スタッフの確認は不要です。' : receiptCredential === 'manual' ? '手入力の証明書があります。スタッフが原本と照合してください。' : '証明書を確認せずに受け付けました。スタッフが証明書を確認してください。'}
+                <strong>{receiptCredential === 'confirmed' ? t('証明書：確認済み', 'Certificate verified') : receiptCredential === 'manual' ? t('証明書：スタッフ確認待ち', 'Certificate awaiting staff review') : t('証明書：未確認', 'Certificate not checked')}</strong>
+                {receiptCredential === 'confirmed' ? t('スタッフの確認は不要です。', 'Your certificate has been checked.') : receiptCredential === 'manual' ? t('手入力の証明書があります。スタッフが原本と照合してください。', 'Staff will compare the manually entered dates with the original certificate.') : t('証明書を確認せずに受け付けました。スタッフが証明書を確認してください。', 'Please show your certificate to staff for verification.')}
               </p>}
-              <button type="button" className="next-button" onClick={resetReception}>はじめの画面へ戻る</button>
+              <button type="button" className="next-button" onClick={resetReception}>{returningCustomer ? '受付確認へ戻る' : t('はじめの画面へ戻る', 'Back to start')}</button>
             </div>
 
             <footer className="receipt-footer"><span>{store?.name}</span><span>Field Cafe / Self check-in</span></footer>
