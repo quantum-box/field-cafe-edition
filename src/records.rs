@@ -187,7 +187,7 @@ pub async fn dogs_for_customers(
         .collect())
 }
 
-/// 顧客ごとの来場実績。Field は来場を知らないので、この集計はこちらが持つ。
+/// 顧客ごとに Cafe で発行した受付票の件数、最終日時、料金を集計する。
 #[derive(Debug, Clone, Default, FromRow)]
 pub struct VisitStats {
     pub visit_count: u64,
@@ -217,7 +217,7 @@ pub async fn visits_for_customers(
     for id in customer_ids {
         separated.push_bind(id);
     }
-    builder.push(") GROUP BY field_customer_id");
+    builder.push(") AND field_usage_request IS NULL GROUP BY field_customer_id");
 
     let rows: Vec<(String, u64, Option<NaiveDateTime>, u64)> =
         builder.build_query_as().fetch_all(pool).await?;

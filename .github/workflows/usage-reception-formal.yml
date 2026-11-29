@@ -1,0 +1,37 @@
+name: Usage reception verification
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/usage-reception-formal.yml
+      - formal/usage-reception/**
+      - src/db.rs
+      - src/field.rs
+      - src/pre_receptions.rs
+      - src/receptions.rs
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/usage-reception-formal.yml
+      - formal/usage-reception/**
+      - src/db.rs
+      - src/field.rs
+      - src/pre_receptions.rs
+      - src/receptions.rs
+  schedule:
+    - cron: '33 2 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  tlc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: bash formal/usage-reception/check.sh

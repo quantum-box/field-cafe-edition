@@ -394,13 +394,6 @@ export async function fetchReceptionForm(signal?: AbortSignal): Promise<Receptio
   return form
 }
 
-export function createReception(input: CreateReceptionInput): Promise<CreateReceptionResponse> {
-  return request<CreateReceptionResponse>('/v1/receptions', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  })
-}
-
 export async function fetchReceptions(
   params: { limit?: number; customerId?: string; date?: string } = {},
   signal?: AbortSignal,
@@ -471,8 +464,7 @@ export function fetchPreReceptionResult(code: string): Promise<{ status: string;
 }
 
 /**
- * 受付コードを受付にする。このときに Field の台帳への登録と受付番号の採番が
- * 起きる。応答は `createReception` と同じ形。
+ * 受付コードを確定して Field に記録し、発行した受付票を返す。
  */
 export function confirmPreReception(code: string, fieldConsents: FieldConsentAnswer[] = [], reception?: CreateReceptionInput): Promise<CreateReceptionResponse> {
   return request<CreateReceptionResponse>(`/v1/pre-receptions/${encodeURIComponent(code)}/confirm`, {

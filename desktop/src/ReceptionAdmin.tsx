@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { fetchPreReceptions, fetchReceptionPage, recoverPreReception, type PreReceptionSummary, type ReceptionRecord } from './api'
+import { useCurrentStore } from './auth/useCurrentStore'
 import { formatDateTime, formatSex, formatYen } from './format'
 import MembershipSummary from './MembershipSummary'
 import Reception from './Reception'
@@ -10,6 +11,7 @@ function businessDate() {
 }
 
 export default function ReceptionAdmin() {
+  const store = useCurrentStore()
   const [date, setDate] = useState(businessDate)
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState('')
@@ -106,7 +108,8 @@ export default function ReceptionAdmin() {
   return <div className="reception-admin">
     <section className="page-intro">
       <div><p className="section-code">Dog run / Reception</p><h1>ドッグラン受付確認</h1></div>
-      <p>事前受付の内容と、受付済みのお客さまの証明書を確認します。</p>
+      <p>事前受付を確定し、Cafeで受付したお客さまの証明書を確認します。</p>
+      {store && <a className="refresh-button" href={`https://fieldv2.txcloud.app/tenants/${encodeURIComponent(store.id)}/usage-receptions`} target="_blank" rel="noreferrer">Fieldの受付台帳を開く</a>}
     </section>
     <section className="record-panel reception-admin-pending" aria-labelledby="pending-title">
       <h2 id="pending-title">事前受付の確認</h2>
@@ -141,7 +144,7 @@ export default function ReceptionAdmin() {
     </div>
     <div className="reception-admin-grid">
       <section className="record-panel" aria-labelledby="reception-list-title">
-        <h2 id="reception-list-title">受付済みのお客さま</h2>
+        <h2 id="reception-list-title">Cafeの受付票</h2>
         {error && <p role="alert" className="staff-error">{error}</p>}
         {loading && <p role="status">{pendingOnly ? 'スタッフ確認待ちのお客さまを調べています…' : '受付と証明書の確認状況を読み込んでいます…'}</p>}
         {unknownCount > 0 && <p role="alert" className="staff-error">{unknownCount}名の証明書の確認状況を取得できませんでした。「最新に更新」で再確認してください。</p>}

@@ -52,6 +52,9 @@ struct FieldStub {
     subjects: Arc<Mutex<std::collections::HashMap<String, Vec<Value>>>>,
     fail_membership: Arc<Mutex<bool>>,
     fail_after_membership_commit: Arc<Mutex<bool>>,
+    usage_receipts: Arc<Mutex<UsageReceipts>>,
+    usage_requests: Arc<Mutex<Vec<Value>>>,
+    drop_usage_response: Arc<Mutex<bool>>,
     require_plan: Arc<Mutex<bool>>,
     require_credential: Arc<Mutex<bool>>,
     credentials: Arc<Mutex<std::collections::HashMap<String, Vec<Value>>>>,
@@ -66,6 +69,8 @@ struct AssignmentStub {
     version: u64,
     changes: Vec<(Value, Value)>,
 }
+
+type UsageReceipts = std::collections::HashMap<(String, String), (Value, Value)>;
 
 impl FieldStub {
     fn all(&self) -> Vec<Value> {
@@ -394,6 +399,31 @@ async fn stub_assignment(State(stub): State<FieldStub>) -> Json<Value> {
     let assignment = stub.assignments.lock().unwrap();
     Json(json!({"customer_id":assignment.customer_id,"version":assignment.version}))
 }
+
+async fn stub_usage_reception(
+    State(stub): State<FieldStub>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    let tenant = headers["x-operator-id"].to_str().unwrap().to_owned();
+    assert!(!headers["authorization"].is_empty());
+    let key = body["requestKey"].as_str().unwrap().to_owned();
+    stub.usage_requests.lock().unwrap().push(body.clone());
+    let mut receipts = stub.usage_receipts.lock().unwrap();
+    if let Some((original, response)) = receipts.get(&(tenant.clone(), key.clone())) {
+        return if original == &body {
+            Ok(Json(response.clone()))
+        } else {
+            Err(StatusCode::CONFLICT)
+        };
+    }
+    let response = json!({"id":format!("urc_{}", receipts.len() + 1)});
+    receipts.insert((tenant, key), (body, response.clone()));
+    if *stub.drop_usage_response.lock().unwrap() {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    Ok(Json(response))
+}
 async fn stub_assignment_history(State(stub): State<FieldStub>) -> Json<Value> {
     let assignment = stub.assignments.lock().unwrap();
     Json(
@@ -473,6 +503,7 @@ async fn start_field_stub() -> (SocketAddr, FieldStub) {
             "/v1/erp/membership/registrations",
             post(stub_register_membership),
         )
+        .route("/v1/erp/usage-receptions", post(stub_usage_reception))
         .route("/v1/storekit/customers", get(stub_list).post(stub_create))
         .route(
             "/v1/storekit/customers/{customer_id}",
@@ -1873,6 +1904,70 @@ async fn pre_reception_uses_the_explicit_free_field_plan_and_refuses_unsettled_p
 }
 
 #[tokio::test]
+async fn a_lost_field_reception_response_replays_the_same_visit() {
+    let app = test_app!("field_reception_replay");
+    let request = reception("090-7000-0710", 2);
+    let (status, staged) = app.post("/v1/pre-receptions", &request).await;
+    assert_eq!(status, StatusCode::CREATED, "{staged}");
+    let code = staged["code"].as_str().unwrap();
+    let path = format!("/v1/pre-receptions/{code}");
+    *app.field.drop_usage_response.lock().unwrap() = true;
+    let (status, body) = app.post(&format!("{path}/confirm"), &json!({})).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(app.field.usage_receipts.lock().unwrap().len(), 1);
+    assert_eq!(
+        app.get(&format!("{path}/result")).await.1["status"],
+        "uncertain"
+    );
+    assert!(app.get("/v1/receptions").await.1["receptions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        app.get("/v1/dashboard").await.1["today"]["receptionCount"],
+        0
+    );
+    assert_eq!(
+        app.get_as(OTHER_OPERATOR_ID, &format!("{path}/result"))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    let (status, body) = app.post(&format!("{path}/recover"), &json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let receipt = &body;
+    let requests = app.field.usage_requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+    assert_eq!(requests[0]["customerId"], receipt["customer"]["customerId"]);
+    assert_eq!(requests[0]["subjectIds"], json!(["csj_test0", "csj_test1"]));
+    let field_time =
+        chrono::DateTime::parse_from_rfc3339(requests[0]["receivedAt"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        field_time.naive_local(),
+        receipt["receivedAt"]
+            .as_str()
+            .unwrap()
+            .parse::<chrono::NaiveDateTime>()
+            .unwrap()
+    );
+    assert_eq!(app.field.usage_receipts.lock().unwrap().len(), 1);
+    assert_eq!(app.field.registrations.lock().unwrap().len(), 1);
+    assert_eq!(
+        app.get(&format!("{path}/result")).await.1["reception"]["receptionId"],
+        receipt["receptionId"]
+    );
+    assert_eq!(
+        app.get("/v1/receptions").await.1["receptions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn staff_updates_confirmed_certificate_and_recovers_a_lost_response() {
     let app = test_app!("staff_update_certificate");
     let original = reception("090-7000-0359", 1);
@@ -2377,7 +2472,7 @@ async fn failure_linking_pre_reception_rolls_back_local_reception() {
         .await;
     // This trigger exists only in the test's isolated database and forces a
     // failure after the reception insert but before the transaction commits.
-    sqlx::raw_sql("CREATE TRIGGER reject_confirmed_link BEFORE UPDATE ON pre_receptions FOR EACH ROW BEGIN IF NEW.status = 'confirmed' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected link failure'; END IF; END")
+    sqlx::raw_sql("CREATE TRIGGER reject_receipt_link BEFORE UPDATE ON pre_receptions FOR EACH ROW BEGIN IF OLD.reception_id IS NULL AND NEW.reception_id IS NOT NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected link failure'; END IF; END")
         .execute(&app.pool).await.unwrap();
     let (status, _) = app
         .post(&format!("/v1/pre-receptions/{code}/confirm"), &json!({}))
@@ -2390,6 +2485,7 @@ async fn failure_linking_pre_reception_rolls_back_local_reception() {
         .await
         .unwrap();
     assert_eq!(count, 0);
+    assert!(app.field.usage_receipts.lock().unwrap().is_empty());
     let row: (String, Option<u64>) = sqlx::query_as(
         "SELECT status, reception_id FROM pre_receptions WHERE tenant_id = ? AND code = ?",
     )

@@ -124,7 +124,7 @@ async fn confirmed_customer(
         return Ok(None);
     };
     let id: Option<String> = sqlx::query_scalar(
-        "SELECT field_customer_id FROM receptions WHERE tenant_id = ? AND id = ?",
+        "SELECT field_customer_id FROM receptions WHERE tenant_id = ? AND id = ? AND field_usage_request IS NULL",
     )
     .bind(tenant_id)
     .bind(reception_id)
