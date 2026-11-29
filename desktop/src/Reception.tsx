@@ -5,7 +5,6 @@ import { OwnerFields, CustomFields } from './ReceptionFields'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   confirmPreReception,
-  createReception,
   stageStaffReception,
   fetchHealth,
   fetchCustomers,
@@ -443,23 +442,19 @@ export default function Reception({ initialCode = '', onCancel }: { initialCode?
         ...(newCredentials.length ? { newCredentials: newCredentials.map(({ draftId: _draftId, expiryAbsent: _expiryAbsent, manual, ...credential }) => ({ ...credential, verified: manual ? false : credential.verified })) } : {}),
         ...(fieldConsentItems.length ? { fieldConsents: fieldConsentAnswers() } : {}),
       }
-      const needsStaging = form?.receptionFields.some(field => field.enabled && (field.fieldKey === 'plan' || field.fieldKey === 'credential'))
-      if (needsStaging) {
-        if (!store?.id) throw new Error('店舗を選択してから受付してください。')
-        const storageKey = `field-cafe.pending-staff.${store.id}`
-        if (window.localStorage.getItem(storageKey)) throw new Error('前回の受付結果を確認してください。')
-        const staged = await stageStaffReception(input)
-        // Save the recovery code before any Field mutation. If storage fails,
-        // leave the pending row untouched and do not send confirmation.
-        window.localStorage.setItem(storageKey, staged.code)
-        setPendingStaffCode(staged.code)
-        const result = await confirmPreReception(staged.code, fieldConsentAnswers(), input)
-        window.localStorage.removeItem(storageKey)
-        setPendingStaffCode(null)
-        setReceipt(result)
-      } else {
-        setReceipt(await createReception(input))
-      }
+      if (!store?.id) throw new Error('店舗を選択してから受付してください。')
+      const storageKey = `field-cafe.pending-staff.${store.id}`
+      if (window.localStorage.getItem(storageKey)) throw new Error('前回の受付結果を確認してください。')
+      const staged = await stageStaffReception(input)
+      // Keep the code before confirming so a lost response can be recovered.
+      window.localStorage.setItem(storageKey, staged.code)
+      if (currentStoreId.current !== store.id) return
+      setPendingStaffCode(staged.code)
+      const result = await confirmPreReception(staged.code, fieldConsentAnswers(), input)
+      window.localStorage.removeItem(storageKey)
+      if (currentStoreId.current !== store.id) return
+      setPendingStaffCode(null)
+      setReceipt(result)
       setReceiptCredential(credentialOutcome())
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : '受付を登録できませんでした')

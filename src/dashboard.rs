@@ -50,7 +50,7 @@ pub async fn dashboard(
                      CAST(COALESCE(SUM(dog_count), 0) AS UNSIGNED),
                      CAST(COALESCE(SUM(total_amount), 0) AS UNSIGNED),
                      CAST(COUNT(DISTINCT field_customer_id) AS UNSIGNED)
-              FROM receptions WHERE tenant_id = ? AND business_date = ?",
+              FROM receptions WHERE tenant_id = ? AND business_date = ? AND field_usage_request IS NULL",
         )
         .bind(tenant_id)
         .bind(business_date)
@@ -60,7 +60,7 @@ pub async fn dashboard(
     let (first_visit_count,): (u64,) = sqlx::query_as(
         r"SELECT CAST(COUNT(*) AS UNSIGNED) FROM (
               SELECT field_customer_id FROM receptions
-              WHERE tenant_id = ?
+              WHERE tenant_id = ? AND field_usage_request IS NULL
               GROUP BY field_customer_id
               HAVING MIN(business_date) = ?
           ) AS first_visits",

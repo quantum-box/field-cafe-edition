@@ -42,6 +42,10 @@ description = "Start the Rust API on 127.0.0.1:8080"
 depends = ["db:up"]
 run = "cargo run --bin field-cafe-api"
 
+[tasks."formal:usage-reception"]
+description = "Check Cafe reception retry and tenant isolation with TLC"
+run = "mise exec java@temurin-21 -- bash formal/usage-reception/check.sh"
+
 [tasks."api:test"]
 description = "Format-check, lint, and test the Rust API"
 depends = ["db:up"]

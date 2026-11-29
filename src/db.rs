@@ -1,6 +1,6 @@
 //! MySQL（TiDB 互換）への接続とスキーマ作成。
 //!
-//! ここが持つのは、このドッグランにしかない記録だけ——愛犬と来場受付である。
+//! 来場履歴の正本は Field にあり、ここでは Cafe の受付票と愛犬の控えを持つ。
 //! お客さま本体は TACHYON Field の顧客台帳にあり、こちらでは
 //! `field_customer_id` で参照するだけで複製しない。
 //!
@@ -158,6 +158,8 @@ pub async fn migrate(pool: &Db) -> Result<()> {
         "ALTER TABLE pre_receptions ADD COLUMN draft_request JSON NULL",
         "ALTER TABLE receptions ADD COLUMN meal_voucher_order_id VARCHAR(80) NULL",
         "ALTER TABLE receptions ADD COLUMN meal_voucher_used_at DATETIME NULL",
+        "ALTER TABLE receptions ADD COLUMN field_usage_request JSON NULL",
+        "ALTER TABLE receptions ADD COLUMN field_usage_id VARCHAR(64) NULL",
     ] {
         if let Err(error) = sqlx::query(statement).execute(pool).await {
             if !matches!(&error, sqlx::Error::Database(db) if db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>().is_some_and(|error| error.number() == 1060))

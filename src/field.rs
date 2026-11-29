@@ -36,6 +36,7 @@ const MENU_OCR_PATH: &str = "/v1/field/ocr/product/draft";
 /// A vision read of a whole menu board takes far longer than a CRUD call.
 const OCR_TIMEOUT: Duration = Duration::from_secs(120);
 const CUSTOMERS_PATH: &str = "/v1/storekit/customers";
+const USAGE_RECEPTIONS_PATH: &str = "/v1/erp/usage-receptions";
 /// The public storefront profile. Anonymous, keyed by the tenant in the path;
 /// the same shape Field's own public membership registration relies on.
 const PUBLIC_STOREFRONT_PATH: &str = "/v1/public/storefront";
@@ -529,6 +530,26 @@ impl FieldClient {
             Some(input),
         )
         .await
+    }
+
+    pub(crate) async fn record_usage_reception(
+        &self,
+        credentials: FieldCredentials<'_>,
+        input: Value,
+    ) -> Result<String, FieldError> {
+        #[derive(Deserialize)]
+        struct SavedReception {
+            id: String,
+        }
+        let saved: SavedReception = self
+            .request(
+                Method::POST,
+                USAGE_RECEPTIONS_PATH,
+                credentials,
+                Some(input),
+            )
+            .await?;
+        Ok(saved.id)
     }
 
     /// 店舗の公開プロフィール。認証を要らないので、事前受付の URL が指す店舗が

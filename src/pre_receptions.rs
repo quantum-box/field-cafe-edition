@@ -556,12 +556,29 @@ pub async fn stage_staff_reception(
     let Json(request) =
         payload.map_err(|_| ApiError::invalid_reception("受付内容を読み取れませんでした。"))?;
     let credentials = resolve_credentials(&state, &headers).await?;
+    let code = stage_staff_request(&state, credentials.tenant_id(), request).await?;
+    Ok((StatusCode::CREATED, Json(StaffStagedReception { code })))
+}
+
+async fn stage_staff_request(
+    state: &AppState,
+    tenant_id: &str,
+    request: ReceptionRequest,
+) -> Result<String, ApiError> {
     let draft = serde_json::to_value(&request).map_err(ApiError::internal)?;
     let reception = receptions::validate_dynamic(request, state.config.now())
         .map_err(ApiError::invalid_reception)?;
-    let (code, _, _) =
-        insert_pending(&state, credentials.tenant_id(), &reception, Some(&draft)).await?;
-    Ok((StatusCode::CREATED, Json(StaffStagedReception { code })))
+    let (code, _, _) = insert_pending(state, tenant_id, &reception, Some(&draft)).await?;
+    Ok(code)
+}
+
+pub(crate) async fn confirm_staff_reception(
+    state: &AppState,
+    credentials: crate::field::FieldCredentials<'_>,
+    request: ReceptionRequest,
+) -> Result<ReceptionRecord, ApiError> {
+    let code = stage_staff_request(state, credentials.operator_id, request).await?;
+    confirm_pending(state, credentials, &code, None).await
 }
 
 async fn insert_pending(
@@ -706,21 +723,34 @@ pub async fn get_pre_reception_result(
         let id = reception_id.ok_or_else(|| {
             ApiError::conflict("受付記録を確認できません。管理者にお問い合わせください。")
         })?;
-        let row: Option<ReceptionRow> = sqlx::query_as(&format!(
-            "{RECEPTION_SELECT} WHERE r.tenant_id = ? AND r.id = ?"
-        ))
-        .bind(credentials.tenant_id())
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?;
-        let row = row.ok_or_else(|| {
-            ApiError::conflict("受付記録を確認できません。管理者にお問い合わせください。")
-        })?;
-        records::attach_dogs(&state.pool, vec![row]).await?.pop()
+        Some(read_receipt(&state, credentials.tenant_id(), id).await?)
     } else {
         None
     };
     Ok(Json(PreReceptionResult { status, reception }))
+}
+
+async fn read_receipt(
+    state: &AppState,
+    tenant_id: &str,
+    id: u64,
+) -> Result<ReceptionRecord, ApiError> {
+    let row: ReceptionRow = sqlx::query_as(&format!(
+        "{RECEPTION_SELECT} WHERE r.tenant_id = ? AND r.id = ? AND r.field_usage_request IS NULL"
+    ))
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| {
+        ApiError::conflict("受付記録を確認できません。管理者にお問い合わせください。")
+    })?;
+    records::attach_dogs(&state.pool, vec![row])
+        .await?
+        .pop()
+        .ok_or_else(|| {
+            ApiError::conflict("受付記録を確認できません。管理者にお問い合わせください。")
+        })
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -744,16 +774,40 @@ pub async fn confirm_pre_reception(
     payload: Option<Json<ConfirmPreReceptionRequest>>,
 ) -> Result<(StatusCode, Json<CreateReceptionResponse>), ApiError> {
     let credentials = resolve_credentials(&state, &headers).await?;
-    let row = load_pending(&state, credentials.tenant_id(), &code).await?;
+    let reception = confirm_pending(
+        &state,
+        credentials.as_field(),
+        &code,
+        payload.map(|Json(value)| value),
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateReceptionResponse {
+            status: "accepted",
+            reception,
+        }),
+    ))
+}
+
+async fn confirm_pending(
+    state: &AppState,
+    credentials: crate::field::FieldCredentials<'_>,
+    code: &str,
+    payload: Option<ConfirmPreReceptionRequest>,
+) -> Result<ReceptionRecord, ApiError> {
+    let tenant_id = credentials.operator_id;
+    let row = load_pending(state, tenant_id, code).await?;
     let pre_reception_id = row.id;
 
     // 先に自分のものにする。2台の端末が同じコードを同時に入力しても、受付は1件。
     let claimed = sqlx::query(
-        "UPDATE pre_receptions SET status = ?, confirmed_at = ? WHERE id = ? AND status = ?",
+        "UPDATE pre_receptions SET status = ?, confirmed_at = ? WHERE id = ? AND tenant_id = ? AND status = ?",
     )
     .bind(STATUS_CONFIRMING)
     .bind(clock::naive_now())
     .bind(pre_reception_id)
+    .bind(tenant_id)
     .bind(STATUS_PENDING)
     .execute(&state.pool)
     .await?;
@@ -765,7 +819,7 @@ pub async fn confirm_pre_reception(
         // 預かったときと同じ検証を通す。確認事項の定義が変わっていれば、ここで
         // 弾かれて端末に日本語で理由が出る。
         let mut request = row.into_request();
-        if let Some(Json(input)) = payload {
+        if let Some(input) = payload {
             if let Some(updated) = input.reception {
                 if updated.dogs.len() != request.dogs.len() {
                     return Err(ApiError::invalid_reception(
@@ -780,47 +834,86 @@ pub async fn confirm_pre_reception(
         let request_snapshot = serde_json::to_value(&request).map_err(ApiError::internal)?;
         let reception = receptions::validate_dynamic(request, state.config.now())
             .map_err(ApiError::invalid_reception)?;
-        let customer = receptions::register_field_reception_for_pre_reception(
-            &state,
-            credentials.as_field(),
+        let registered = receptions::register_field_reception_for_pre_reception(
+            state,
+            credentials,
             &reception,
-            Some((pre_reception_id, credentials.tenant_id(), request_snapshot)),
+            Some((pre_reception_id, tenant_id, request_snapshot)),
         )
         .await?;
-        receptions::persist_with_retry_for_pre_reception(
+        let id = receptions::persist_with_retry_for_pre_reception(
             &state.pool,
-            credentials.tenant_id(),
-            &customer,
+            tenant_id,
+            &registered,
             &reception,
-            Some(pre_reception_id),
+            pre_reception_id,
         )
-        .await
+        .await?;
+        finish_usage_reception(state, credentials, pre_reception_id, id).await
     }
     .await;
 
-    let record = match outcome {
-        Ok(record) => record,
+    match outcome {
+        Ok(record) => Ok(record),
         Err(error) => {
             // Only a failure before the Field write began can be retried. Once
             // sent, a missing response or local DB failure is ambiguous.
             sqlx::query("UPDATE pre_receptions SET status = ?, confirmed_at = NULL WHERE id = ? AND tenant_id = ? AND status = ?")
                 .bind(STATUS_PENDING)
                 .bind(pre_reception_id)
-                .bind(credentials.tenant_id())
+                .bind(tenant_id)
                 .bind(STATUS_CONFIRMING)
                 .execute(&state.pool)
                 .await?;
-            return Err(error);
+            Err(error)
         }
-    };
+    }
+}
 
-    Ok((
-        StatusCode::CREATED,
-        Json(CreateReceptionResponse {
-            status: "accepted",
-            reception: record,
-        }),
-    ))
+async fn finish_usage_reception(
+    state: &AppState,
+    credentials: crate::field::FieldCredentials<'_>,
+    pre_reception_id: u64,
+    reception_id: u64,
+) -> Result<ReceptionRecord, ApiError> {
+    let tenant_id = credentials.operator_id;
+    let (request, field_id): (Option<sqlx::types::Json<serde_json::Value>>, Option<String>) =
+        sqlx::query_as("SELECT field_usage_request, field_usage_id FROM receptions WHERE tenant_id = ? AND id = ?")
+            .bind(tenant_id).bind(reception_id).fetch_one(&state.pool).await?;
+    if let Some(sqlx::types::Json(request)) = request {
+        let field_id = state
+            .field
+            .record_usage_reception(credentials, request)
+            .await?;
+        let mut tx = state.pool.begin().await?;
+        let saved = sqlx::query(
+            "UPDATE receptions SET field_usage_id = ?, field_usage_request = NULL
+            WHERE tenant_id = ? AND id = ? AND field_usage_request IS NOT NULL",
+        )
+        .bind(&field_id)
+        .bind(tenant_id)
+        .bind(reception_id)
+        .execute(&mut *tx)
+        .await?;
+        if saved.rows_affected() == 1 {
+            let confirmed = sqlx::query(
+                "UPDATE pre_receptions SET status = 'confirmed', confirmation_snapshot = NULL
+                WHERE tenant_id = ? AND id = ? AND reception_id = ? AND status = 'uncertain'",
+            )
+            .bind(tenant_id)
+            .bind(pre_reception_id)
+            .bind(reception_id)
+            .execute(&mut *tx)
+            .await?;
+            if confirmed.rows_affected() != 1 {
+                return Err(ApiError::conflict("事前受付の状態が変わりました。"));
+            }
+        }
+        tx.commit().await?;
+    } else if field_id.is_none() {
+        return Err(ApiError::conflict("Field に送る受付内容が見つかりません。"));
+    }
+    read_receipt(state, tenant_id, reception_id).await
 }
 
 /// 店舗とコードで1件引く。無い・使用済み・期限切れは、端末にそのまま出せる
@@ -880,12 +973,49 @@ pub async fn recover_pre_reception(
     if !is_code(code) {
         return Err(ApiError::bad_request("受付コードを確認してください。"));
     }
-    let row: Option<(u64, Option<sqlx::types::Json<receptions::ConfirmationSnapshot>>)> = sqlx::query_as(
-        "SELECT id, confirmation_snapshot FROM pre_receptions WHERE tenant_id = ? AND code = ? AND status = 'uncertain'"
-    ).bind(credentials.tenant_id()).bind(code).fetch_optional(&state.pool).await?;
-    let (id, snapshot) = row.ok_or_else(|| {
+    let id: Option<u64> = sqlx::query_scalar(
+        "SELECT id FROM pre_receptions WHERE tenant_id = ? AND code = ? AND status = 'uncertain'",
+    )
+    .bind(credentials.tenant_id())
+    .bind(code)
+    .fetch_optional(&state.pool)
+    .await?;
+    let id = id.ok_or_else(|| {
         ApiError::conflict("復旧できる事前受付がありません。受付状況を確認してください。")
     })?;
+    let _permit = state
+        .pre_reception_recovery_limit
+        .acquire()
+        .await
+        .map_err(|_| ApiError::not_configured("事前受付の復旧を一時的に利用できません。"))?;
+    let mut recovery_lock = state.pool.begin().await?;
+    sqlx::query("INSERT INTO pre_reception_recovery_locks (tenant_id, pre_reception_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE pre_reception_id = VALUES(pre_reception_id)")
+        .bind(credentials.tenant_id()).bind(id).execute(&mut *recovery_lock).await?;
+    let reception = recover_pending(&state, credentials.as_field(), id).await?;
+    recovery_lock.commit().await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateReceptionResponse {
+            status: "accepted",
+            reception,
+        }),
+    ))
+}
+
+async fn recover_pending(
+    state: &AppState,
+    credentials: crate::field::FieldCredentials<'_>,
+    id: u64,
+) -> Result<ReceptionRecord, ApiError> {
+    let row: Option<(Option<u64>, Option<sqlx::types::Json<receptions::ConfirmationSnapshot>>)> =
+        sqlx::query_as("SELECT reception_id, confirmation_snapshot FROM pre_receptions WHERE id = ? AND tenant_id = ? AND status = 'uncertain'")
+            .bind(id).bind(credentials.operator_id).fetch_optional(&state.pool).await?;
+    let (reception_id, snapshot) = row.ok_or_else(|| {
+        ApiError::conflict("事前受付の状態が変わりました。受付状況を確認してください。")
+    })?;
+    if let Some(reception_id) = reception_id {
+        return finish_usage_reception(state, credentials, id, reception_id).await;
+    }
     let snapshot = snapshot
         .ok_or_else(|| {
             ApiError::conflict(
@@ -987,58 +1117,25 @@ pub async fn recover_pre_reception(
             "復旧用の登録キーがないため自動復旧できません。",
         ));
     }
-    let _permit = state
-        .pre_reception_recovery_limit
-        .acquire()
-        .await
-        .map_err(|_| ApiError::not_configured("事前受付の復旧を一時的に利用できません。"))?;
-    let mut recovery_lock = state.pool.begin().await?;
-    sqlx::query("INSERT INTO pre_reception_recovery_locks (tenant_id, pre_reception_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE pre_reception_id = VALUES(pre_reception_id)")
-        .bind(credentials.tenant_id()).bind(id).execute(&mut *recovery_lock).await?;
-    let still_uncertain: Option<(u64,)> = sqlx::query_as(
-        "SELECT id FROM pre_receptions WHERE id = ? AND tenant_id = ? AND status = 'uncertain'",
+    let registered = receptions::finish_prepared_registration(
+        state,
+        credentials,
+        &reception,
+        snapshot.field_input,
+        snapshot.existing_customer,
+        snapshot.existing_subjects,
+        snapshot.custom_field_definitions,
     )
-    .bind(id)
-    .bind(credentials.tenant_id())
-    .fetch_optional(&state.pool)
     .await?;
-    if still_uncertain.is_none() {
-        return Err(ApiError::conflict(
-            "事前受付の状態が変わりました。受付状況を確認してください。",
-        ));
-    }
-    let outcome = async {
-        let customer = receptions::finish_prepared_registration(
-            &state,
-            credentials.as_field(),
-            &reception,
-            snapshot.field_input,
-            snapshot.existing_customer,
-            snapshot.existing_subjects,
-            snapshot.custom_field_definitions,
-        )
-        .await?;
-        receptions::persist_with_retry_for_pre_reception(
-            &state.pool,
-            credentials.tenant_id(),
-            &customer,
-            &reception,
-            Some(id),
-        )
-        .await
-    }
-    .await;
-    recovery_lock.commit().await?;
-    match outcome {
-        Ok(record) => Ok((
-            StatusCode::CREATED,
-            Json(CreateReceptionResponse {
-                status: "accepted",
-                reception: record,
-            }),
-        )),
-        Err(error) => Err(error),
-    }
+    let reception_id = receptions::persist_with_retry_for_pre_reception(
+        &state.pool,
+        credentials.operator_id,
+        &registered,
+        &reception,
+        id,
+    )
+    .await?;
+    finish_usage_reception(state, credentials, id, reception_id).await
 }
 
 fn already_used() -> ApiError {

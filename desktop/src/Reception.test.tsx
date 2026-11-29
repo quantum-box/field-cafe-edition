@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import Reception from './Reception'
-import { selectStore } from './auth/session'
+import { currentStore, selectStore } from './auth/session'
 import { CUSTOMER, PRE_RECEPTION, RECEPTION, RECEPTION_FORM, defaultRoutes, json, mockApi } from './test/mockApi'
 
 afterEach(() => {
@@ -13,6 +13,7 @@ afterEach(() => {
 })
 
 async function renderConnected() {
+  if (!currentStore()) selectStore({ id: 'tn_test', name: 'テスト店舗' })
   render(<Reception />)
   await screen.findByRole('heading', { name: '利用コースを選ぶ' })
 }
@@ -135,11 +136,11 @@ test('sends every entered field and shows the number issued by the API', async (
   let sent: unknown
   const routes = defaultRoutes()
   routes.unshift([
-    /\/v1\/receptions$/,
+    /\/v1\/pre-receptions$/,
     (_url, init) => {
-      if (init?.method !== 'POST') return json({ receptions: [] })
+      if (init?.method !== 'POST') return json({ preReceptions: [] })
       sent = JSON.parse(String(init.body))
-      return json({ ...RECEPTION, status: 'accepted' }, 201)
+      return json({ code: '123456' }, 201)
     },
   ])
   mockApi(routes)
@@ -193,14 +194,14 @@ test('collects one entry per dog on the two dog course', async () => {
 test('shows the message the API returns and keeps what was entered', async () => {
   const routes = defaultRoutes()
   routes.unshift([
-    /\/v1\/receptions$/,
+    /\/v1\/pre-receptions$/,
     (_url, init) =>
       init?.method === 'POST'
         ? json(
             { error: 'invalid_reception', message: 'ご利用前の確認事項をすべてご確認ください。' },
             400,
           )
-        : json({ receptions: [] }),
+        : json({ preReceptions: [] }),
   ])
   mockApi(routes)
   await renderConnected()
@@ -234,9 +235,7 @@ test('does not report that the service is available when the database is unreach
 
 /// 受付票はお客さまの手元に残る紙なので、他店舗の屋号が載ってはいけない。
 test('prints the store the terminal is signed in as on the receipt', async () => {
-  const routes = defaultRoutes()
-  routes.unshift([/\/v1\/receptions$/, () => json({ ...RECEPTION, status: 'accepted' }, 201)])
-  mockApi(routes)
+  mockApi(defaultRoutes())
   selectStore({ id: 'tn_01store', name: 'Smoke Test 0822' })
   await renderConnected()
   // 受付票は受付が済んでから出る。入力中の画面には置かない。
@@ -494,9 +493,9 @@ test('collects the actual Field consent wording before registering and resets it
   const routes = defaultRoutes()
   routes.unshift(
     [/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, fieldConsentItems: [fieldConsentItem] })],
-    [/\/v1\/receptions$/, (_url, init) => {
+    [/\/v1\/pre-receptions$/, (_url, init) => {
       sent = JSON.parse(String(init?.body))
-      return json({ ...RECEPTION, status: 'accepted' }, 201)
+      return json({ code: '123456' }, 201)
     }],
   )
   mockApi(routes)
@@ -528,9 +527,7 @@ test('collects the actual Field consent wording before registering and resets it
 })
 
 test('returning to the first screen does not wait for the form to load again', async () => {
-  const routes = defaultRoutes()
-  routes.unshift([/\/v1\/receptions$/, () => json({ ...RECEPTION, status: 'accepted' }, 201)])
-  mockApi(routes)
+  mockApi(defaultRoutes())
   await renderConnected()
   chooseCourse(1)
   fillOwner()
@@ -600,7 +597,7 @@ test('uses Field labels, visibility and typed custom answers in the registration
       { fieldKey: 'customer_name_kana', label: '読みがな', enabled: false, required: true },
       { fieldKey: 'subject_sex', label: '性別', enabled: false, required: true },
     ], customFieldDefinitions: definitions })],
-    [/\/v1\/receptions$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }],
+    [/\/v1\/pre-receptions$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ code: '123456' }, 201) }],
   )
   mockApi(routes)
   await renderConnected()
@@ -639,7 +636,7 @@ test('asks breed, age and the checks once when Field also defines them, and offe
       { fieldKey: 'subject_name', label: '愛犬のお名前', enabled: true, required: true },
       { fieldKey: 'customer_sex', label: '男性・女性', enabled: true, required: false },
     ], customFieldDefinitions: [subjectField('breed', 'text', '犬種'), subjectField('age', 'number', '年齢')] })],
-    [/\/v1\/receptions$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }],
+    [/\/v1\/pre-receptions$/, (_url, init) => { sent = JSON.parse(String(init?.body)); return json({ code: '123456' }, 201) }],
   )
   mockApi(routes)
   await renderConnected()

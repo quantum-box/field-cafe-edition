@@ -16,7 +16,7 @@ import { GUEST_VIEWS, STAFF_VIEWS, viewPath, VIEW_TITLES, type View } from './ro
 /** タブの名前だけでは分からないことを、1行ずつ添える。 */
 const SUMMARIES: Record<View, string> = {
   home: '',
-  'reception-review': '事前受付の内容と、受付済みのお客さま・愛犬・証明書を確認します。',
+  'reception-review': '事前受付を確定し、Cafeで受付したお客さまの証明書を確認します。',
   kitchen: '担当カテゴリごとに調理状況と経過時間を確認します。',
   cashier: '店頭会計・返金と営業日の締めを行います。',
   'staff-order': 'スタッフが、口頭で受けたご注文を入力します。',

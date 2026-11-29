@@ -100,7 +100,7 @@ pub async fn list_customers(
         .await?;
     let mut records = enrich(&state, credentials.tenant_id(), customers).await?;
 
-    // Field は来場を知らないので、並び順はこちらで決める。
+    // Cafe の受付票を発行した最終日時で並べる。
     records.sort_by(|left, right| {
         right
             .last_visited_at
@@ -138,6 +138,7 @@ pub async fn get_customer(
     builder
         .push(" WHERE r.tenant_id = ")
         .push_bind(credentials.tenant_id().to_owned())
+        .push(" AND r.field_usage_request IS NULL")
         .push(" AND r.field_customer_id = ")
         .push_bind(&customer_id);
     builder.push(" ORDER BY r.received_at DESC, r.id DESC LIMIT ");

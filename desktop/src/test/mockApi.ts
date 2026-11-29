@@ -119,9 +119,10 @@ export const defaultRoutes = (): [RegExp, Handler][] => [
   [/\/v1\/customers(\?|$)/, () => json({ customers: [CUSTOMER] })],
   [/\/v1\/receptions(\?|$)/, () => json({ receptions: [RECEPTION] })],
   [/\/v1\/pre-receptions\/482913\/confirm$/, () => json({ ...RECEPTION, status: 'accepted' }, 201)],
+  [/\/v1\/pre-receptions\/123456\/confirm$/, () => json({ ...RECEPTION, status: 'accepted' }, 201)],
   [/\/v1\/pre-receptions\/482913$/, () => json(PRE_RECEPTION)],
   [/\/v1\/pre-receptions\/[^/]+$/, () => json({ message: 'この受付コードは見つかりません。番号をもう一度ご確認ください。' }, 404)],
-  [/\/v1\/pre-receptions(\?|$)/, () => json({ preReceptions: [PRE_RECEPTION] })],
+  [/\/v1\/pre-receptions(\?|$)/, (_url, init) => init?.method === 'POST' ? json({ code: '123456' }, 201) : json({ preReceptions: [PRE_RECEPTION] })],
   // モバイルオーダー側は空のメニューで足りる。
   [/\/v1\/menu\/items/, () => json({ items: [] })],
   [/\/v1\/menu/, () => json({ categories: [], items: [] })],

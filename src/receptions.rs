@@ -14,7 +14,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use chrono::{DateTime, FixedOffset, NaiveDate};
+use chrono::{DateTime, FixedOffset, NaiveDate, SecondsFormat, SubsecRound};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -24,7 +24,7 @@ use crate::{
     gateway::{resolve_credentials, ApiError},
     limits::LIMITS,
     pricing,
-    records::{self, DogRecord, ReceptionGuest, ReceptionRecord, ReceptionRow, RECEPTION_SELECT},
+    records::{self, ReceptionRecord, ReceptionRow, RECEPTION_SELECT},
     rules, AppState,
 };
 
@@ -238,12 +238,10 @@ pub async fn create_reception(
             .with_source(anyhow::Error::new(rejection))
     })?;
 
-    let reception =
-        validate_dynamic(request, state.config.now()).map_err(ApiError::invalid_reception)?;
     let credentials = resolve_credentials(&state, &headers).await?;
-    let customer = register_field_reception(&state, credentials.as_field(), &reception).await?;
     let record =
-        persist_with_retry(&state.pool, credentials.tenant_id(), &customer, &reception).await?;
+        crate::pre_receptions::confirm_staff_reception(&state, credentials.as_field(), request)
+            .await?;
 
     Ok((
         StatusCode::CREATED,
@@ -266,7 +264,8 @@ pub async fn list_receptions(
     // 店舗の外は見えない。以降の条件はこの中の絞り込みでしかない。
     builder
         .push(" WHERE r.tenant_id = ")
-        .push_bind(credentials.tenant_id().to_owned());
+        .push_bind(credentials.tenant_id().to_owned())
+        .push(" AND r.field_usage_request IS NULL");
     if let Some(customer_id) = &query.customer_id {
         builder
             .push(" AND r.field_customer_id = ")
@@ -584,12 +583,22 @@ pub fn validate_field_consents(
 }
 
 /// Staff reception and pre-reception confirmation share the Field write path.
-pub(crate) async fn register_field_reception(
+#[cfg(test)]
+async fn register_field_reception(
     state: &AppState,
     credentials: FieldCredentials<'_>,
     reception: &ValidReception,
 ) -> Result<Customer, ApiError> {
-    register_field_reception_for_pre_reception(state, credentials, reception, None).await
+    Ok(
+        register_field_reception_for_pre_reception(state, credentials, reception, None)
+            .await?
+            .customer,
+    )
+}
+
+pub(crate) struct RegisteredReception {
+    customer: Customer,
+    subject_ids: Vec<String>,
 }
 
 pub(crate) async fn register_field_reception_for_pre_reception(
@@ -597,7 +606,7 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     credentials: FieldCredentials<'_>,
     reception: &ValidReception,
     pre_reception: Option<(u64, &str, serde_json::Value)>,
-) -> Result<Customer, ApiError> {
+) -> Result<RegisteredReception, ApiError> {
     let items = state.field.membership_consent_items(credentials).await?;
     if items.is_empty() && reception.confirmed_rules.is_empty() {
         return Err(ApiError::invalid_reception(
@@ -1023,7 +1032,7 @@ pub(crate) async fn finish_prepared_registration(
     existing_customer: Option<Customer>,
     existing_subjects: Vec<crate::field::MembershipSubject>,
     definitions: Vec<crate::reception_definition::CustomField>,
-) -> Result<Customer, ApiError> {
+) -> Result<RegisteredReception, ApiError> {
     let expected_key = input
         .get("requestKey")
         .and_then(serde_json::Value::as_str)
@@ -1034,6 +1043,7 @@ pub(crate) async fn finish_prepared_registration(
             "Field の登録結果で再送キーを確認できません。受付履歴を確認してください。",
         ));
     }
+    let subject_ids = visit_subject_ids(reception, &registered.subjects)?;
     crate::reception_definition::save_existing_answers(
         state,
         credentials,
@@ -1050,7 +1060,7 @@ pub(crate) async fn finish_prepared_registration(
             ));
         }
         // Only provided values are updated; omitted address/email preserve the ledger.
-        return Ok(state
+        let customer = state
             .field
             .update_customer(
                 credentials,
@@ -1063,11 +1073,46 @@ pub(crate) async fn finish_prepared_registration(
                     address: reception.owner.address.as_ref(),
                 },
             )
-            .await?);
+            .await?;
+        return Ok(RegisteredReception {
+            customer,
+            subject_ids,
+        });
     }
     let mut customer = registered.customer;
     customer.name_kana = Some(reception.owner.name_kana.clone());
-    Ok(customer)
+    Ok(RegisteredReception {
+        customer,
+        subject_ids,
+    })
+}
+
+fn visit_subject_ids(
+    reception: &ValidReception,
+    subjects: &[crate::field::MembershipSubject],
+) -> Result<Vec<String>, ApiError> {
+    let mut ids = Vec::with_capacity(reception.dogs.len());
+    for (index, dog) in reception.dogs.iter().enumerate() {
+        let chosen = reception
+            .confirmed_subject_ids
+            .as_ref()
+            .and_then(|choices| choices.get(index).and_then(Option::as_deref));
+        let name = name_key(&dog.name);
+        let mut matches = subjects.iter().filter(|subject| {
+            subject.subject_type == "dog"
+                && !subject.archived
+                && chosen.map_or_else(|| name_key(&subject.name) == name, |id| subject.id == id)
+        });
+        let resolved = matches
+            .next()
+            .filter(|subject| matches.next().is_none() && !ids.contains(&subject.id))
+            .ok_or_else(|| {
+                ApiError::conflict("受付する愛犬を Field の登録情報から特定できませんでした。")
+            })?;
+        ids.push(resolved.id.clone());
+    }
+    ids.sort_unstable();
+    Ok(ids)
 }
 
 fn membership_subjects(
@@ -1162,26 +1207,17 @@ async fn find_customer(
 }
 
 /// 受付番号は営業日ごとの連番で採番する。他端末と競合したら採番からやり直す。
-pub(crate) async fn persist_with_retry(
-    pool: &Db,
-    tenant_id: &str,
-    customer: &Customer,
-    reception: &ValidReception,
-) -> Result<ReceptionRecord, ApiError> {
-    persist_with_retry_for_pre_reception(pool, tenant_id, customer, reception, None).await
-}
-
 pub(crate) async fn persist_with_retry_for_pre_reception(
     pool: &Db,
     tenant_id: &str,
-    customer: &Customer,
+    registered: &RegisteredReception,
     reception: &ValidReception,
-    pre_reception_id: Option<u64>,
-) -> Result<ReceptionRecord, ApiError> {
+    pre_reception_id: u64,
+) -> Result<u64, ApiError> {
     let mut last_error = None;
 
     for attempt in 1..=MAX_PERSIST_ATTEMPTS {
-        match persist(pool, tenant_id, customer, reception, pre_reception_id).await {
+        match persist(pool, tenant_id, registered, reception, pre_reception_id).await {
             Ok(record) => return Ok(record),
             Err(error) if db::is_duplicate_entry(&error) && attempt < MAX_PERSIST_ATTEMPTS => {
                 tracing::warn!(attempt, "reception numbering collided, retrying");
@@ -1199,16 +1235,17 @@ pub(crate) async fn persist_with_retry_for_pre_reception(
 async fn persist(
     pool: &Db,
     tenant_id: &str,
-    customer: &Customer,
+    registered: &RegisteredReception,
     reception: &ValidReception,
-    pre_reception_id: Option<u64>,
-) -> Result<ReceptionRecord, sqlx::Error> {
-    let now = clock::naive_now();
-    let business_date = clock::business_date();
+    pre_reception_id: u64,
+) -> Result<u64, sqlx::Error> {
+    let now = clock::now().trunc_subsecs(3);
+    let business_date = now.date_naive();
+    let customer = &registered.customer;
 
     let mut tx = pool.begin().await?;
 
-    let mut dogs = Vec::with_capacity(reception.dogs.len());
+    let mut dog_ids = Vec::with_capacity(reception.dogs.len());
     for dog in &reception.dogs {
         let existing: Option<(u64,)> = sqlx::query_as(
             "SELECT id FROM dogs WHERE tenant_id = ? AND field_customer_id = ? AND name = ?",
@@ -1228,7 +1265,7 @@ async fn persist(
                 .bind(&dog.breed)
                 .bind(dog.age_years)
                 .bind(&dog.sex)
-                .bind(now)
+                .bind(now.naive_local())
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
@@ -1246,20 +1283,14 @@ async fn persist(
             .bind(&dog.breed)
             .bind(dog.age_years)
             .bind(&dog.sex)
-            .bind(now)
-            .bind(now)
+            .bind(now.naive_local())
+            .bind(now.naive_local())
             .execute(&mut *tx)
             .await?
             .last_insert_id(),
         };
 
-        dogs.push(DogRecord {
-            dog_id,
-            name: dog.name.clone(),
-            breed: dog.breed.clone(),
-            age_years: dog.age_years,
-            sex: dog.sex.clone(),
-        });
+        dog_ids.push(dog_id);
     }
 
     let (highest,): (u64,) = sqlx::query_as(
@@ -1272,7 +1303,7 @@ async fn persist(
     .await?;
     let daily_number = u32::try_from(highest + 1).unwrap_or(u32::MAX);
     let reception_number = reception_number(daily_number);
-    let dog_count = u8::try_from(dogs.len()).unwrap_or(u8::MAX);
+    let dog_count = u8::try_from(dog_ids.len()).unwrap_or(u8::MAX);
     let confirmed_rules = serde_json::to_string(&reception.confirmed_rules)
         .expect("rule ids are plain strings and always serialise");
 
@@ -1291,7 +1322,7 @@ async fn persist(
     .bind(dog_count)
     .bind(reception.total_amount)
     .bind(&confirmed_rules)
-    .bind(now)
+    .bind(now.naive_local())
     .bind(&reception.owner.name)
     .bind(&reception.owner.name_kana)
     .bind(&reception.owner.phone)
@@ -1299,48 +1330,39 @@ async fn persist(
     .await?
     .last_insert_id();
 
-    for (position, dog) in dogs.iter().enumerate() {
+    for (position, dog_id) in dog_ids.iter().enumerate() {
         sqlx::query("INSERT INTO reception_dogs (reception_id, dog_id, position) VALUES (?, ?, ?)")
             .bind(reception_id)
-            .bind(dog.dog_id)
+            .bind(dog_id)
             .bind(u8::try_from(position).unwrap_or(u8::MAX))
             .execute(&mut *tx)
             .await?;
     }
 
-    if let Some(pre_reception_id) = pre_reception_id {
-        let updated = sqlx::query("UPDATE pre_receptions SET status = 'confirmed', reception_id = ?, confirmation_snapshot = NULL WHERE id = ? AND tenant_id = ? AND status = 'uncertain'")
-            .bind(reception_id).bind(pre_reception_id).bind(tenant_id).execute(&mut *tx).await?;
-        if updated.rows_affected() != 1 {
-            return Err(sqlx::Error::Protocol(
-                "pre-reception state changed before commit".into(),
-            ));
-        }
+    let request = serde_json::json!({
+        "requestKey": format!("cafe-reception-{reception_id}"),
+        "customerId": customer.id,
+        "subjectIds": registered.subject_ids,
+        "receivedAt": now.to_rfc3339_opts(SecondsFormat::Millis, false),
+        "note": format!("Field Cafe 受付番号 {reception_number} / {dog_count}頭 / {}円", reception.total_amount),
+    });
+    sqlx::query("UPDATE receptions SET field_usage_request = ? WHERE id = ? AND tenant_id = ?")
+        .bind(sqlx::types::Json(request))
+        .bind(reception_id)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?;
+    let updated = sqlx::query("UPDATE pre_receptions SET reception_id = ? WHERE id = ? AND tenant_id = ? AND status = 'uncertain' AND reception_id IS NULL")
+        .bind(reception_id).bind(pre_reception_id).bind(tenant_id).execute(&mut *tx).await?;
+    if updated.rows_affected() != 1 {
+        return Err(sqlx::Error::Protocol(
+            "pre-reception state changed before commit".into(),
+        ));
     }
 
     tx.commit().await?;
 
-    Ok(ReceptionRecord {
-        reception_id,
-        reception_number,
-        business_date,
-        received_at: now,
-        dog_count,
-        total_amount: reception.total_amount,
-        confirmed_rules: reception
-            .confirmed_rules
-            .iter()
-            .map(|id| (*id).to_owned())
-            .collect(),
-        customer: ReceptionGuest {
-            customer_id: customer.id.clone(),
-            name: reception.owner.name.clone(),
-            name_kana: reception.owner.name_kana.clone(),
-            phone: reception.owner.phone.clone(),
-        },
-        dogs,
-        meal_voucher_used: false,
-    })
+    Ok(reception_id)
 }
 
 #[cfg(test)]

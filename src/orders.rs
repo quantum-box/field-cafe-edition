@@ -297,7 +297,7 @@ pub async fn place_order(
     }
     let field = credentials.as_field();
     let selected_customer = if let Some(reception_id) = request.confirmed_reception_id {
-        let row: Option<(String, String)> = sqlx::query_as("SELECT field_customer_id, customer_name FROM receptions WHERE tenant_id = ? AND id = ?")
+        let row: Option<(String, String)> = sqlx::query_as("SELECT field_customer_id, customer_name FROM receptions WHERE tenant_id = ? AND id = ? AND field_usage_request IS NULL")
             .bind(credentials.tenant_id()).bind(reception_id).fetch_optional(&state.pool).await?;
         let (id, name) =
             row.ok_or_else(|| ApiError::bad_request("選択した受付を確認できません。"))?;
@@ -443,7 +443,7 @@ async fn reserve_meal_voucher(
     let today = crate::clock::business_date();
     let updated = sqlx::query(
         "UPDATE receptions SET meal_voucher_order_id = ?, meal_voucher_used_at = ? \
-         WHERE tenant_id = ? AND id = ? AND meal_voucher_order_id IS NULL AND business_date = ?",
+         WHERE tenant_id = ? AND id = ? AND field_usage_request IS NULL AND meal_voucher_order_id IS NULL AND business_date = ?",
     )
     .bind(hold)
     .bind(crate::clock::naive_now())
@@ -457,7 +457,7 @@ async fn reserve_meal_voucher(
         return Ok(VoucherReservation::Reserved);
     }
     let used: Option<(Option<String>,)> = sqlx::query_as(
-        "SELECT meal_voucher_order_id FROM receptions WHERE tenant_id = ? AND id = ?",
+        "SELECT meal_voucher_order_id FROM receptions WHERE tenant_id = ? AND id = ? AND field_usage_request IS NULL",
     )
     .bind(tenant_id)
     .bind(reception_id)
