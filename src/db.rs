@@ -88,6 +88,7 @@ const SCHEMA_STATEMENTS: [&str; 6] = [
         code CHAR(6) NOT NULL,
         status VARCHAR(10) NOT NULL,
         owner_name VARCHAR(100) NOT NULL,
+        owner_birth_date CHAR(10) NULL,
         owner_name_kana VARCHAR(100) NOT NULL,
         owner_phone VARCHAR(20) NOT NULL,
         owner_email VARCHAR(254) NULL,
@@ -156,6 +157,7 @@ pub async fn migrate(pool: &Db) -> Result<()> {
         }
     }
     for statement in [
+        "ALTER TABLE pre_receptions ADD COLUMN owner_birth_date CHAR(10) NULL",
         "ALTER TABLE pre_receptions ADD COLUMN draft_request JSON NULL",
         "ALTER TABLE pre_receptions ADD COLUMN returning_visit BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE receptions ADD COLUMN meal_voucher_order_id VARCHAR(80) NULL",

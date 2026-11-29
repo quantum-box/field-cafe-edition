@@ -222,6 +222,7 @@ export interface DashboardResponse {
 /** 事前受付に書かれた愛犬。受付が成立するまで ID を持たない。 */
 export interface PreReceptionDog {
   name: string
+  birthDate?: string
   breed: string
   ageYears: number
   sex: DogSex
@@ -240,6 +241,7 @@ export interface PreReceptionSummary {
   expiresAt: string
   owner: {
     name: string
+    birthDate?: string
     nameKana: string
     phone: string
     email: string | null

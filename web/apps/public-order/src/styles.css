@@ -176,69 +176,92 @@ a { color: inherit; }
 
 /* ── ドッグラン事前受付（/r/{tenant_id}）──────────────────────────────── */
 
-.reception-page { max-width: 720px; }
+.public-page.reception-page { max-width: 760px; padding-top: 12px; }
 
-.reception-page .order-header { margin-bottom: 26px; }
+.reception-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
 
-.reception-steps ol { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 0 0 18px; padding: 0; list-style: none; }
+.reception-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; min-width: 0; }
 
-.reception-steps li { display: grid; justify-items: center; gap: 6px; padding: 8px 4px 10px; border-top: 3px solid var(--line); color: var(--muted); font-size: .72rem; }
+.reception-context, .reception-store { margin: 0; }
 
-.reception-steps li > span { display: grid; width: 26px; height: 26px; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--paper); font-weight: 800; }
+.reception-context { font-size: 1.125rem; font-weight: 700; }
 
-.reception-steps .is-current { border-top-color: var(--teal); color: var(--teal); }
+.reception-store { color: var(--muted); }
+
+.reception-header .button { flex: none; padding: 8px 12px; }
+
+.reception-steps ol { display: flex; gap: 4px; margin: 0 0 12px; padding: 0; list-style: none; }
+
+.reception-steps li { display: flex; flex: 1 1 auto; align-items: center; justify-content: center; gap: 6px; min-width: 0; padding: 4px 0 6px; border-bottom: 2px solid var(--line); color: var(--muted); font-size: .9375rem; line-height: 1.2; }
+
+.reception-steps li > span { display: grid; flex: none; width: 22px; height: 22px; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--paper); font-weight: 700; }
+
+.reception-steps .is-current { border-color: var(--teal); color: var(--teal); }
 
 .reception-steps .is-current > span { border-color: var(--teal); color: #fff; background: var(--teal); }
 
-.reception-steps .is-done { border-top-color: var(--success); color: var(--success); }
+.reception-steps .is-done { border-color: var(--success); color: var(--success); }
 
 .reception-steps .is-done > span { border-color: var(--success); color: #fff; background: var(--success); }
 
-.reception-card { padding: clamp(20px, 5vw, 40px); border: 1px solid var(--line); border-radius: 26px; background: var(--paper); box-shadow: 0 18px 52px rgb(23 49 59 / 8%); }
+.reception-card, .reception-complete { padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); box-shadow: none; }
 
-.reception-step-heading h1 { margin: 0; color: var(--ink); font-size: clamp(1.7rem, 6vw, 2.6rem); letter-spacing: -.04em; line-height: 1.08; outline: none; }
+.reception-step-heading h1 { margin: 0; color: var(--ink); font-size: 1.875rem; line-height: 1.2; outline: none; }
 
-.reception-help { margin: 8px 0 0; color: var(--muted); font-size: .9rem; }
+.reception-help { margin: 4px 0 0; color: var(--muted); font-size: 1.0625rem; }
 
-.reception-step-body { margin-top: 24px; }
+.reception-step-body { margin-top: 12px; }
 
 .rc-course-options { display: grid; gap: 12px; }
 .rc-dog-reduction { min-width: 0; margin: 16px 0 0; padding: 0; border: 0; }
 .rc-dog-reduction legend { margin-bottom: 8px; font-weight: 700; }
 .rc-dog-reduction > div { display: flex; flex-wrap: wrap; gap: 8px; }
 .rc-dog-reduction button { overflow-wrap: anywhere; }
-.reception-language { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
-@media (max-width: 520px) {
-  .reception-language { display: grid; justify-items: end; }
-}
 
-.rc-course-option { position: relative; display: grid; gap: 4px; padding: 18px 18px 16px; border: 1px solid var(--line); border-radius: 18px; background: rgb(255 253 248 / 78%); cursor: pointer; transition: border-color 150ms ease, background 150ms ease; }
+.rc-course-option { position: relative; display: grid; gap: 4px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: rgb(255 253 248 / 78%); cursor: pointer; transition: border-color 150ms ease, background 150ms ease; }
 
 .rc-course-option input { position: absolute; opacity: 0; pointer-events: none; }
 
-.rc-course-timing { margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.rc-course-timing { margin: 0; color: var(--muted); }
 
 .rc-course-option.is-selected { border-color: var(--teal); background: #edf5f0; box-shadow: inset 0 0 0 1px var(--teal); }
 
 .rc-course-option:focus-within { outline: 3px solid #efa55c; outline-offset: 3px; }
 
-.rc-course-title { color: var(--muted); font-size: .82rem; font-weight: 700; }
+.rc-course-title { font-size: 1.0625rem; font-weight: 700; }
 
 .rc-course-option strong { color: var(--teal); font-size: 1.6rem; letter-spacing: -.04em; }
 
-.rc-course-option small { color: var(--muted); font-size: .78rem; }
+.rc-course-option small { color: var(--muted); font-size: 1rem; }
 
-.rc-fields { display: grid; gap: 16px; }
+.rc-fields { display: grid; gap: 12px; }
+.rc-certificate { display: grid; align-items: start; gap: 8px 16px; padding-block: 12px; border-block: 1px solid var(--line); }
+.rc-certificate-intro, .rc-certificate-controls { display: grid; gap: 4px; min-width: 0; }
+.rc-certificate-controls { justify-items: start; gap: 8px; }
+.rc-certificate h2 { margin: 0; font-size: 1.3125rem; line-height: 1.25; }
+.rc-certificate p, .rc-certificate dl, .rc-certificate dd { margin: 0; }
+.rc-certificate p { font-size: 1.0625rem; }
+.rc-certificate dl { display: grid; gap: 4px; }
+.rc-certificate dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: baseline; gap: 12px; }
+.rc-certificate dt { font-size: 1.0625rem; }
+.rc-certificate dd { font-size: 1.25rem; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
-.rc-field { display: grid; gap: 7px; min-width: 0; color: var(--ink); font-weight: 750; }
+@media (min-width: 600px) {
+  .reception-card, .reception-complete { padding: 24px; }
+  .rc-certificate { grid-template-columns: minmax(0, 1fr) fit-content(42%); }
+  .rc-certificate > :not(.rc-certificate-intro, .rc-certificate-controls) { grid-column: 1 / -1; }
+  .rc-certificate-controls { justify-items: end; }
+}
 
-.rc-field > span:first-child { color: var(--muted); font-size: .8rem; font-weight: 700; }
+.rc-field { display: grid; gap: 4px; min-width: 0; color: var(--ink); font-weight: 650; }
 
-.rc-field b { margin-left: 5px; color: var(--coral); font-size: .66rem; }
+.rc-field > span:first-child { font-size: 1rem; }
 
-.rc-field em { margin-left: 5px; color: var(--muted); font-size: .66rem; font-style: normal; font-weight: 500; }
+.rc-field b { margin-left: 4px; color: #8b3f2a; font-size: .875rem; }
 
-.rc-field input, .rc-field select { width: 100%; min-height: 52px; padding: 12px 14px; border: 1px solid #aebcb7; border-radius: 12px; color: var(--ink); background: #fff; font: inherit; font-weight: 500; }
+.rc-field small { color: var(--muted); font-size: .9375rem; font-weight: 500; }
+
+.rc-field input, .rc-field select { width: 100%; min-width: 0; min-height: 52px; padding: 8px 12px; border: 1px solid #aebcb7; border-radius: 12px; color: var(--ink); background: #fff; font: inherit; font-size: 1.125rem; font-weight: 500; }
 
 .rc-field input:focus, .rc-field select:focus { border-color: var(--teal); outline: 3px solid #efa55c; outline-offset: 2px; }
 
@@ -248,7 +271,7 @@ a { color: inherit; }
 
 .rc-dogs { display: grid; gap: 18px; }
 
-.rc-dog { min-width: 0; margin: 0; padding: 18px; border: 1px solid var(--line); border-radius: 18px; background: rgb(255 253 248 / 60%); }
+.rc-dog { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: rgb(255 253 248 / 60%); }
 
 .rc-dog legend { padding: 0 8px; color: var(--teal); font-size: .74rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 
@@ -258,7 +281,7 @@ a { color: inherit; }
 
 .rc-rules { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; }
 
-.rc-rules label { position: relative; display: grid; grid-template-columns: 30px 1fr; gap: 12px; align-items: start; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: rgb(255 253 248 / 70%); cursor: pointer; }
+.rc-rules label { position: relative; display: grid; grid-template-columns: 30px 1fr; gap: 12px; align-items: start; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: rgb(255 253 248 / 70%); cursor: pointer; }
 
 .rc-rules label.is-checked { border-color: #8bb69e; background: #e8f1e9; }
 
@@ -272,15 +295,15 @@ a { color: inherit; }
 
 .rc-rules label > span:last-child { display: grid; gap: 3px; }
 
-.rc-rules strong { font-size: .92rem; }
+.rc-rules strong { font-size: 1.0625rem; }
 
-.rc-rules small { color: var(--muted); font-size: .78rem; line-height: 1.45; }
+.rc-rules small { color: var(--muted); font-size: 1rem; line-height: 1.45; }
 
-.reception-actions { justify-content: space-between; }
+.reception-actions { justify-content: space-between; margin-top: 16px; }
 
 .reception-privacy { margin: 14px 0 0; color: var(--muted); font-size: .74rem; text-align: right; }
 
-.reception-summary { margin-top: 20px; padding: 18px 20px; border: 1px dashed var(--line); border-radius: 18px; }
+.reception-summary { margin-top: 12px; padding: 12px 16px; border: 1px dashed var(--line); border-radius: 12px; }
 
 .reception-summary h2 { margin: 0 0 10px; font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 
@@ -294,7 +317,7 @@ a { color: inherit; }
 
 .reception-summary dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
-.reception-summary button { min-height: 0; padding: 2px 10px; border: 1px solid #a9bdb9; color: var(--teal); background: transparent; font-size: .74rem; font-weight: 700; }
+.reception-summary button { min-width: 44px; min-height: 44px; padding: 4px 8px; border: 1px solid #a9bdb9; color: var(--teal); background: transparent; font-size: .875rem; font-weight: 700; }
 
 .reception-complete h1 { max-width: none; font-size: clamp(1.7rem, 7.5vw, 3rem); }
 
@@ -323,6 +346,13 @@ a { color: inherit; }
   .reception-summary dl > div { grid-template-columns: 6.5em 1fr auto; }
   .form-actions .button { width: 100%; }
   .order-total-details { gap: 20px; }
+}
+
+@media (max-width: 420px) {
+  .reception-card, .reception-complete { padding: 16px; }
+  .reception-steps li { gap: 4px; font-size: .8125rem; }
+  .reception-steps li > span { width: 20px; height: 20px; }
+  .reception-step-heading h1 { font-size: 1.625rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

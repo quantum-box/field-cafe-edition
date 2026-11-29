@@ -203,6 +203,8 @@ async fn stub_registration_form(Path(tenant_id): Path<String>) -> Result<Json<Va
         "receptionFields": [
             {"fieldKey": "customer_name_kana", "enabled": true, "label": "ふりがな", "requiredForSelfEntry": false},
             {"fieldKey": "customer_address", "enabled": true, "label": "ご住所", "requiredForSelfEntry": address_for_guests},
+            {"fieldKey": "customer_birth_date", "enabled": !address_for_guests, "label": "生年月日", "requiredForSelfEntry": false},
+            {"fieldKey": "subject_birth_date", "enabled": true, "label": "誕生日", "requiredForSelfEntry": false},
             {"fieldKey": "subject_note", "enabled": true, "label": "備考", "requiredForSelfEntry": true}
         ]
     })))
@@ -1839,9 +1841,39 @@ async fn the_phone_is_told_which_boxes_a_guest_must_fill_in() {
         body["receptionFields"],
         json!([
             {"fieldKey": "customer_name_kana", "enabled": true, "label": "ふりがな", "required": false},
-            {"fieldKey": "customer_address", "enabled": true, "label": "ご住所", "required": true}
+            {"fieldKey": "customer_address", "enabled": true, "label": "ご住所", "required": true},
+            {"fieldKey": "customer_birth_date", "enabled": false, "label": "生年月日", "required": false},
+            {"fieldKey": "subject_birth_date", "enabled": true, "label": "誕生日", "required": false}
         ])
     );
+}
+
+#[tokio::test]
+async fn public_birth_dates_survive_staff_confirmation() {
+    let app = test_app!("public_pre_reception_birth_dates");
+    let mut request = reception("090-7000-0098", 2);
+    request["owner"]["birthDate"] = json!("1986-07-14");
+    request["dogs"][1]["birthDate"] = json!("2021-03-16");
+    let (status, pending) = app
+        .post_anonymous(
+            &format!("{}/pre-receptions", public_reception_url(OPERATOR_ID)),
+            &request,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{pending}");
+    let path = format!("/v1/pre-receptions/{}", pending["code"].as_str().unwrap());
+    let (status, preview) = app.get(&path).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["owner"]["birthDate"], "1986-07-14");
+    assert!(preview["dogs"][0].get("birthDate").is_none());
+    assert_eq!(preview["dogs"][1]["birthDate"], "2021-03-16");
+
+    let (status, confirmed) = app.post(&format!("{path}/confirm"), &json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{confirmed}");
+    let registrations = app.field.registrations.lock().unwrap();
+    assert_eq!(registrations[0]["customer"]["birthDate"], "1986-07-14");
+    assert_eq!(registrations[0]["subjects"][1]["birthDate"], "2021-03-16");
+    assert!(registrations[0].get("credentials").is_none());
 }
 
 /// お客さま入力で必須の欄は、空のままでは預からない。スタッフ入力の必須とは別。
