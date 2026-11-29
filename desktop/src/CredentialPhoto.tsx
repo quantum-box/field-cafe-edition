@@ -1,11 +1,11 @@
 import { receptionTranslator, type ReceptionLocale } from '../../shared/reception-language'
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Sparkles } from 'lucide-react'
-import { extractCredentialDates, type CredentialReadingIssue } from './api'
+import { extractCredentialDates, type CredentialDates, type CredentialReadingIssue, type VaccineCertificateType } from './api'
 import { DatePicker } from './DatePicker'
 import { downscalePhoto } from './photo'
 
-interface Dates {
+export interface CredentialEdits {
   issuedOn?: string | null
   expiresOn?: string | null
   expiryAbsent?: boolean
@@ -24,27 +24,32 @@ export function anniversary(value: string): string {
   return next.toISOString().slice(0, 10)
 }
 
-export default function CredentialPhoto({ label, dates, disabled, onChange, onBusyChange, locale = 'ja' }: {
+export default function CredentialPhoto({ label, dates, disabled, onChange, onBusyChange, onRead, includeDetails = false, allowManual = true, expectedType, locale = 'ja' }: {
   label: string
   locale?: ReceptionLocale
-  dates: Dates
+  dates: CredentialEdits
   disabled: boolean
-  onChange: (dates: Dates) => void
+  onChange: (dates: CredentialEdits) => void
   onBusyChange: (busy: boolean) => void
+  onRead?: (result: CredentialDates | null) => void
+  includeDetails?: boolean
+  allowManual?: boolean
+  expectedType?: VaccineCertificateType
 }) {
   const t = receptionTranslator(locale)
   const [photo, setPhoto] = useState<File | null>(null)
   const [preview, setPreview] = useState('')
   const [reading, setReading] = useState(false)
   const [error, setError] = useState('')
+  const [typeMismatch, setTypeMismatch] = useState(false)
   const [issue, setIssue] = useState<CredentialReadingIssue | null>(null)
   const expiryAbsent = dates.expiryAbsent ?? false
   const manual = dates.manual ?? false
   const expiresOn = dates.expiresOn
   const expired = expiresOn && expiresOn < receptionDate.format(new Date())
   const request = useRef<AbortController | null>(null)
-  const callbacks = useRef({ onChange, onBusyChange })
-  callbacks.current = { onChange, onBusyChange }
+  const callbacks = useRef({ onChange, onBusyChange, onRead })
+  callbacks.current = { onChange, onBusyChange, onRead }
 
   useEffect(() => () => {
     request.current?.abort()
@@ -67,20 +72,27 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
     request.current = controller
     setPhoto(file)
     setError('')
+    setTypeMismatch(false)
     setIssue(null)
     setReading(true)
     onBusyChange(true)
+    onRead?.(null)
     onChange({ issuedOn: null, expiresOn: null, expiryAbsent: false })
     try {
       const upload = await downscalePhoto(file)
       if (controller.signal.aborted) return
       // Leave room for Lambda's base64-encoded request envelope.
       if (upload.size > 4 * 1024 * 1024) throw new Error('写真を小さくできませんでした。4MB以下の写真を選ぶか、解像度を下げて撮り直してください。')
-      const result = await extractCredentialDates(upload, controller.signal)
+      const result = await extractCredentialDates(upload, controller.signal, includeDetails)
       if (controller.signal.aborted) return
-      const { issue, ...dates } = result
-      callbacks.current.onChange(dates)
-      setIssue(issue ?? (dates.expiresOn ? null : { code: 'expiryUnreadable' }))
+      const { issue, issuedOn, expiresOn, expiryAbsent, vaccineType } = result
+      if (expectedType && vaccineType && vaccineType !== expectedType) {
+        setTypeMismatch(true)
+        return
+      }
+      callbacks.current.onChange({ issuedOn, expiresOn, expiryAbsent })
+      callbacks.current.onRead?.(result)
+      setIssue(issue ?? (expiresOn ? null : { code: 'expiryUnreadable' }))
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '写真を読み取れませんでした。')
     } finally {
@@ -101,13 +113,14 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
   const reason = localizedReason || (reasonLocale === 'en' ? issue?.reasonEn : issue?.reasonJa)
 
   return <div className="credential-photo">
-    <div className="credential-input-method" role="group" aria-label={t(`${label}の入力方法`, `${label} input method`)}>
+    {allowManual && <div className="credential-input-method" role="group" aria-label={t(`${label}の入力方法`, `${label} input method`)}>
       <button type="button" aria-pressed={!manual} disabled={reading || disabled}
         onClick={() => {
           if (!manual) return
           setPhoto(null)
           setPreview('')
           setError('')
+          setTypeMismatch(false)
           setIssue(null)
           onChange({ manual: false, issuedOn: null, expiresOn: null, expiryAbsent: false })
         }}>{t('写真で読み取る', 'Scan a photo')}</button>
@@ -118,10 +131,12 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
           setReading(false)
           onBusyChange(false)
           setError('')
+          setTypeMismatch(false)
           setIssue(null)
+          onRead?.(null)
           onChange({ manual: true })
         }}>{t('手入力する', 'Enter dates manually')}</button>
-    </div>
+    </div>}
     {!manual && <label className={`credential-photo-pick${reading || disabled ? ' is-disabled' : ''}`}>
       <span aria-hidden="true">＋</span>
       <strong>{reading ? t('AIで日付を読み取り中…', 'Reading dates…') : photo ? t('写真を撮り直す', 'Retake photo') : t('証明書を撮影する', 'Take a photo of the certificate')}</strong>
@@ -131,11 +146,14 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
     {!manual && preview && <img className="credential-photo-preview" src={preview} alt={t(`${label}の写真`, `${label} photo`)} />}
     {reading && <p role="status">{t('接種日と有効期限を確認しています。', 'Reading the vaccination and expiry dates.')}</p>}
     {error && <p className="step-error" role="alert">{locale === 'ja' ? error : 'Could not read the dates from the photo. Try another photo or enter the dates manually.'}</p>}
+    {typeMismatch && <p className="step-error" role="alert">{t('読み取った接種証明書の種類が登録内容と異なります。同じ種類の証明書を選んでください。', 'The scan shows a different type of vaccination. Choose a certificate of the same type.')}</p>}
     {issue && <div className="credential-reading-issue step-error" role="alert">
       <strong><Sparkles size={16} aria-hidden="true" />{t('AI の読み取り結果', 'AI scan result')}</strong>
       <p>{issueMessage}</p>
       {reason && <p lang={reasonLocale}>{reason}</p>}
-      <p>{t('証明書全体が写るように撮り直すか、原本を見て日付を手入力してください。', 'Retake the photo with the whole certificate visible, or enter the dates from the original certificate.')}</p>
+      <p>{allowManual
+        ? t('証明書全体が写るように撮り直すか、原本を見て日付を手入力してください。', 'Retake the photo with the whole certificate visible, or enter the dates from the original certificate.')
+        : t('証明書全体が写るように撮り直してください。確認事項の画面で日付を手入力することもできます。', 'Retake the photo with the entire certificate visible. You can also enter the dates at the certificate review.')}</p>
     </div>}
     {!reading && expired && <div className="credential-reading-issue step-error" role="alert">
       <strong>{t('証明書の有効期限が切れています', 'The certificate has expired')}</strong>

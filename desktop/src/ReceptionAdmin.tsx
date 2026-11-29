@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { fetchPreReceptions, fetchReceptionPage, recoverPreReception, type PreReceptionSummary, type ReceptionRecord, type ReturningCustomer } from './api'
-import { useCurrentStore } from './auth/useCurrentStore'
 import { formatDateTime, formatSex, formatYen } from './format'
 import MembershipSummary from './MembershipSummary'
 import Reception from './Reception'
@@ -12,7 +11,6 @@ function businessDate() {
 }
 
 export default function ReceptionAdmin() {
-  const store = useCurrentStore()
   const [date, setDate] = useState(businessDate)
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState('')
@@ -119,7 +117,6 @@ export default function ReceptionAdmin() {
     <section className="page-intro">
       <div><p className="section-code">Dog run / Reception</p><h1>ドッグラン受付確認</h1></div>
       <p>事前受付を確定し、Cafeで受付したお客さまの証明書を確認します。</p>
-      {store && <a className="refresh-button" href={`https://fieldv2.txcloud.app/tenants/${encodeURIComponent(store.id)}/usage-receptions`} target="_blank" rel="noreferrer">Fieldの受付台帳を開く</a>}
     </section>
     <ReturningCustomerLookup onSelect={setReturningCustomer} />
     <section className="record-panel reception-admin-pending" aria-labelledby="pending-title">

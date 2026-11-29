@@ -48,6 +48,19 @@ function builtInCustomValues(dog: DogForm, form?: ReceptionForm): CustomValues {
 
 export const emptyDog = (): DogForm => ({ name: '', breed: '', ageYears: '', sex: '' })
 
+export function matchesCertificateName(entered: string, printed?: string) {
+  const normalize = (value: string) => value.normalize('NFKC').replace(/\s/gu, '').toLowerCase()
+  return !entered.trim() || !printed || normalize(entered) === normalize(printed)
+}
+
+export function ageFromBirthDate(birthDate: string, limits: Limits['dogAgeYears']): string {
+  if (!validDate(birthDate)) return ''
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(new Date())
+  const years = Number(today.slice(0, 4)) - Number(birthDate.slice(0, 4))
+  const age = years - Number(today.slice(5) < birthDate.slice(5))
+  return age >= limits.min && age <= limits.max ? String(age) : ''
+}
+
 const digitsOf = (value: string) => value.replace(/\D/g, '')
 
 const isEmailLike = (value: string) => /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(value)

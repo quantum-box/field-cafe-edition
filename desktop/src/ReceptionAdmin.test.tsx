@@ -66,7 +66,6 @@ test('opens a completed reception and loads its certificates for staff review', 
   routes.unshift([/\/v1\/reception-membership\/customers\//, () => json({ activePlan: null, subjects: [], credentials: [{ id: 'cred_1', label: 'ワクチン接種証明書', expiresOn: '2027-11-10', verifiedAt: null, updatedAt: 'version1', archived: false }] })])
   mockApi(routes)
   render(<ReceptionAdmin />)
-  expect(screen.getByRole('link', { name: 'Fieldの受付台帳を開く' })).toHaveAttribute('href', 'https://fieldv2.txcloud.app/tenants/tn_test/usage-receptions')
   fireEvent.click(await screen.findByRole('button', { name: /RCP-0007/ }))
   expect(await screen.findByText('スタッフ確認待ち 1件')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: '確認・修正' }))

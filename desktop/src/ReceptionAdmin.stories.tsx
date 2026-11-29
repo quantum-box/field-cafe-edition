@@ -7,6 +7,10 @@ import { demoForm, demoMember, demoMemberNumber, demoStore } from './reception-s
 import styles from './styles.css?inline'
 
 const sampleExpiry = '2025-11-28'
+const sampleRabies = {
+  issuedOn: '2026-11-10', expiresOn: '2027-11-10', expiryAbsent: false, vaccineType: 'rabies',
+  details: { ownerName: '架空 花子', ownerBirthDate: '1986-07-14', dogName: 'モカ', dogBirthDate: '2021-03-16' },
+}
 
 const meta = {
   title: 'ドッグラン受付/スタッフ受付',
@@ -20,6 +24,7 @@ const meta = {
   beforeEach: ({ id }) => {
     const fetch = window.fetch
     selectStore(demoStore)
+    const scanFirst = id.endsWith('--rabies-certificate-first')
     const pending = {
       code: '482913',
       status: 'pending',
@@ -62,15 +67,22 @@ const meta = {
           dogs: [{ ...demoMember.dogs[0], dogId: 2, name: 'ラテ' }],
         }])
       }
-      if (url.pathname.endsWith('/reception-form')) return Response.json(/--(reduce-to-one-dog|certificate-scan-needs-review|expired-certificate)$/.test(id)
-        ? { ...demoForm, receptionFields: [...demoForm.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] }
+      if (url.pathname.endsWith('/reception-form')) return Response.json(scanFirst || /--(reduce-to-one-dog|certificate-scan-needs-review|expired-certificate)$/.test(id)
+        ? { ...demoForm, receptionFields: [
+          ...demoForm.receptionFields,
+          { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true },
+          ...(scanFirst ? [
+            { fieldKey: 'customer_birth_date', label: '生年月日', enabled: true, required: true },
+            { fieldKey: 'subject_birth_date', label: '愛犬の誕生日', enabled: true, required: true },
+          ] : []),
+        ] }
         : demoForm)
       if (url.pathname.endsWith('/healthz')) return Response.json({ status: 'ok' })
       if (url.pathname.endsWith('/customers')) return Response.json({ customers: [] })
       if (url.pathname.endsWith('/pre-receptions')) return Response.json({ preReceptions: [pending] })
       if (url.pathname.endsWith('/pre-receptions/482913')) return Response.json(pending)
       if (url.pathname.endsWith('/pre-receptions/642810')) return Response.json(twoDogDraft)
-      if (url.pathname.endsWith('/reception-credentials/extract')) return Response.json(id.endsWith('--expired-certificate') ? {
+      if (url.pathname.endsWith('/reception-credentials/extract')) return Response.json(url.searchParams.get('includeDetails') === 'true' ? sampleRabies : id.endsWith('--expired-certificate') ? {
         issuedOn: '2024-11-28', expiresOn: sampleExpiry, expiryAbsent: false,
       } : {
         issuedOn: '2024-11-28',
@@ -125,6 +137,7 @@ export const MemberByNumber: Story = {
     await userEvent.type(canvas.getByLabelText('会員番号', { exact: true }), demoMemberNumber)
     await userEvent.click(canvas.getByRole('button', { name: '照合する' }))
     await expect(await canvas.findByText('ドッグラン年間会員')).toBeVisible()
+    await expect(canvas.queryByRole('link', { name: 'Fieldの受付台帳を開く' })).not.toBeInTheDocument()
   },
 }
 
@@ -162,7 +175,7 @@ export const CertificateScanNeedsReview: Story = {
   name: 'AIで証明書を確認できなかった理由',
   render: () => <div className="reception-admin"><Reception staff initialCode="642810" /></div>,
   play: async ({ canvas }) => {
-    await uploadSampleCertificate(await canvas.findByLabelText('証明書 1 の写真'), true)
+    await uploadSampleCertificate(await canvas.findByLabelText('証明書 1 の写真'), 'cropped')
     const issue = await canvas.findByRole('alert')
     await expect(issue).toHaveTextContent('画像の下部が切れており、有効期限欄を確認できない。')
     issue.scrollIntoView({ block: 'center' })
@@ -173,28 +186,51 @@ export const ExpiredCertificate: Story = {
   name: '期限切れの証明書を読み取った結果',
   render: CertificateScanNeedsReview.render,
   play: async ({ canvas }) => {
-    await uploadSampleCertificate(await canvas.findByLabelText('証明書 1 の写真'), false)
+    await uploadSampleCertificate(await canvas.findByLabelText('証明書 1 の写真'), 'expired')
     const issue = await canvas.findByRole('alert')
     await expect(issue).toHaveTextContent('有効期限は 2025/11/28 です。')
     issue.scrollIntoView({ block: 'center' })
   },
 }
 
-async function uploadSampleCertificate(input: HTMLElement, cropped: boolean) {
+export const RabiesCertificateFirst: Story = {
+  name: '狂犬病の証明書を先に読み取る',
+  render: () => <Reception />,
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByText('愛犬 1頭', { exact: true }))
+    await userEvent.click(canvas.getByRole('button', { name: /次へ進む/ }))
+    await userEvent.click(canvas.getByRole('button', { name: '接種証明書を先に読み取る' }))
+    await uploadSampleCertificate(canvas.getByLabelText('接種証明書の写真'), 'rabies')
+    await expect(await canvas.findByText('狂犬病予防接種証明書')).toBeVisible()
+    await expect(canvas.getByText(sampleRabies.details.ownerBirthDate)).toBeVisible()
+    await expect(canvas.getByText(sampleRabies.details.dogBirthDate)).toBeVisible()
+    canvas.getByRole('button', { name: '読み取った内容を使う' }).scrollIntoView({ block: 'center' })
+  },
+}
+
+async function uploadSampleCertificate(input: HTMLElement, scenario: 'cropped' | 'expired' | 'rabies') {
   const photo = document.createElement('canvas')
   photo.width = 480
-  photo.height = cropped ? 144 : 216
+  photo.height = scenario === 'rabies' ? 280 : scenario === 'cropped' ? 144 : 216
   const image = photo.getContext('2d')
   if (!image) throw new Error('Could not render the sample certificate')
   image.fillStyle = '#f7f5ed'
   image.fillRect(0, 0, photo.width, photo.height)
   image.fillStyle = '#293748'
   image.font = 'bold 24px sans-serif'
-  image.fillText('ワクチン接種証明書', 24, 47)
+  image.fillText(scenario === 'rabies' ? '狂犬病予防接種証明書' : 'ワクチン接種証明書', 24, 47)
   image.font = '16px sans-serif'
   image.fillText('見本', 24, 78)
-  image.fillText('接種日  2024/11/28', 24, 124)
-  image.fillText(`有効期限  ${sampleExpiry.replaceAll('-', '/')}`, 24, 172)
+  if (scenario === 'rabies') {
+    const { details, issuedOn, expiresOn } = sampleRabies
+    image.fillText(`飼い主 ${details.ownerName}　生年月日 ${details.ownerBirthDate}`, 24, 124)
+    image.fillText(`犬名 ${details.dogName}　犬の生年月日 ${details.dogBirthDate}`, 24, 163)
+    image.fillText(`接種日 ${issuedOn}`, 24, 202)
+    image.fillText(`有効期限 ${expiresOn}`, 24, 241)
+  } else {
+    image.fillText('接種日  2024/11/28', 24, 124)
+    image.fillText(`有効期限  ${sampleExpiry.replaceAll('-', '/')}`, 24, 172)
+  }
   const blob = await new Promise<Blob | null>(resolve => photo.toBlob(resolve, 'image/jpeg'))
   if (!blob) throw new Error('Could not encode the sample certificate')
   await userEvent.upload(input, new File([blob], 'certificate.jpg', { type: 'image/jpeg' }))

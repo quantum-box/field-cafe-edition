@@ -791,6 +791,61 @@ test('manual certificates can be submitted unverified for later staff review', a
   expect(screen.getByRole('note')).toHaveTextContent('証明書：スタッフ確認待ち')
 })
 
+test('applies a rabies certificate before the guest fields and retains it for the selected dog', async () => {
+  let staged: unknown
+  const certificate = { issuedOn: '2026-01-10', expiresOn: '2027-01-10', expiryAbsent: false, vaccineType: 'rabies',
+    details: { ownerName: '架空 花子', ownerBirthDate: '1986-07-14', dogName: 'ラテ', dogBirthDate: '2021-03-16' } }
+  mockApi([
+    [/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [
+      ...RECEPTION_FORM.receptionFields,
+      { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true },
+      { fieldKey: 'customer_birth_date', label: '生年月日', enabled: true, required: true },
+      { fieldKey: 'subject_birth_date', label: '愛犬の誕生日', enabled: true, required: true },
+    ] })],
+    [/\/v1\/reception-credentials\/extract\?includeDetails=true$/, () => json(certificate)],
+    [/\/v1\/pre-receptions$/, (_url, init) => { staged = JSON.parse(String(init?.body)); return json({ code: '123456' }, 201) }],
+    ...defaultRoutes(),
+  ])
+  await renderConnected()
+  chooseCourse(2)
+  const name = screen.getByLabelText(/お名前 必須/)
+  expect(name).toHaveValue('')
+  fireEvent.change(screen.getByLabelText(/電話番号 必須/), { target: { value: '090-1234-5678' } })
+  fireEvent.click(screen.getByRole('button', { name: '接種証明書を先に読み取る' }))
+  fireEvent.click(screen.getByRole('radio', { name: '2頭目' }))
+  fireEvent.change(screen.getByLabelText('接種証明書の写真'), { target: { files: [new File(['jpeg'], 'rabies.jpg', { type: 'image/jpeg' })] } })
+  expect(await screen.findByText('狂犬病予防接種証明書')).toBeInTheDocument()
+  expect(name).toHaveValue('')
+  fireEvent.click(screen.getByRole('button', { name: '読み取った内容を使う' }))
+  expect(name).toHaveValue('架空 花子')
+  expect(screen.getByRole('button', { name: '生年月日' })).toHaveTextContent('1986/07/14')
+  expect(screen.getByLabelText(/電話番号 必須/)).toHaveValue('090-1234-5678')
+  fireEvent.change(screen.getByLabelText(/ふりがな 必須/), { target: { value: 'かくう はなこ' } })
+  next()
+  expect(screen.getAllByLabelText(/愛犬のお名前 必須/).map(input => (input as HTMLInputElement).value)).toEqual(['', 'ラテ'])
+  fireEvent.click(screen.getByRole('button', { name: '1頭に変更する' }))
+  fireEvent.click(screen.getByRole('button', { name: 'ラテを残す' }))
+  expect(screen.getByRole('button', { name: '愛犬の誕生日' })).toHaveTextContent('2021/03/16')
+  fireEvent.change(screen.getByLabelText(/犬種 必須/), { target: { value: 'トイプードル' } })
+  fireEvent.click(screen.getByRole('radio', { name: 'メス' }))
+  next()
+  expect(screen.getByRole('radio', { name: '狂犬病予防接種証明書' })).toBeChecked()
+  expect(screen.getByRole('button', { name: '証明書 1 の有効期限' })).toHaveTextContent('2027/01/10')
+  const verified = screen.getByRole('checkbox', { name: '証明書を確認した' })
+  expect(verified).not.toBeChecked()
+  fireEvent.click(verified)
+  RECEPTION_FORM.rules.forEach(rule => fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(rule.title) })))
+  await waitFor(() => expect(screen.getByRole('button', { name: /次へ進む/ })).toBeEnabled())
+  next()
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByText('RCP-0007')
+  expect(staged).toMatchObject({
+    owner: { name: '架空 花子', birthDate: '1986-07-14' },
+    dogs: [{ name: 'ラテ', birthDate: '2021-03-16' }],
+    newCredentials: [{ dogIndex: 0, kind: 'rabies', label: '狂犬病予防接種証明書', issuedOn: '2026-01-10', expiresOn: '2027-01-10', verified: true }],
+  })
+})
+
 
 test('automatically restores a staged certificate when staff opens a saved code', async () => {
   let sent: { reception?: { newCredentials?: unknown[] } } | undefined
