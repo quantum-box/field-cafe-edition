@@ -1,4 +1,6 @@
 import { receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../shared/reception-language'
+import { validDate } from '../../shared/reception-prefill'
+export { ageFromBirthDate, matchesCertificateName } from '../../shared/reception-prefill'
 /**
  * セルフ受付の入力状態と検証。
  *
@@ -47,19 +49,6 @@ function builtInCustomValues(dog: DogForm, form?: ReceptionForm): CustomValues {
 }
 
 export const emptyDog = (): DogForm => ({ name: '', breed: '', ageYears: '', sex: '' })
-
-export function matchesCertificateName(entered: string, printed?: string) {
-  const normalize = (value: string) => value.normalize('NFKC').replace(/\s/gu, '').toLowerCase()
-  return !entered.trim() || !printed || normalize(entered) === normalize(printed)
-}
-
-export function ageFromBirthDate(birthDate: string, limits: Limits['dogAgeYears']): string {
-  if (!validDate(birthDate)) return ''
-  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(new Date())
-  const years = Number(today.slice(0, 4)) - Number(birthDate.slice(0, 4))
-  const age = years - Number(today.slice(5) < birthDate.slice(5))
-  return age >= limits.min && age <= limits.max ? String(age) : ''
-}
 
 const digitsOf = (value: string) => value.replace(/\D/g, '')
 
@@ -203,10 +192,6 @@ export function validateCustom(form: ReceptionForm | undefined, entity: string, 
     if (!valid) return t(`${field.label}の入力内容をご確認ください。`, `Check “${field.label}”.`)
   }
   return null
-}
-
-function validDate(value: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value
 }
 
 function cleanCustomValues(values: CustomValues, form: ReceptionForm | undefined, entity: string): CustomValues {

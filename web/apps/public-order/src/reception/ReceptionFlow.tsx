@@ -1,9 +1,12 @@
 import { ChoiceSelect } from './ChoiceSelect'
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { ageFromBirthDate, todayInJapan } from '../../../../../shared/reception-prefill'
 import {
   keepDogLabel, receptionAmount, receptionCourse, receptionDogCount, receptionFieldLabel, receptionRule, receptionTranslator,
   type ReceptionLocale,
 } from '../../../../../shared/reception-language'
+import { CertificatePrefill } from './CertificatePrefill'
+import type { CertificateDetails } from './certificate-details'
 
 import {
   formatExpiry,
@@ -15,11 +18,13 @@ import {
 import {
   EMPTY_OWNER,
   emptyDog,
+  prefillFromCertificate,
   toDogInput,
   toOwnerInput,
   validateDog,
   validateDogs,
   validateOwner,
+  type CertificatePrefillResult,
   type DogForm,
   type OwnerForm,
 } from './form'
@@ -50,7 +55,14 @@ const ENGLISH_STEPS = [
 interface ReceptionFlowProps {
   tenantId: string
   form: ReceptionForm
+  onScanCertificate?: (file: File) => Promise<CertificateDetails>
   onSubmitReception: (input: PreReceptionInput) => Promise<PreReception>
+}
+
+interface ReceptionDraft {
+  owner: OwnerForm
+  dogs: DogForm[]
+  certificate?: CertificatePrefillResult
 }
 
 /**
@@ -59,14 +71,14 @@ interface ReceptionFlowProps {
  * number is issued when the guest types the code into the store's terminal
  * (ADR-0004). Until then nothing about them is in the customer ledger.
  */
-export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFlowProps) {
+export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitReception }: ReceptionFlowProps) {
   const [currentStep, setCurrentStep] = useState(0)
   const [locale, setLocale] = useState<ReceptionLocale>('ja')
   const [returningVisit, setReturningVisit] = useState(false)
   const [dogCount, setDogCount] = useState<number | null>(null)
   const [reducingDogs, setReducingDogs] = useState(false)
-  const [owner, setOwner] = useState<OwnerForm>(EMPTY_OWNER)
-  const [dogs, setDogs] = useState<DogForm[]>([emptyDog()])
+  const [draft, setDraft] = useState<ReceptionDraft>(() => ({ owner: EMPTY_OWNER, dogs: [emptyDog()] }))
+  const { owner, dogs } = draft
   const [confirmedRules, setConfirmedRules] = useState<string[]>([])
   const [stepError, setStepError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -91,6 +103,7 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
   }
   const { limits } = form
   const boxes = returningVisit ? {
+    ...form.boxes,
     nameKana: { ...form.boxes.nameKana, shown: form.boxes.nameKana.shown && form.boxes.nameKana.required },
     email: { ...form.boxes.email, shown: form.boxes.email.shown && form.boxes.email.required },
     address: { ...form.boxes.address, shown: form.boxes.address.shown && form.boxes.address.required },
@@ -110,21 +123,23 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
   }
 
   const selectCourse = (size: number) => {
-    if (size === 1 && dogs.length === 2 && dogs.some(dog => dog.name || dog.breed || dog.ageYears || dog.sex)) {
+    if (size === 1 && dogs.length === 2 && dogs.some(dog => dog.name || dog.breed || dog.birthDate || dog.ageYears || dog.sex)) {
       setReducingDogs(true)
       return
     }
     setReducingDogs(false)
     setDogCount(size)
-    setDogs((current) => Array.from({ length: size }, (_, index) => current[index] ?? emptyDog()))
+    setDraft(current => ({
+      owner: current.owner,
+      dogs: Array.from({ length: size }, (_, index) => current.dogs[index] ?? emptyDog()),
+    }))
     setStepError(null)
   }
 
   const keepDog = (index: number) => {
-    const dog = dogs[index]
-    if (!dog || submitting) return
+    if (!dogs[index] || submitting) return
     setDogCount(1)
-    setDogs([dog])
+    setDraft(current => ({ owner: current.owner, dogs: [current.dogs[index]] }))
     setReducingDogs(false)
     setStepError(null)
     setSubmitError(null)
@@ -133,7 +148,7 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
 
   const renderDogReduction = () => {
     if (dogs.length !== 2 || !form.courses.some(option => option.dogCount === 1)) return null
-    if (!reducingDogs) return currentStep >= 2 && <button type="button" className="button button-secondary" onClick={() => setReducingDogs(true)} disabled={submitting}>{t('1頭に変更する', 'Change to one dog')}</button>
+    if (!reducingDogs) return currentStep >= 1 && <button type="button" className="button button-secondary" onClick={() => setReducingDogs(true)} disabled={submitting}>{t('1頭に変更する', 'Change to one dog')}</button>
     return <fieldset className="rc-dog-reduction" disabled={submitting}>
       <legend>{t('受付する1頭を選んでください', 'Choose the dog you are checking in')}</legend>
       <div>
@@ -146,13 +161,42 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
   }
 
   const updateOwner = (field: keyof OwnerForm, value: string) => {
-    setOwner((current) => ({ ...current, [field]: value }))
+    setDraft(current => ({ ...current, owner: { ...current.owner, [field]: value } }))
   }
 
   const updateDog = <Field extends keyof DogForm>(index: number, field: Field, value: DogForm[Field]) => {
-    setDogs((current) =>
-      current.map((dog, dogIndex) => (dogIndex === index ? { ...dog, [field]: value } : dog)),
-    )
+    setDraft(current => ({
+      ...current,
+      dogs: current.dogs.map((dog, dogIndex) => dogIndex === index ? { ...dog, [field]: value } : dog),
+    }))
+  }
+
+  const updateDogBirthDate = (index: number, birthDate: string) => {
+    setDraft(current => ({
+      ...current,
+      dogs: current.dogs.map((dog, dogIndex) => {
+        if (dogIndex !== index) return dog
+        const derivedAge = ageFromBirthDate(dog.birthDate ?? '', limits.dogAgeYears)
+        const ageYears = !dog.ageYears || dog.ageYears === derivedAge
+          ? ageFromBirthDate(birthDate, limits.dogAgeYears)
+          : dog.ageYears
+        return { ...dog, birthDate, ageYears }
+      }),
+    }))
+  }
+
+  const applyCertificate = (index: number, details: CertificateDetails) => {
+    setDraft(current => {
+      const dog = current.dogs[index]
+      if (!dog) return current
+      const certificate = prefillFromCertificate(current.owner, dog, details, boxes, limits)
+      return {
+        owner: { ...current.owner, ...certificate.owner },
+        dogs: current.dogs.map((entry, dogIndex) => dogIndex === index ? { ...entry, ...certificate.dog } : entry),
+        certificate,
+      }
+    })
+    setStepError(null)
   }
 
   const toggleRule = (ruleId: string) => {
@@ -174,7 +218,7 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
       }
     }
     if (currentStep === 2) {
-      const error = validateDogs(dogs, limits, locale)
+      const error = validateDogs(dogs, limits, locale, boxes.dogBirthDate)
       if (error) {
         setStepError(error)
         return
@@ -186,7 +230,7 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (dogCount === null || reducingDogs) return
-    const error = validateOwner(owner, limits, boxes, locale) ?? validateDogs(dogs, limits, locale)
+    const error = validateOwner(owner, limits, boxes, locale) ?? validateDogs(dogs, limits, locale, boxes.dogBirthDate)
     if (error || !allRulesConfirmed) {
       setStepError(error ?? t('未入力の項目があります。入力内容をご確認ください。', 'Complete the required fields and confirm each item.'))
       return
@@ -197,7 +241,7 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
     try {
       const created = await onSubmitReception({
         owner: toOwnerInput(owner, boxes),
-        dogs: dogs.map(toDogInput),
+        dogs: dogs.map(dog => toDogInput(dog, boxes.dogBirthDate)),
         confirmedRules,
         ...(returningVisit ? { returningVisit: true } : {}),
       })
@@ -218,8 +262,7 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
     setReturningVisit(false)
     setDogCount(null)
     setReducingDogs(false)
-    setOwner(EMPTY_OWNER)
-    setDogs([emptyDog()])
+    setDraft({ owner: EMPTY_OWNER, dogs: [emptyDog()] })
     setConfirmedRules([])
     setStepError(null)
     setSubmitError(null)
@@ -228,7 +271,7 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
   if (result) {
     return (
       <main className="public-page reception-page" lang={locale} aria-labelledby="reception-complete-title">
-        <ReceptionHeader storeName={result.storeName} badge={t('事前受付 完了', 'Pre-check-in complete')} locale={locale} onLanguageChange={setLanguage} />
+        <ReceptionHeader storeName={result.storeName} locale={locale} onLanguageChange={setLanguage} />
         <section className="complete-card reception-complete" aria-live="polite">
           <span className="complete-mark" aria-hidden="true">✓</span>
           <p className="eyebrow">Pre check-in</p>
@@ -249,7 +292,7 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
             <p className="reception-expiry">{t(`有効期限: ${formatExpiry(result.expiresAt)} まで`, `Expires ${formatExpiry(result.expiresAt, 'en')} (Japan time)`)}</p>
           )}
           <p className="reception-note">
-            {t('この画面を閉じても、同じURLを開くとコードを表示できます。混合ワクチンの接種証明書は店頭でご提示ください。', 'Reopen this page to see your code again. Please show your dog’s combination vaccination certificate to staff.')}
+            {t('この画面を閉じても、同じURLを開くとコードを表示できます。施設で指定された接種証明書は店頭でご提示ください。', 'Reopen this page to see your code again. Please show staff the vaccination certificates required by the facility.')}
           </p>
           <div className="form-actions complete-actions">
             <button type="button" className="button button-secondary" onClick={startOver}>
@@ -263,7 +306,7 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
 
   return (
     <main className="public-page reception-page" lang={locale} aria-labelledby="reception-title">
-      <ReceptionHeader storeName={form.storeName} badge={t('ドッグラン受付', 'Dog park check-in')} locale={locale} onLanguageChange={setLanguage} />
+      <ReceptionHeader storeName={form.storeName} locale={locale} onLanguageChange={setLanguage} />
 
       <nav className="reception-steps" aria-label={t('受付の進み具合', 'Check-in progress')}>
         <ol>
@@ -282,7 +325,6 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
 
       <form className="reception-card" onSubmit={submit} noValidate onKeyDown={blockEnterSubmit}>
         <header className="reception-step-heading">
-          <p className="eyebrow">Step {String(currentStep + 1).padStart(2, '0')} / {STEPS.length}</p>
           <h1 id="reception-title" ref={stepHeadingRef} tabIndex={-1}>{steps[currentStep].title}</h1>
           <p className="reception-help">{currentStep === 1 && returningVisit ? t('前回登録した電話番号を入力してください。店頭で登録情報を確認します。', 'Enter the phone number you registered last time. Staff will verify your details at check-in.') : steps[currentStep].help}</p>
         </header>
@@ -315,10 +357,20 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
 
           {currentStep === 1 && (
             <div className="rc-fields">
+              {onScanCertificate && <CertificatePrefill
+                key={dogs.length} dogs={dogs} locale={locale} result={draft.certificate}
+                readPhoto={onScanCertificate} onRead={applyCertificate}
+              />}
               <label className="rc-field">
                 <span>{t('お名前', 'Name')} <b>{t('必須', 'Required')}</b></span>
                 <input autoComplete="name" value={owner.name} onChange={(event) => updateOwner('name', event.target.value)} placeholder={t('山田 花子', 'Jane Smith')} />
               </label>
+              {boxes.ownerBirthDate.shown && (
+                <label className="rc-field">
+                  <span>{receptionFieldLabel(boxes.ownerBirthDate.label, locale)} <RequiredMark box={boxes.ownerBirthDate} locale={locale} /></span>
+                  <input type="date" max={todayInJapan()} autoComplete="bday" value={owner.birthDate ?? ''} onChange={event => updateOwner('birthDate', event.target.value)} />
+                </label>
+              )}
               {boxes.nameKana.shown && (
                 <label className="rc-field">
                   <span>{receptionFieldLabel(boxes.nameKana.label, locale)} <RequiredMark box={boxes.nameKana} locale={locale} /></span>
@@ -374,6 +426,12 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
                       <span>{t('愛犬のお名前', 'Dog’s name')} <b>{t('必須', 'Required')}</b></span>
                       <input value={dog.name} onChange={(event) => updateDog(index, 'name', event.target.value)} placeholder={t('モカ', 'Mocha')} />
                     </label>
+                    {boxes.dogBirthDate.shown && (
+                      <label className="rc-field">
+                        <span>{receptionFieldLabel(boxes.dogBirthDate.label, locale)} <RequiredMark box={boxes.dogBirthDate} locale={locale} /></span>
+                        <input type="date" max={todayInJapan()} value={dog.birthDate ?? ''} onChange={event => updateDogBirthDate(index, event.target.value)} />
+                      </label>
+                    )}
                     <label className="rc-field">
                       <span>{t('犬種', 'Breed')} <b>{t('必須', 'Required')}</b></span>
                       <input value={dog.breed} onChange={(event) => updateDog(index, 'breed', event.target.value)} placeholder={t('トイプードル', 'Toy poodle')} />
@@ -399,7 +457,7 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
                       </label>
                     </div>
                   </div>
-                  {validateDog(index, dog, limits) === null && (
+                  {validateDog(index, dog, limits, locale, boxes.dogBirthDate) === null && (
                     <p className="rc-dog-status" aria-hidden="true">{t('入力できました', 'Details complete')}</p>
                   )}
                 </fieldset>
@@ -460,7 +518,7 @@ export function ReceptionFlow({ tenantId, form, onSubmitReception }: ReceptionFl
             <dd>{owner.name.trim() || t('入力待ち', 'Awaiting details')}</dd>
             {currentStep > 1 && <button type="button" onClick={() => moveToStep(1)}>{t('変更', 'Edit')}</button>}
           </div>
-          <div className={dogCount !== null && validateDogs(dogs, limits) === null ? 'is-filled' : ''}>
+          <div className={dogCount !== null && validateDogs(dogs, limits, locale, boxes.dogBirthDate) === null ? 'is-filled' : ''}>
             <dt>{t('愛犬', 'Dogs')}</dt>
             <dd>{dogs.some((dog) => dog.name.trim()) ? dogs.map((dog) => dog.name.trim() || t('未入力', 'Unnamed')).join('・') : t('入力待ち', 'Awaiting details')}</dd>
             {currentStep > 2 && <button type="button" onClick={() => moveToStep(2)}>{t('変更', 'Edit')}</button>}
@@ -480,25 +538,22 @@ function RequiredMark({ box, locale }: { box: GuestBox; locale: ReceptionLocale 
   return box.required ? <b>{locale === 'en' ? 'Required' : '必須'}</b> : null
 }
 
-function ReceptionHeader({ storeName, badge, locale, onLanguageChange }: {
+function ReceptionHeader({ storeName, locale, onLanguageChange }: {
   storeName: string
-  badge: string
   locale: ReceptionLocale
   onLanguageChange: (locale: ReceptionLocale) => void
 }) {
+  const t = receptionTranslator(locale)
   return (
-    <header className="order-header">
-      <div>
-        <p className="eyebrow">Field Cafe</p>
-        <p className="location-label">{storeName}</p>
+    <header className="reception-header">
+      <div className="reception-identity">
+        <p className="reception-context">{t('ドッグラン受付', 'Dog park check-in')}</p>
+        <p className="reception-store">{storeName}</p>
       </div>
-      <div className="reception-language">
-        <span className="mode-badge">{badge}</span>
-        <button type="button" className="button button-secondary" lang={locale === 'ja' ? 'en' : 'ja'}
-          onClick={() => onLanguageChange(locale === 'ja' ? 'en' : 'ja')}>
-          {locale === 'ja' ? 'English' : '日本語'}
-        </button>
-      </div>
+      <button type="button" className="button button-secondary" lang={locale === 'ja' ? 'en' : 'ja'}
+        onClick={() => onLanguageChange(locale === 'ja' ? 'en' : 'ja')}>
+        {locale === 'ja' ? 'English' : '日本語'}
+      </button>
     </header>
   )
 }

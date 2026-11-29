@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect } from 'storybook/test'
+import { readCertificateDetails } from '../../web/apps/public-order/src/reception/certificate-details'
 import { ReceptionFlow } from '../../web/apps/public-order/src/reception/ReceptionFlow'
 import { LEGACY_BOXES } from '../../web/apps/public-order/src/reception/contract'
 import { forgetPreReception } from '../../web/apps/public-order/src/reception/storage'
@@ -34,6 +35,65 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Entry: Story = { name: '初回・再来店の入口' }
+
+export const CertificateFirst: Story = {
+  name: '接種証明書を先に読み取る',
+  args: {
+    form: {
+      ...demoForm,
+      storeName: demoStore.name,
+      boxes: {
+        ...LEGACY_BOXES,
+        ownerBirthDate: { ...LEGACY_BOXES.ownerBirthDate, shown: true },
+        dogBirthDate: { ...LEGACY_BOXES.dogBirthDate, shown: true },
+      },
+    },
+    onScanCertificate: async () => readCertificateDetails([
+      '飼い 主 氏 名 架空 花子',
+      '飼い 主 の 生年 月 日 1986 年 7 月 14 日',
+      '犬 名 モカ',
+      '犬 の 生年 月 日 2021 年 3 月 16 日',
+      '犬 種 柴 犬　性 別 メス',
+    ].join('\n')),
+  },
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    await userEvent.click(canvas.getByText('愛犬 1頭', { exact: true }))
+    await userEvent.click(canvas.getByRole('button', { name: '次へ進む' }))
+    await expect(canvas.getByRole('listitem', { current: 'step' })).toHaveTextContent('お客さま')
+    const certificate = canvas.getByRole('region', { name: '接種証明書から入力する' })
+    const ownerName = canvas.getByRole('textbox', { name: /^お名前/ })
+    const card = ownerName.closest('form')
+    if (!card) throw new Error('Missing reception form')
+    await expect(Number.parseFloat(getComputedStyle(card).paddingInlineStart)).toBeGreaterThanOrEqual(16)
+    await expect(certificate).toBeVisible()
+    await expect(certificate.compareDocumentPosition(ownerName) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const input = canvasElement.querySelector<HTMLInputElement>('input[type=file]')
+    if (!input) throw new Error('Missing certificate file input')
+    await expect(ownerName).toHaveValue('')
+    await userEvent.upload(input, new File(['sample'], 'rabies-certificate.jpg', { type: 'image/jpeg' }))
+    await expect(await canvas.findByText(/読み取った項目を自動入力しました/)).toBeVisible()
+    await expect(ownerName).toHaveValue('架空 花子')
+    await expect(canvas.getByLabelText('生年月日', { exact: true })).toHaveValue('1986-07-14')
+    await expect(canvas.getByText('1986-07-14')).toBeVisible()
+    await expect(canvas.getByText('2021-03-16')).toBeVisible()
+    await expect(certificate).toHaveTextContent('柴犬')
+    await expect(certificate).toHaveTextContent('メス')
+  },
+}
+
+export const CertificateDogDetails: Story = {
+  name: '愛犬について（証明書から自動入力）',
+  args: CertificateFirst.args,
+  play: async (context) => {
+    await CertificateFirst.play?.(context)
+    const { canvas, userEvent } = context
+    await userEvent.type(canvas.getByRole('textbox', { name: /^電話番号/ }), '090-1234-5678')
+    await userEvent.click(canvas.getByRole('button', { name: '次へ進む' }))
+    await expect(canvas.getByRole('heading', { name: '愛犬について' })).toBeVisible()
+    await expect(canvas.getByRole('textbox', { name: /^犬種/ })).toHaveValue('柴犬')
+    await expect(canvas.getByRole('radio', { name: 'メス' })).toBeChecked()
+  },
+}
 
 export const ReturningGuest: Story = {
   name: '再来店のお客さま情報',

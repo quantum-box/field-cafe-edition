@@ -8,11 +8,14 @@
  * words. The limits come from `GET /v1/public/reception/{tenant_id}`; nothing
  * here knows a number the API did not send.
  */
-import { LEGACY_BOXES, type DogInput, type DogSex, type GuestBoxes, type Limits, type OwnerInput } from './contract'
+import { LEGACY_BOXES, type DogInput, type DogSex, type GuestBox, type GuestBoxes, type Limits, type OwnerInput } from './contract'
 import { receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../../../../shared/reception-language'
+import { ageFromBirthDate, matchesCertificateName, validBirthDate } from '../../../../../shared/reception-prefill'
+import type { CertificateDetails } from './certificate-details'
 
 export interface DogForm {
   name: string
+  birthDate?: string
   breed: string
   /** Kept as typed so an empty field and "0歳" stay distinguishable. */
   ageYears: string
@@ -22,6 +25,7 @@ export interface DogForm {
 /** The owner step as typed. The address is kept as separate lines until sent. */
 export interface OwnerForm {
   name: string
+  birthDate?: string
   nameKana: string
   phone: string
   email?: string
@@ -47,6 +51,38 @@ export const EMPTY_OWNER: OwnerForm = {
 
 export const emptyDog = (): DogForm => ({ name: '', breed: '', ageYears: '', sex: '' })
 
+export interface CertificatePrefillResult {
+  owner: Partial<OwnerForm>
+  dog: Partial<DogForm>
+  nameMismatch: boolean
+}
+
+export function prefillFromCertificate(
+  owner: OwnerForm,
+  dog: DogForm,
+  details: CertificateDetails,
+  boxes: GuestBoxes,
+  limits: Limits,
+): CertificatePrefillResult {
+  const ownerMatches = matchesCertificateName(owner.name, details.ownerName)
+  const dogMatches = matchesCertificateName(dog.name, details.dogName)
+  const prefill: CertificatePrefillResult = { owner: {}, dog: {}, nameMismatch: !ownerMatches || !dogMatches }
+  if (!owner.name.trim() && details.ownerName) prefill.owner.name = details.ownerName
+  if (ownerMatches && boxes.ownerBirthDate.shown && !owner.birthDate && details.ownerBirthDate) {
+    prefill.owner.birthDate = details.ownerBirthDate
+  }
+  if (!dog.name.trim() && details.dogName) prefill.dog.name = details.dogName
+  if (!dogMatches) return prefill
+  if (!dog.breed.trim() && details.dogBreed) prefill.dog.breed = details.dogBreed
+  if (!dog.sex && details.dogSex) prefill.dog.sex = details.dogSex
+  if (!dog.birthDate && details.dogBirthDate) {
+    if (boxes.dogBirthDate.shown) prefill.dog.birthDate = details.dogBirthDate
+    const age = ageFromBirthDate(details.dogBirthDate, limits.dogAgeYears)
+    if (!dog.ageYears.trim() && age) prefill.dog.ageYears = age
+  }
+  return prefill
+}
+
 const digitsOf = (value: string) => value.replace(/\D/g, '')
 
 const isEmailLike = (value: string) => /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(value)
@@ -71,6 +107,10 @@ export function validateOwner(
 ): string | null {
   const t = receptionTranslator(locale)
   if (!owner.name.trim()) return t('お名前を入力してください。', 'Enter your name.')
+  if (boxes.ownerBirthDate.shown && (boxes.ownerBirthDate.required || owner.birthDate) &&
+      !validBirthDate(owner.birthDate ?? '')) {
+    return t('生年月日をご確認ください。', 'Check your date of birth.')
+  }
   if (boxes.nameKana.shown && boxes.nameKana.required && !owner.nameKana.trim()) {
     return t(`${boxes.nameKana.label}を入力してください。`, `Complete “${receptionFieldLabel(boxes.nameKana.label, locale)}”.`)
   }
@@ -103,10 +143,14 @@ export function validateOwner(
   return null
 }
 
-export function validateDog(index: number, dog: DogForm, limits: Limits, locale: ReceptionLocale = 'ja'): string | null {
+export function validateDog(index: number, dog: DogForm, limits: Limits, locale: ReceptionLocale = 'ja', birthDateBox = LEGACY_BOXES.dogBirthDate): string | null {
   const t = receptionTranslator(locale)
   const position = index + 1
   if (!dog.name.trim()) return t(`${position}頭目の愛犬のお名前を入力してください。`, `Enter the name of dog ${position}.`)
+  if (birthDateBox.shown && (birthDateBox.required || dog.birthDate) &&
+      !validBirthDate(dog.birthDate ?? '')) {
+    return t(`${position}頭目の愛犬の誕生日をご確認ください。`, `Check the birth date of dog ${position}.`)
+  }
   if (!dog.breed.trim()) return t(`${position}頭目の犬種を入力してください。`, `Enter the breed of dog ${position}.`)
 
   const age = Number(dog.ageYears)
@@ -125,17 +169,18 @@ export function validateDog(index: number, dog: DogForm, limits: Limits, locale:
   return null
 }
 
-export function validateDogs(dogs: DogForm[], limits: Limits, locale: ReceptionLocale = 'ja'): string | null {
+export function validateDogs(dogs: DogForm[], limits: Limits, locale: ReceptionLocale = 'ja', birthDateBox = LEGACY_BOXES.dogBirthDate): string | null {
   for (const [index, dog] of dogs.entries()) {
-    const error = validateDog(index, dog, limits, locale)
+    const error = validateDog(index, dog, limits, locale, birthDateBox)
     if (error) return error
   }
   return null
 }
 
-export function toDogInput(dog: DogForm): DogInput {
+export function toDogInput(dog: DogForm, birthDateBox: GuestBox = LEGACY_BOXES.dogBirthDate): DogInput {
   return {
     name: dog.name.trim(),
+    ...(birthDateBox.shown && dog.birthDate ? { birthDate: dog.birthDate } : {}),
     breed: dog.breed.trim(),
     ageYears: Number(dog.ageYears),
     // `validateDogs` has run by the time this is called, so the sex is chosen.
@@ -147,6 +192,7 @@ export function toDogInput(dog: DogForm): DogInput {
 export function toOwnerInput(owner: OwnerForm, boxes: GuestBoxes = LEGACY_BOXES): OwnerInput {
   const input: OwnerInput = {
     name: owner.name.trim(),
+    ...(boxes.ownerBirthDate.shown && owner.birthDate ? { birthDate: owner.birthDate } : {}),
     nameKana: boxes.nameKana.shown ? owner.nameKana.trim() : '',
     phone: owner.phone.trim(),
     email: (boxes.email.shown && owner.email?.trim()) || undefined,

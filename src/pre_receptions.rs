@@ -103,13 +103,15 @@ pub struct GuestReceptionField {
     pub required: bool,
 }
 
-/// 事前受付の画面に欄のある項目。ほかの欄（生年月日・愛犬の備考など）は
+/// 事前受付の画面に欄のある項目。ほかの欄（愛犬の備考など）は
 /// 事前受付では預からず、店頭で補う。
-const GUEST_FIELD_KEYS: [&str; 4] = [
+const GUEST_FIELD_KEYS: [&str; 6] = [
     "customer_name_kana",
     "customer_phone",
     "customer_email",
     "customer_address",
+    "customer_birth_date",
+    "subject_birth_date",
 ];
 
 fn guest_fields(fields: &[PublicReceptionField]) -> Vec<GuestReceptionField> {
@@ -141,6 +143,8 @@ fn validate_guest_requirements(
             "customer_phone" => !owner.phone.is_empty(),
             "customer_email" => owner.email.is_some(),
             "customer_address" => owner.address.is_some(),
+            "customer_birth_date" => owner.birth_date.is_some(),
+            "subject_birth_date" => reception.dogs.iter().all(|dog| dog.birth_date.is_some()),
             _ => true,
         };
         if !answered {
@@ -168,6 +172,8 @@ pub struct PreReceptionCreatedResponse {
 #[serde(rename_all = "camelCase")]
 pub struct PreReceptionOwner {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub birth_date: Option<String>,
     pub name_kana: String,
     pub phone: String,
     pub email: Option<String>,
@@ -179,6 +185,8 @@ pub struct PreReceptionOwner {
 #[serde(rename_all = "camelCase")]
 pub struct PreReceptionDog {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub birth_date: Option<String>,
     pub breed: String,
     pub age_years: u8,
     pub sex: String,
@@ -221,6 +229,7 @@ struct PreReceptionRow {
     code: String,
     status: String,
     owner_name: String,
+    owner_birth_date: Option<String>,
     owner_name_kana: String,
     owner_phone: String,
     owner_email: Option<String>,
@@ -257,6 +266,7 @@ impl PreReceptionRow {
             expires_at: self.expires_at,
             owner: PreReceptionOwner {
                 name: self.owner_name,
+                birth_date: self.owner_birth_date,
                 name_kana: self.owner_name_kana,
                 phone: self.owner_phone,
                 email: self.owner_email,
@@ -280,7 +290,7 @@ impl PreReceptionRow {
             .dogs()
             .into_iter()
             .map(|dog| DogInput {
-                birth_date: None,
+                birth_date: dog.birth_date,
                 note: None,
                 custom_fields: Default::default(),
                 name: dog.name,
@@ -291,7 +301,7 @@ impl PreReceptionRow {
             .collect();
         ReceptionRequest {
             owner: OwnerInput {
-                birth_date: None,
+                birth_date: self.owner_birth_date,
                 sex: None,
                 custom_fields: Default::default(),
                 name: self.owner_name,
@@ -314,7 +324,7 @@ impl PreReceptionRow {
 }
 
 const PRE_RECEPTION_SELECT: &str = r"SELECT
-        id, code, status, owner_name, owner_name_kana, owner_phone, owner_email, owner_address,
+        id, code, status, owner_name, owner_birth_date, owner_name_kana, owner_phone, owner_email, owner_address,
         dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at, draft_request, returning_visit
     FROM pre_receptions";
 
@@ -524,8 +534,9 @@ pub async fn create_pre_reception(
             "会員プランは店頭でスタッフが確認します。",
         ));
     }
-    let reception = receptions::validate_public(request, state.config.now())
-        .map_err(ApiError::invalid_reception)?;
+    let now = state.config.now();
+    let mut reception =
+        receptions::validate_public(request, now).map_err(ApiError::invalid_reception)?;
 
     // 店舗の実在確認を先にする。存在しない店舗の予算を消費させない。
     let store_name = state
@@ -536,6 +547,27 @@ pub async fn create_pre_reception(
         .public_reception
         .guest_fields(&state.field, &tenant_id)
         .await?;
+    let enabled = |key| {
+        guest_fields
+            .iter()
+            .any(|field| field.field_key == key && field.enabled)
+    };
+    if !enabled("customer_birth_date") {
+        reception.owner.birth_date = None;
+    }
+    if !enabled("subject_birth_date") {
+        for dog in &mut reception.dogs {
+            dog.birth_date = None;
+        }
+    }
+    let today = now.format("%Y-%m-%d").to_string();
+    if std::iter::once(reception.owner.birth_date.as_deref())
+        .chain(reception.dogs.iter().map(|dog| dog.birth_date.as_deref()))
+        .flatten()
+        .any(|date| date.starts_with("0000") || date > today.as_str())
+    {
+        return Err(ApiError::invalid_reception("生年月日をご確認ください。"));
+    }
     validate_guest_requirements(&guest_fields, &reception).map_err(ApiError::invalid_reception)?;
     state.public_reception.spend(&tenant_id)?;
 
@@ -611,6 +643,7 @@ async fn insert_pending(
         .iter()
         .map(|dog| PreReceptionDog {
             name: dog.name.clone(),
+            birth_date: dog.birth_date.clone(),
             breed: dog.breed.clone(),
             age_years: dog.age_years,
             sex: dog.sex.clone(),
@@ -633,14 +666,15 @@ async fn insert_pending(
     for attempt in 1..=MAX_CODE_ATTEMPTS {
         let inserted = sqlx::query(
             r"INSERT INTO pre_receptions
-                (tenant_id, code, status, owner_name, owner_name_kana, owner_phone, owner_email, owner_address,
+                (tenant_id, code, status, owner_name, owner_birth_date, owner_name_kana, owner_phone, owner_email, owner_address,
                  dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at, draft_request, returning_visit)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(tenant_id)
         .bind(&code)
         .bind(STATUS_PENDING)
         .bind(&reception.owner.name)
+        .bind(reception.owner.birth_date.as_deref())
         .bind(&reception.owner.name_kana)
         .bind(&reception.owner.phone)
         .bind(reception.owner.email.as_deref())

@@ -23,6 +23,7 @@ import {
   type ReceptionForm,
 } from '../reception/contract'
 import { isTenantId } from '../reception/form'
+import { validBirthDate } from '../../../../../shared/reception-prefill'
 import { PublicOrderApiError, requestJson, trimOrigin } from './upstream'
 
 const MAX_TEXT = 254
@@ -85,6 +86,15 @@ function text(value: unknown, label: string): string {
   return trimmed
 }
 
+function validateBirthDate(value: unknown, label: string): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined
+  const date = text(value, label)
+  if (!validBirthDate(date)) {
+    throw new Error(`${label}をご確認ください。`)
+  }
+  return date
+}
+
 /**
  * Passes an address on only in the shape the API takes. Whether the store
  * requires one is the API's call: it reads the store's settings itself.
@@ -112,6 +122,7 @@ function validateOwner(value: unknown): OwnerInput {
     name: text(owner.name, 'お名前'),
     nameKana: text(owner.nameKana, 'ふりがな'),
     phone: text(owner.phone, '電話番号'),
+    birthDate: validateBirthDate(owner.birthDate, '生年月日'),
     ...(email ? { email } : {}),
     ...(address ? { address } : {}),
   }
@@ -131,6 +142,7 @@ function validateDogs(value: unknown): DogInput[] {
     return {
       name: text(dog.name, `${position}頭目の愛犬のお名前`),
       breed: text(dog.breed, `${position}頭目の犬種`),
+      birthDate: validateBirthDate(dog.birthDate, `${position}頭目の愛犬の誕生日`),
       ageYears,
       sex,
     }

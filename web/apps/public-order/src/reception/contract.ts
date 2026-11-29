@@ -76,6 +76,8 @@ export interface GuestBoxes {
   nameKana: GuestBox
   email: GuestBox
   address: GuestBox
+  ownerBirthDate: GuestBox
+  dogBirthDate: GuestBox
 }
 
 /** `GET /v1/public/reception/{tenant_id}`. */
@@ -103,6 +105,7 @@ export interface OwnerInput {
   phone: string
   email?: string
   address?: OwnerAddressInput
+  birthDate?: string
 }
 
 export interface DogInput {
@@ -110,6 +113,7 @@ export interface DogInput {
   breed: string
   ageYears: number
   sex: DogSex
+  birthDate?: string
 }
 
 /** `POST /v1/public/reception/{tenant_id}/pre-receptions` body. */
@@ -148,12 +152,16 @@ export const LEGACY_BOXES: GuestBoxes = {
   nameKana: { shown: true, required: false, label: 'ふりがな' },
   email: { shown: true, required: false, label: 'メール' },
   address: { shown: false, required: false, label: '住所' },
+  ownerBirthDate: { shown: false, required: false, label: '生年月日' },
+  dogBirthDate: { shown: false, required: false, label: '誕生日' },
 }
 
 const BOX_KEYS: Record<keyof GuestBoxes, string> = {
   nameKana: 'customer_name_kana',
   email: 'customer_email',
   address: 'customer_address',
+  ownerBirthDate: 'customer_birth_date',
+  dogBirthDate: 'subject_birth_date',
 }
 
 function normalizeBoxes(value: unknown): GuestBoxes {
@@ -170,7 +178,10 @@ function normalizeBoxes(value: unknown): GuestBoxes {
       label: nullableString(entry.label)?.trim() ?? LEGACY_BOXES[name].label,
     }
   }
-  return { nameKana: box('nameKana'), email: box('email'), address: box('address') }
+  return {
+    nameKana: box('nameKana'), email: box('email'), address: box('address'),
+    ownerBirthDate: box('ownerBirthDate'), dogBirthDate: box('dogBirthDate'),
+  }
 }
 
 export function normalizeReceptionForm(value: unknown): ReceptionForm {

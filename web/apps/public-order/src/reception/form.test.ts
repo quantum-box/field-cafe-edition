@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import type { GuestBoxes, Limits } from './contract'
-import { EMPTY_OWNER, emptyDog, isTenantId, toOwnerInput, validateDog, validateOwner } from './form'
+import { LEGACY_BOXES, type GuestBoxes, type Limits } from './contract'
+import { EMPTY_OWNER, emptyDog, isTenantId, prefillFromCertificate, toDogInput, toOwnerInput, validateDog, validateOwner } from './form'
 
 const LIMITS: Limits = { dogAgeYears: { min: 0, max: 30 }, phoneDigits: { min: 10, max: 11 } }
 
@@ -41,6 +41,7 @@ describe('the reception form checks the same things the API does', () => {
 describe('the boxes a store asks of guests', () => {
   const owner = { ...EMPTY_OWNER, name: '山田 花子', phone: '090-1234-5678' }
   const boxes: GuestBoxes = {
+    ...LEGACY_BOXES,
     nameKana: { shown: true, required: false, label: 'ふりがな' },
     email: { shown: false, required: false, label: 'メール' },
     address: { shown: true, required: true, label: 'ご住所' },
@@ -76,6 +77,20 @@ describe('the boxes a store asks of guests', () => {
     expect(input.email).toBeUndefined()
     expect(input.address).toBeUndefined()
   })
+
+  it('validates and sends birth dates for enabled fields', () => {
+    const dates = { ...LEGACY_BOXES, ownerBirthDate: { ...LEGACY_BOXES.ownerBirthDate, shown: true, required: true } }
+    const dogDate = { ...LEGACY_BOXES.dogBirthDate, shown: true, required: true }
+    const dog = { name: 'モカ', breed: '柴犬', ageYears: '5', sex: 'female' as const, birthDate: '2020-02-29' }
+    expect(validateOwner(owner, LIMITS, dates)).toContain('生年月日')
+    expect(validateOwner({ ...owner, birthDate: '1986-07-14' }, LIMITS, dates)).toBeNull()
+    expect(toOwnerInput({ ...owner, birthDate: '1986-07-14' }, dates).birthDate).toBe('1986-07-14')
+    expect(toOwnerInput({ ...owner, birthDate: '1986-07-14' }).birthDate).toBeUndefined()
+    expect(validateDog(0, { ...dog, birthDate: '2021-02-29' }, LIMITS, 'ja', dogDate)).toContain('誕生日')
+    expect(validateDog(0, dog, LIMITS, 'ja', dogDate)).toBeNull()
+    expect(toDogInput(dog, dogDate).birthDate).toBe('2020-02-29')
+    expect(toDogInput(dog).birthDate).toBeUndefined()
+  })
 })
 
 describe('the tenant in a reception URL', () => {
@@ -85,4 +100,13 @@ describe('the tenant in a reception URL', () => {
     expect(isTenantId('bernard')).toBe(false)
     expect(isTenantId("tn_01ks' OR '1'='1")).toBe(false)
   })
+})
+
+it('adds breed and sex only to empty fields for the matching dog', () => {
+  const certificate = { dogName: 'モカ', dogBreed: '柴犬', dogSex: 'female' as const }
+  const dog = { ...emptyDog(), name: 'モカ' }
+  const prefill = (entry: typeof dog) => prefillFromCertificate(EMPTY_OWNER, entry, certificate, LEGACY_BOXES, LIMITS)
+  expect(prefill(dog).dog).toEqual({ breed: '柴犬', sex: 'female' })
+  expect(prefill({ ...dog, breed: 'ミックス', sex: 'male' }).dog).toEqual({})
+  expect(prefill({ ...dog, name: 'ココ' })).toMatchObject({ dog: {}, nameMismatch: true })
 })
