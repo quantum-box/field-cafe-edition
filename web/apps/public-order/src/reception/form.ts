@@ -9,6 +9,7 @@
  * here knows a number the API did not send.
  */
 import { LEGACY_BOXES, type DogInput, type DogSex, type GuestBoxes, type Limits, type OwnerInput } from './contract'
+import { receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../../../../shared/reception-language'
 
 export interface DogForm {
   name: string
@@ -66,43 +67,47 @@ export function validateOwner(
   owner: OwnerForm,
   limits: Limits,
   boxes: GuestBoxes = LEGACY_BOXES,
+  locale: ReceptionLocale = 'ja',
 ): string | null {
-  if (!owner.name.trim()) return 'お名前を入力してください。'
+  const t = receptionTranslator(locale)
+  if (!owner.name.trim()) return t('お名前を入力してください。', 'Enter your name.')
   if (boxes.nameKana.shown && boxes.nameKana.required && !owner.nameKana.trim()) {
-    return `${boxes.nameKana.label}を入力してください。`
+    return t(`${boxes.nameKana.label}を入力してください。`, `Complete “${receptionFieldLabel(boxes.nameKana.label, locale)}”.`)
   }
-  if (!owner.phone.trim()) return '電話番号を入力してください。'
+  if (!owner.phone.trim()) return t('電話番号を入力してください。', 'Enter your phone number.')
 
   const digits = digitsOf(owner.phone).length
   if (digits < limits.phoneDigits.min || digits > limits.phoneDigits.max) {
-    return `電話番号は市外局番からの${limits.phoneDigits.min}桁または${limits.phoneDigits.max}桁を、数字とハイフンで入力してください。`
+    return t(`電話番号は市外局番からの${limits.phoneDigits.min}桁または${limits.phoneDigits.max}桁を、数字とハイフンで入力してください。`,
+      `Enter a ${limits.phoneDigits.min}- or ${limits.phoneDigits.max}-digit phone number including the area code.`)
   }
 
   const email = boxes.email.shown ? owner.email?.trim() : ''
   if (boxes.email.shown && boxes.email.required && !email) {
-    return `${boxes.email.label}を入力してください。`
+    return t(`${boxes.email.label}を入力してください。`, `Complete “${receptionFieldLabel(boxes.email.label, locale)}”.`)
   }
-  if (email && !isEmailLike(email)) return 'メールアドレスの形式をご確認ください。'
+  if (email && !isEmailLike(email)) return t('メールアドレスの形式をご確認ください。', 'Enter a valid email address.')
 
   if (boxes.address.shown && (boxes.address.required || hasAddress(owner))) {
     // The API takes an address only as a whole: postal code, prefecture,
     // city and street. A building name alone is not an address.
-    if (!(owner.postalCode ?? '').trim()) return '郵便番号を入力してください。'
+    if (!(owner.postalCode ?? '').trim()) return t('郵便番号を入力してください。', 'Enter your postal code.')
     if (!/^\d{3}-?\d{4}$/.test((owner.postalCode ?? '').trim())) {
-      return '郵便番号は7桁の数字で入力してください。'
+      return t('郵便番号は7桁の数字で入力してください。', 'Enter a seven-digit postal code.')
     }
-    if (!(owner.state ?? '').trim()) return '都道府県を入力してください。'
-    if (!(owner.city ?? '').trim()) return '市区町村を入力してください。'
-    if (!(owner.address1 ?? '').trim()) return '番地を入力してください。'
+    if (!(owner.state ?? '').trim()) return t('都道府県を入力してください。', 'Enter your prefecture.')
+    if (!(owner.city ?? '').trim()) return t('市区町村を入力してください。', 'Enter your city or ward.')
+    if (!(owner.address1 ?? '').trim()) return t('番地を入力してください。', 'Enter your street address.')
   }
 
   return null
 }
 
-export function validateDog(index: number, dog: DogForm, limits: Limits): string | null {
+export function validateDog(index: number, dog: DogForm, limits: Limits, locale: ReceptionLocale = 'ja'): string | null {
+  const t = receptionTranslator(locale)
   const position = index + 1
-  if (!dog.name.trim()) return `${position}頭目の愛犬のお名前を入力してください。`
-  if (!dog.breed.trim()) return `${position}頭目の犬種を入力してください。`
+  if (!dog.name.trim()) return t(`${position}頭目の愛犬のお名前を入力してください。`, `Enter the name of dog ${position}.`)
+  if (!dog.breed.trim()) return t(`${position}頭目の犬種を入力してください。`, `Enter the breed of dog ${position}.`)
 
   const age = Number(dog.ageYears)
   const ageIsValid =
@@ -111,17 +116,18 @@ export function validateDog(index: number, dog: DogForm, limits: Limits): string
     age >= limits.dogAgeYears.min &&
     age <= limits.dogAgeYears.max
   if (!ageIsValid) {
-    return `${position}頭目の年齢は${limits.dogAgeYears.min}〜${limits.dogAgeYears.max}歳の範囲で入力してください。`
+    return t(`${position}頭目の年齢は${limits.dogAgeYears.min}〜${limits.dogAgeYears.max}歳の範囲で入力してください。`,
+      `Enter an age between ${limits.dogAgeYears.min} and ${limits.dogAgeYears.max} for dog ${position}.`)
   }
 
-  if (!dog.sex) return `${position}頭目の性別を選択してください。`
+  if (!dog.sex) return t(`${position}頭目の性別を選択してください。`, `Select the sex of dog ${position}.`)
 
   return null
 }
 
-export function validateDogs(dogs: DogForm[], limits: Limits): string | null {
+export function validateDogs(dogs: DogForm[], limits: Limits, locale: ReceptionLocale = 'ja'): string | null {
   for (const [index, dog] of dogs.entries()) {
-    const error = validateDog(index, dog, limits)
+    const error = validateDog(index, dog, limits, locale)
     if (error) return error
   }
   return null

@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 
 import { ReceptionFlow } from '../../reception/ReceptionFlow'
-import { bootstrapReception } from '../../server/reception.functions'
+import { bootstrapReception, submitPreReception } from '../../server/reception.functions'
 
 /**
  * `/r/{tenant_id}` — the dog run reception a guest opens on their own phone.
@@ -18,5 +18,6 @@ export const Route = createFileRoute('/r/$tenantId')({
 function ReceptionPage() {
   const { tenantId } = Route.useParams()
   const form = Route.useLoaderData()
-  return <ReceptionFlow tenantId={tenantId} form={form} />
+  return <ReceptionFlow tenantId={tenantId} form={form}
+    onSubmitReception={(input) => submitPreReception({ data: { tenantId, ...input } })} />
 }

@@ -1,13 +1,16 @@
+import { receptionTranslator, type ReceptionLocale } from '../../shared/reception-language'
 import { useId, useRef, useState } from 'react'
 
 const weekdays = ['日', '月', '火', '水', '木', '金', '土']
 const formatDate = (year: number, month: number, day: number) => `${String(year).padStart(4, '0')}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 
-export function DatePicker({ value, onChange, label }: {
+export function DatePicker({ value, onChange, label, locale = 'ja' }: {
   value: string
   onChange: (value: string) => void
   label: string
+  locale?: ReceptionLocale
 }) {
+  const t = receptionTranslator(locale)
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
@@ -47,12 +50,12 @@ export function DatePicker({ value, onChange, label }: {
     }
   }}>
     <button type="button" className="date-picker-trigger" ref={trigger} aria-label={label} aria-expanded={open} aria-controls={id} onClick={toggleCalendar}>
-      <span>{value ? value.replaceAll('-', '/') : '日付を選択'}</span><span aria-hidden="true">▦</span>
+      <span>{value ? value.replaceAll('-', '/') : t('日付を選択', 'Choose date')}</span><span aria-hidden="true">▦</span>
     </button>
-    {open && <div className="date-picker-panel" id={id} role="dialog" aria-label={`${label}のカレンダー`}>
+    {open && <div className="date-picker-panel" id={id} role="dialog" aria-label={t(`${label}のカレンダー`, `Calendar for ${label}`)}>
       <div className="date-picker-heading">
-        <button type="button" aria-label="前の月" onClick={() => shiftMonth(-1)}>‹</button>
-        <label><input aria-label="年" type="text" inputMode="numeric" maxLength={4} value={yearDraft ?? String(year)} onFocus={(event) => event.target.select()} onBlur={() => setYearDraft(null)} onChange={(event) => {
+        <button type="button" aria-label={t('前の月', 'Previous month')} onClick={() => shiftMonth(-1)}>‹</button>
+        <label><input aria-label={t('年', 'Year')} type="text" inputMode="numeric" maxLength={4} value={yearDraft ?? String(year)} onFocus={(event) => event.target.select()} onBlur={() => setYearDraft(null)} onChange={(event) => {
           const text = event.target.value.normalize('NFKC').replace(/\D/g, '').slice(0, 4)
           setYearDraft(text)
           const nextYear = Number(text)
@@ -62,23 +65,23 @@ export function DatePicker({ value, onChange, label }: {
             nextMonth.setFullYear(nextYear)
             setMonth(nextMonth)
           }
-        }} />年</label>
-        <span aria-live="polite">{monthIndex + 1}月</span>
-        <button type="button" aria-label="次の月" onClick={() => shiftMonth(1)}>›</button>
+        }} />{t('年', 'Year')}</label>
+        <span aria-live="polite">{t(`${monthIndex + 1}月`, new Intl.DateTimeFormat('en-US', { month: 'long' }).format(firstDay))}</span>
+        <button type="button" aria-label={t('次の月', 'Next month')} onClick={() => shiftMonth(1)}>›</button>
       </div>
       <div className="date-picker-days">
-        {weekdays.map((day) => <span key={day} aria-hidden="true">{day}</span>)}
+        {(locale === 'en' ? ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] : weekdays).map((day) => <span key={day} aria-hidden="true">{day}</span>)}
         {Array.from({ length: firstWeekday }, (_, index) => <span key={`empty-${index}`} />)}
         {Array.from({ length: days }, (_, index) => {
           const date = formatDate(year, monthIndex, index + 1)
-          return <button key={date} type="button" aria-label={`${year}年${monthIndex + 1}月${index + 1}日`} aria-pressed={value === date} onClick={() => {
+          return <button key={date} type="button" aria-label={t(`${year}年${monthIndex + 1}月${index + 1}日`, date)} aria-pressed={value === date} onClick={() => {
             onChange(date)
             setOpen(false)
             trigger.current?.focus()
           }}>{index + 1}</button>
         })}
       </div>
-      <button type="button" className="date-picker-clear" onClick={() => { onChange(''); setOpen(false); trigger.current?.focus() }}>日付をクリア</button>
+      <button type="button" className="date-picker-clear" onClick={() => { onChange(''); setOpen(false); trigger.current?.focus() }}>{t('日付をクリア', 'Clear date')}</button>
     </div>}
   </div>
 }

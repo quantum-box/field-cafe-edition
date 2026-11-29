@@ -196,6 +196,16 @@ export interface CustomerDetail extends CustomerRecord {
   receptions: ReceptionRecord[]
 }
 
+export interface ReturningCustomer {
+  customerId: string
+  owner: ReceptionOwnerInput
+  lastVisitedAt: string | null
+  dogs: DogRecord[]
+  membershipPlan?: string
+}
+
+export type MembershipMatch = { by: 'dogName' | 'memberNumber'; value: string }
+
 export interface DashboardResponse {
   businessDate: string
   today: {
@@ -223,6 +233,7 @@ export interface PreReceptionDog {
  */
 export interface PreReceptionSummary {
   reception?: CreateReceptionInput
+  returningVisit?: boolean
   code: string
   status: string
   createdAt: string
@@ -436,6 +447,12 @@ export async function fetchCustomers(
 
 export function fetchCustomer(customerId: string, signal?: AbortSignal): Promise<CustomerDetail> {
   return request<CustomerDetail>(`/v1/customers/${encodeURIComponent(customerId)}`, { signal })
+}
+
+export function lookupReceptionCustomer(input: { contact: string; membership?: MembershipMatch }, signal: AbortSignal): Promise<ReturningCustomer[]> {
+  return request('/v1/receptions/customer-lookup', {
+    method: 'POST', body: JSON.stringify(input), signal,
+  })
 }
 
 export function fetchDashboard(signal?: AbortSignal): Promise<DashboardResponse> {
@@ -849,6 +866,13 @@ export interface CredentialDates {
   issuedOn: string | null
   expiresOn: string | null
   expiryAbsent: boolean
+  issue?: CredentialReadingIssue
+}
+
+export interface CredentialReadingIssue {
+  code: 'notCertificate' | 'expiryUnreadable' | 'vaccinationDateUnreadable'
+  reasonJa?: string | null
+  reasonEn?: string | null
 }
 
 export function extractCredentialDates(photo: Blob, signal?: AbortSignal): Promise<CredentialDates> {

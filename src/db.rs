@@ -100,6 +100,7 @@ const SCHEMA_STATEMENTS: [&str; 6] = [
         confirmed_at DATETIME(3) NULL,
         reception_id BIGINT UNSIGNED NULL,
         draft_request JSON NULL,
+        returning_visit BOOLEAN NOT NULL DEFAULT FALSE,
         PRIMARY KEY (id),
         UNIQUE KEY uk_pre_receptions_code (tenant_id, code),
         KEY idx_pre_receptions_status (tenant_id, status, expires_at)
@@ -156,6 +157,7 @@ pub async fn migrate(pool: &Db) -> Result<()> {
     }
     for statement in [
         "ALTER TABLE pre_receptions ADD COLUMN draft_request JSON NULL",
+        "ALTER TABLE pre_receptions ADD COLUMN returning_visit BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE receptions ADD COLUMN meal_voucher_order_id VARCHAR(80) NULL",
         "ALTER TABLE receptions ADD COLUMN meal_voucher_used_at DATETIME NULL",
         "ALTER TABLE receptions ADD COLUMN field_usage_request JSON NULL",

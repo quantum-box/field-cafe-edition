@@ -806,6 +806,94 @@ test('restores staged certificates after matching an existing customer', async (
   expect(await screen.findByLabelText('証明書 1 の有効期限')).toHaveValue('2027-11-10')
 })
 
+test('retains the selected customer when confirming a staged day pass without a membership plan', async () => {
+  let sent: { reception?: { confirmedCustomerId?: string } } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/pre-receptions\/482913$/, () => json({
+    ...PRE_RECEPTION,
+    reception: { owner: PRE_RECEPTION.owner, dogs: PRE_RECEPTION.dogs, confirmedRules: PRE_RECEPTION.confirmedRules, confirmedCustomerId: 'cus_returning' },
+  })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => {
+    sent = JSON.parse(String(init?.body))
+    return json({ ...RECEPTION, status: 'accepted' }, 201)
+  }])
+  mockApi(routes)
+  render(<Reception initialCode="482913" />)
+  await screen.findByRole('heading', { name: '事前受付内容を確認する' })
+  const confirm = screen.getByRole('button', { name: /この内容で受付する/ })
+  await waitFor(() => expect(confirm).toBeEnabled())
+  fireEvent.click(confirm)
+  await screen.findByRole('heading', { name: '受付票' })
+  expect(sent?.reception?.confirmedCustomerId).toBe('cus_returning')
+  expect(sent?.reception).not.toHaveProperty('confirmedSubjectIds')
+})
+
+test('hands off a public returning code to staff from the self check-in screen', async () => {
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/pre-receptions\/482913$/, () => json({ ...PRE_RECEPTION, returningVisit: true })])
+  const fetch = mockApi(routes)
+  render(<Reception initialCode="482913" />)
+  expect(await screen.findByText(/スタッフにお伝えください/)).toBeInTheDocument()
+  expect(screen.queryByRole('search')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /この内容で受付する/ })).not.toBeInTheDocument()
+  expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/customer-lookup'), expect.anything())
+})
+
+test('keeps the second dog and its certificate when choosing the one-dog pass after going back', async () => {
+  let staged: { dogs: { name: string }[]; newCredentials: { dogIndex: number; expiresOn: string }[] } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/customers\?/, () => json({ customers: [] })])
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [
+    ...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true },
+  ] })])
+  routes.unshift([/\/v1\/pre-receptions$/, (_url, init) => {
+    if (init?.method === 'POST') staged = JSON.parse(String(init.body))
+    return json({ code: '123456' }, 201)
+  }])
+  mockApi(routes)
+  await renderConnected()
+  chooseCourse(2)
+  fillOwner()
+  next()
+  fillDog(0)
+  fillDog(1)
+  fireEvent.change(screen.getAllByLabelText(/愛犬のお名前 必須/)[1], { target: { value: 'ラテ' } })
+  next()
+  await addCredential()
+  fireEvent.click(screen.getByRole('radio', { name: 'ラテ' }))
+  fireEvent.click(screen.getByRole('button', { name: '手入力する' }))
+  fireEvent.change(screen.getByLabelText('証明書 1 の有効期限'), { target: { value: '2027-11-10' } })
+  for (let step = 0; step < 3; step += 1) fireEvent.click(screen.getByRole('button', { name: '戻る' }))
+  fireEvent.click(screen.getByLabelText(/愛犬 1頭/))
+  fireEvent.click(screen.getByRole('button', { name: 'ラテを残す' }))
+  next()
+  expect(screen.getByLabelText(/お名前 必須/)).toHaveValue('山田 花子')
+  next()
+  expect(screen.getByLabelText(/愛犬のお名前 必須/)).toHaveValue('ラテ')
+  next()
+  expect(screen.getByLabelText('証明書 1 の有効期限')).toHaveValue('2027-11-10')
+  screen.getAllByRole('checkbox').filter(box => box.closest('.rules-list')).forEach(box => fireEvent.click(box))
+  await waitFor(() => expect(screen.getByRole('button', { name: /次へ進む/ })).toBeEnabled())
+  next()
+  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  await screen.findByRole('heading', { name: '受付票' })
+  expect(staged?.dogs).toHaveLength(1)
+  expect(staged?.dogs[0].name).toBe('ラテ')
+  expect(staged?.newCredentials).toMatchObject([{ dogIndex: 0, expiresOn: '2027-11-10' }])
+})
+
+test('switches the tablet reception and validation messages to English', async () => {
+  mockApi(defaultRoutes())
+  await renderConnected()
+  fireEvent.click(screen.getByRole('button', { name: 'English' }))
+  expect(screen.getByRole('heading', { name: 'Dog park check-in' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('radio', { name: /1 dog/ }))
+  fireEvent.click(screen.getByRole('button', { name: /Continue/ }))
+  expect(screen.getByLabelText('Name Required')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: /Continue/ }))
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter your name.')
+})
+
 
 test('does not restore acceptance when the consent terms changed after staging', async () => {
   const consent = { consentKey: 'terms', termsVersion: 'v2', label: '新しい利用規約', body: '新しい内容', required: true, active: true }

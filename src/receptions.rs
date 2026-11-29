@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     clock,
+    customers::{exact_contact_candidates, ExactContact},
     db::{self, Db},
-    field::{Customer, CustomerInput, CustomerQuery, FieldCredentials},
+    field::{Customer, CustomerInput, FieldCredentials},
     gateway::{resolve_credentials, ApiError},
     limits::LIMITS,
     pricing,
@@ -29,7 +30,7 @@ use crate::{
 };
 
 const MAX_NAME_LEN: usize = 100;
-const MAX_EMAIL_LEN: usize = 254;
+pub(crate) const MAX_EMAIL_LEN: usize = 254;
 const MAX_DOG_TEXT_LEN: usize = 60;
 const SEXES: [&str; 2] = ["male", "female"];
 
@@ -118,6 +119,7 @@ pub struct OwnerInput {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnerAddress {
+    #[serde(alias = "postal_code")]
     pub postal_code: String,
     pub state: String,
     pub city: String,
@@ -530,7 +532,7 @@ fn optional(value: Option<&str>, label: &str, max_len: usize) -> Result<Option<S
     Ok(Some(value.to_owned()))
 }
 
-fn is_email_like(value: &str) -> bool {
+pub(crate) fn is_email_like(value: &str) -> bool {
     let mut parts = value.split('@');
     let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
         return false;
@@ -1140,70 +1142,50 @@ fn membership_subjects(
 /// Field の顧客台帳から、この受付のお客さまを決める。
 ///
 /// Field の検索は候補を返すだけで、決して名寄せしない（世帯で電話番号を共有する
-/// 二人が別々の記録として残る前提）。そのため電話番号だけでなく氏名も一致した
-/// 候補にかぎって同じお客さまとみなし、そうでなければ新規に登録する。
+/// 二人が別々の記録として残る前提）。従来の受付では電話番号と氏名で照合する。
+/// スタッフが既存顧客を選んだ場合は、本人のメールアドレスでも照合できる。
 async fn find_customer(
     state: &AppState,
     credentials: FieldCredentials<'_>,
     owner: &ValidOwner,
     confirmed_id: Option<&str>,
 ) -> Result<Option<Customer>, ApiError> {
-    if owner.phone.trim().is_empty() {
-        return Ok(None);
-    }
     let phone_key = db::phone_key(&owner.phone);
     let owner_name_key = name_key(&owner.name);
-
-    if phone_key.is_empty() {
+    if phone_key.is_empty() && !owner.phone.trim().is_empty() {
         return Err(ApiError::invalid_reception("電話番号を確認してください。"));
     }
-    const PAGE_SIZE: u32 = 100;
-    const MAX_PAGES: u32 = 20;
-    let mut matched: Option<Customer> = None;
-    for page in 0..MAX_PAGES {
-        let (candidates, has_more) = state
-            .field
-            .customer_candidates_page(
-                credentials,
-                CustomerQuery {
-                    phone: Some(&owner.phone),
-                    limit: Some(PAGE_SIZE),
-                    offset: Some(page * PAGE_SIZE),
-                    ..CustomerQuery::default()
-                },
-            )
-            .await?;
-        if has_more && candidates.len() != PAGE_SIZE as usize {
-            return Err(ApiError::conflict(
-                "顧客候補をすべて確認できません。スタッフにお知らせください。",
-            ));
-        }
-        for candidate in candidates {
-            if candidate
-                .phone
-                .as_deref()
-                .map(db::phone_key)
-                .is_some_and(|value| value == phone_key)
-                && name_key(&candidate.name) == owner_name_key
-            {
-                if confirmed_id.is_some_and(|id| id != candidate.id) {
-                    continue;
-                }
-                if matched.is_some() {
-                    return Err(ApiError::conflict(
-                        "同じ氏名と電話番号の顧客が複数います。顧客情報を確認してください。",
-                    ));
-                }
-                matched = Some(candidate);
-            }
-        }
-        if !has_more {
-            return Ok(matched);
-        }
+    let by_phone = if phone_key.is_empty() {
+        Vec::new()
+    } else {
+        exact_contact_candidates(state, credentials, ExactContact::Phone(phone_key)).await?
+    };
+    let mut matches = by_phone
+        .into_iter()
+        .map(|profile| profile.customer)
+        .filter(|candidate| {
+            name_key(&candidate.name) == owner_name_key
+                && confirmed_id.is_none_or(|id| id == candidate.id)
+        });
+    let matched = matches.next();
+    if matches.next().is_some() {
+        return Err(ApiError::conflict(
+            "同じ氏名と電話番号の顧客が複数います。顧客情報を確認してください。",
+        ));
     }
-    Err(ApiError::conflict(
-        "顧客候補が多すぎるため、自動で特定できません。",
-    ))
+    if let (None, Some(id), Some(email)) = (&matched, confirmed_id, owner.email.as_deref()) {
+        let email = email.to_lowercase();
+        return Ok(
+            exact_contact_candidates(state, credentials, ExactContact::Email(&email))
+                .await?
+                .into_iter()
+                .map(|profile| profile.customer)
+                .find(|candidate| {
+                    candidate.id == id && name_key(&candidate.name) == owner_name_key
+                }),
+        );
+    }
+    Ok(matched)
 }
 
 /// 受付番号は営業日ごとの連番で採番する。他端末と競合したら採番からやり直す。

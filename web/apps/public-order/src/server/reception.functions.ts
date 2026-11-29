@@ -150,6 +150,7 @@ function validateSubmission(data: PreReceptionInput & { tenantId: string }): Pre
     owner: validateOwner(data.owner),
     dogs: validateDogs(data.dogs),
     confirmedRules,
+    ...(data.returningVisit === true ? { returningVisit: true } : {}),
   }
 }
 

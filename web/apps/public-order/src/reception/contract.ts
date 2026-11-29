@@ -117,6 +117,7 @@ export interface PreReceptionInput {
   owner: OwnerInput
   dogs: DogInput[]
   confirmedRules: string[]
+  returningVisit?: boolean
 }
 
 /** What the phone is told once the reception has been taken into custody. */
@@ -128,6 +129,7 @@ export interface PreReception {
   totalAmount: number
   /** JST wall-clock time without an offset, as the API stores it. */
   expiresAt: string
+  returningVisit?: boolean
 }
 
 function rangeValue(value: unknown, fallback: Range): Range {
@@ -222,6 +224,7 @@ export function normalizePreReception(value: unknown): PreReception {
     dogCount: Math.max(0, integerValue(object.dogCount, 0)),
     totalAmount: Math.max(0, integerValue(object.totalAmount, 0)),
     expiresAt: stringValue(object.expiresAt),
+    ...(object.returningVisit === true ? { returningVisit: true } : {}),
   }
 }
 
@@ -230,10 +233,10 @@ export function formatYen(value: number): string {
 }
 
 /** The API stores JST without an offset; read it back as such. */
-export function formatExpiry(value: string): string {
+export function formatExpiry(value: string, locale: 'ja' | 'en' = 'ja'): string {
   const parsed = new Date(value.includes('+') || value.endsWith('Z') ? value : `${value}+09:00`)
   if (Number.isNaN(parsed.getTime())) return ''
-  return new Intl.DateTimeFormat('ja-JP', {
+  return new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'ja-JP', {
     month: 'numeric',
     day: 'numeric',
     hour: '2-digit',

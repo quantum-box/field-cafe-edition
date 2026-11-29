@@ -122,6 +122,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             "/v1/receptions",
             post(receptions::create_reception).get(receptions::list_receptions),
         )
+        .route(
+            "/v1/receptions/customer-lookup",
+            post(customers::lookup_reception_customer),
+        )
         // Field の顧客台帳に、このアプリが持つ愛犬と来場履歴を重ねて返す。
         .route("/v1/customers", get(customers::list_customers))
         .route("/v1/customers/{customer_id}", get(customers::get_customer))
