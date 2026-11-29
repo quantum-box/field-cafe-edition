@@ -658,8 +658,13 @@ test('asks breed, age and the checks once when Field also defines them, and offe
 })
 
 test('registers only when the last step’s confirmation button is pressed', async () => {
-  const register = vi.fn(() => json({ ...RECEPTION, status: 'accepted' }, 201))
-  mockApi([[/\/v1\/receptions$/, register], ...defaultRoutes()])
+  const stage = vi.fn(() => json({ code: '123456' }, 201))
+  const confirm = vi.fn(() => json({ ...RECEPTION, status: 'accepted' }, 201))
+  mockApi([
+    [/\/v1\/pre-receptions$/, stage],
+    [/\/v1\/pre-receptions\/123456\/confirm$/, confirm],
+    ...defaultRoutes(),
+  ])
   await renderConnected()
   chooseCourse(1)
   fillOwner()
@@ -671,16 +676,19 @@ test('registers only when the last step’s confirmation button is pressed', asy
   fireEvent.click(nextButton)
   expect(nextButton).not.toBeInTheDocument()
   expect(screen.getByRole('heading', { name: '入力内容の確認' })).toBeInTheDocument()
-  expect(register).not.toHaveBeenCalled()
+  expect(stage).not.toHaveBeenCalled()
+  expect(confirm).not.toHaveBeenCalled()
 
   const confirmButton = screen.getByRole<HTMLButtonElement>('button', { name: /この内容で受付する/ })
   await act(async () => { confirmButton.form?.requestSubmit() })
-  expect(register).not.toHaveBeenCalled()
+  expect(stage).not.toHaveBeenCalled()
+  expect(confirm).not.toHaveBeenCalled()
   expect(screen.queryByRole('heading', { name: '受付票' })).not.toBeInTheDocument()
 
   fireEvent.click(confirmButton)
   expect(await screen.findByText('RCP-0007')).toBeInTheDocument()
-  expect(register).toHaveBeenCalledTimes(1)
+  expect(stage).toHaveBeenCalledTimes(1)
+  expect(confirm).toHaveBeenCalledTimes(1)
 })
 
 const postalResult = (address1 = '千代田') => ({ postalCode: '1000001', state: '東京都', city: '千代田区', address1 })
