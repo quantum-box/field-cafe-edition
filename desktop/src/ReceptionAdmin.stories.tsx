@@ -55,6 +55,7 @@ const meta = {
       const url = new URL(input instanceof Request ? input.url : String(input), location.href)
       if (url.pathname.endsWith('/customer-lookup')) {
         const request = JSON.parse(String(init?.body))
+        if (request.nameKana) return Response.json(request.nameKana === demoMember.owner.nameKana ? [demoMember] : [])
         if (request.contact !== demoMember.owner.phone) return Response.json([])
         if (request.membership) {
           const expected = request.membership.by === 'dogName' ? demoMember.dogs[0].name : demoMemberNumber
@@ -126,6 +127,16 @@ export const MemberByDog: Story = {
     await userEvent.type(canvas.getByLabelText('愛犬の名前', { exact: true }), demoMember.dogs[0].name)
     await userEvent.click(canvas.getByRole('button', { name: '照合する' }))
     await expect(await canvas.findByText('ドッグラン年間会員')).toBeVisible()
+  },
+}
+
+export const ReturningGuestByKana: Story = {
+  name: 'お名前のフリガナで再来店を検索',
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole('radio', { name: 'フリガナのみ' }))
+    await userEvent.type(canvas.getByLabelText('お名前のフリガナ'), demoMember.owner.nameKana)
+    await userEvent.click(canvas.getByRole('button', { name: '検索する' }))
+    await expect(await canvas.findByRole('button', { name: '山田 花子さまの情報で受付する' })).toBeVisible()
   },
 }
 

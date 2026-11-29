@@ -130,7 +130,7 @@ export default function ReceptionAdmin() {
       {pendingLoading && <p role="status">事前受付を読み込んでいます…</p>}
       {!pendingLoading && pending.length === 0 && !pendingError && <p>受付待ちの事前受付はありません。</p>}
       <ul className="reception-admin-pending-list">{pending.map(item => <li key={item.code}>
-        <div><strong>{item.owner.name}{item.returningVisit && '（再来店）'}</strong><span>受付コード {item.code} · {item.dogs.map(dog => dog.name).join('・')} · {formatYen(item.totalAmount)}</span></div>
+        <div><strong>{item.owner.name || item.owner.nameKana || item.owner.phone || item.owner.email}{item.returningVisit && '（再来店）'}</strong><span>受付コード {item.code} · {item.dogs.map(dog => dog.name).join('・')} · {formatYen(item.totalAmount)}</span></div>
         {item.status === 'pending'
           ? <button type="button" className="refresh-button" onClick={() => setConfirmingCode(item.code)}>受付内容を確認</button>
           : <span>受付結果を確認中</span>}

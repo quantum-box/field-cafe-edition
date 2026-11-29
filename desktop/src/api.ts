@@ -451,7 +451,7 @@ export function fetchCustomer(customerId: string, signal?: AbortSignal): Promise
   return request<CustomerDetail>(`/v1/customers/${encodeURIComponent(customerId)}`, { signal })
 }
 
-export function lookupReceptionCustomer(input: { contact: string; membership?: MembershipMatch }, signal: AbortSignal): Promise<ReturningCustomer[]> {
+export function lookupReceptionCustomer(input: { contact: string; membership?: MembershipMatch } | { nameKana: string }, signal: AbortSignal): Promise<ReturningCustomer[]> {
   return request('/v1/receptions/customer-lookup', {
     method: 'POST', body: JSON.stringify(input), signal,
   })

@@ -166,7 +166,7 @@ pub struct DogInput {
     pub sex: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ValidOwner {
     pub birth_date: Option<String>,
     pub sex: Option<String>,
@@ -356,7 +356,7 @@ pub fn validate(
     request: ReceptionRequest,
     at: DateTime<FixedOffset>,
 ) -> Result<ValidReception, String> {
-    validate_inner(request, true, true, at)
+    validate_inner(request, true, |owner| validate_owner(owner, true, true), at)
 }
 
 /// The public form can collect kana, but staff can fill it in at confirmation
@@ -365,20 +365,52 @@ pub fn validate_public(
     request: ReceptionRequest,
     at: DateTime<FixedOffset>,
 ) -> Result<ValidReception, String> {
-    validate_inner(request, true, false, at)
+    validate_inner(
+        request,
+        true,
+        |owner| validate_owner(owner, true, false),
+        at,
+    )
+}
+
+pub(crate) fn validate_public_returning_lookup(
+    request: ReceptionRequest,
+    at: DateTime<FixedOffset>,
+) -> Result<ValidReception, String> {
+    validate_inner(
+        request,
+        true,
+        |owner| {
+            let mut validated = ValidOwner::default();
+            match ExactContact::from_returning_owner(&owner)? {
+                ExactContact::Phone(phone) => validated.phone = phone,
+                ExactContact::Email(email) => validated.email = Some(email),
+                ExactContact::NameKana(_) => {
+                    validated.name_kana = owner.name_kana.trim().to_owned()
+                }
+            }
+            Ok(validated)
+        },
+        at,
+    )
 }
 
 pub fn validate_dynamic(
     request: ReceptionRequest,
     at: DateTime<FixedOffset>,
 ) -> Result<ValidReception, String> {
-    validate_inner(request, false, false, at)
+    validate_inner(
+        request,
+        false,
+        |owner| validate_owner(owner, false, false),
+        at,
+    )
 }
 
 fn validate_inner(
     request: ReceptionRequest,
     legacy: bool,
-    require_kana: bool,
+    validate_owner_input: impl FnOnce(OwnerInput) -> Result<ValidOwner, String>,
     at: DateTime<FixedOffset>,
 ) -> Result<ValidReception, String> {
     let Some(total_amount) = pricing::amount_for(request.dogs.len(), at) else {
@@ -388,7 +420,7 @@ fn validate_inner(
         ));
     };
 
-    let owner = validate_owner(request.owner, legacy, require_kana)?;
+    let owner = validate_owner_input(request.owner)?;
     let dogs = request
         .dogs
         .into_iter()
@@ -592,7 +624,7 @@ async fn register_field_reception(
     reception: &ValidReception,
 ) -> Result<Customer, ApiError> {
     Ok(
-        register_field_reception_for_pre_reception(state, credentials, reception, None)
+        register_field_reception_for_pre_reception(state, credentials, reception, None, None)
             .await?
             .customer,
     )
@@ -608,6 +640,7 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     credentials: FieldCredentials<'_>,
     reception: &ValidReception,
     pre_reception: Option<(u64, &str, serde_json::Value)>,
+    matched_customer: Option<Customer>,
 ) -> Result<RegisteredReception, ApiError> {
     let items = state.field.membership_consent_items(credentials).await?;
     if items.is_empty() && reception.confirmed_rules.is_empty() {
@@ -621,13 +654,18 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     definition
         .validate(reception)
         .map_err(ApiError::invalid_reception)?;
-    let existing_customer = find_customer(
-        state,
-        credentials,
-        &reception.owner,
-        reception.confirmed_customer_id.as_deref(),
-    )
-    .await?;
+    let existing_customer = match matched_customer {
+        Some(customer) => Some(customer),
+        None => {
+            find_customer(
+                state,
+                credentials,
+                &reception.owner,
+                reception.confirmed_customer_id.as_deref(),
+            )
+            .await?
+        }
+    };
     let membership = match &existing_customer {
         Some(customer) => Some(
             state
@@ -1176,7 +1214,7 @@ async fn find_customer(
     if let (None, Some(id), Some(email)) = (&matched, confirmed_id, owner.email.as_deref()) {
         let email = email.to_lowercase();
         return Ok(
-            exact_contact_candidates(state, credentials, ExactContact::Email(&email))
+            exact_contact_candidates(state, credentials, ExactContact::Email(email))
                 .await?
                 .into_iter()
                 .map(|profile| profile.customer)

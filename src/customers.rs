@@ -4,7 +4,8 @@
 //! きて、このアプリだけが持つ愛犬と来場履歴を重ねて返す。台帳の値は複製せず、
 //! 表示のたびに Field から取り直す。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use unicode_normalization::UnicodeNormalization;
 
 use axum::{
     extract::{Path, Query, State},
@@ -65,9 +66,10 @@ pub struct SearchQuery {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReceptionCustomerLookup {
-    contact: String,
+    contact: Option<String>,
+    name_kana: Option<String>,
     membership: Option<MembershipMatch>,
 }
 
@@ -90,13 +92,77 @@ pub struct ReturningCustomer {
     membership_plan: Option<String>,
 }
 
-pub(crate) enum ExactContact<'a> {
+pub(crate) enum ExactContact {
     Phone(String),
-    Email(&'a str),
+    Email(String),
+    NameKana(String),
 }
 
-impl ExactContact<'_> {
-    fn matches(&self, customer: &Customer) -> bool {
+fn kana_key(value: &str) -> String {
+    value
+        .nfkc()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            'ぁ'..='ゖ' | 'ゝ'..='ゞ' => char::from_u32(c as u32 + 0x60).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
+impl ExactContact {
+    fn phone(value: &str) -> Result<Self, &'static str> {
+        let digits = db::phone_key(value);
+        if crate::limits::LIMITS
+            .phone_digits
+            .contains(digits.len() as i64)
+            && value
+                .chars()
+                .all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '-' | '(' | ')'))
+        {
+            Ok(Self::Phone(digits))
+        } else {
+            Err("市外局番から電話番号をすべて入力してください。")
+        }
+    }
+
+    fn email(value: &str) -> Result<Self, &'static str> {
+        if value.chars().count() <= receptions::MAX_EMAIL_LEN && receptions::is_email_like(value) {
+            Ok(Self::Email(value.to_lowercase()))
+        } else {
+            Err("メールアドレスをすべて入力してください。")
+        }
+    }
+
+    fn name_kana(value: &str) -> Result<Self, &'static str> {
+        let kana = kana_key(value);
+        if value.chars().count() <= 100
+            && kana.chars().any(|c| matches!(c, 'ァ'..='ヺ'))
+            && kana
+                .chars()
+                .all(|c| matches!(c, 'ァ'..='ヺ' | 'ー' | '・' | 'ヽ' | 'ヾ'))
+        {
+            Ok(Self::NameKana(kana))
+        } else {
+            Err("お名前のフリガナをすべて入力してください。")
+        }
+    }
+
+    pub(crate) fn from_returning_owner(
+        owner: &receptions::OwnerInput,
+    ) -> Result<Self, &'static str> {
+        match (
+            owner.phone.trim(),
+            owner.email.as_deref().unwrap_or("").trim(),
+            owner.name_kana.trim(),
+        ) {
+            (phone, "", "") if !phone.is_empty() => Self::phone(phone),
+            ("", email, "") if !email.is_empty() => Self::email(email),
+            ("", "", kana) if !kana.is_empty() => Self::name_kana(kana),
+            _ => Err("電話番号、メールアドレス、お名前のフリガナから1つ入力してください。"),
+        }
+    }
+
+    pub(crate) fn matches(&self, customer: &Customer) -> bool {
         match self {
             Self::Phone(digits) => customer
                 .phone
@@ -105,51 +171,87 @@ impl ExactContact<'_> {
             Self::Email(email) => customer
                 .email()
                 .is_some_and(|value| value.to_lowercase() == *email),
+            Self::NameKana(kana) => customer
+                .name_kana
+                .as_deref()
+                .is_some_and(|value| kana_key(value) == *kana),
         }
     }
 }
 
-/// Field can return partial phone matches for older records. Filter each page
-/// here before any candidate can be shown or linked to a reception.
+/// Field's phone and name searches return partial matches. Retain exact matches
+/// before showing candidates or linking a customer to a reception.
 pub(crate) async fn exact_contact_candidates(
     state: &AppState,
     credentials: FieldCredentials<'_>,
-    contact: ExactContact<'_>,
+    contact: ExactContact,
 ) -> Result<Vec<CustomerProfile>, ApiError> {
     const PAGE_SIZE: u32 = 100;
     const MAX_PAGES: u32 = 20;
+    let kana_prefixes = match &contact {
+        ExactContact::NameKana(kana) => {
+            let first = kana
+                .chars()
+                .find(|c| matches!(c, 'ァ'..='ヺ'))
+                .expect("validated name kana");
+            let hiragana = if matches!(first, 'ァ'..='ヶ') {
+                char::from_u32(first as u32 - 0x60)
+            } else {
+                None
+            };
+            std::iter::once(first)
+                .chain(hiragana)
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+        }
+        _ => Vec::new(),
+    };
+    let queries = match &contact {
+        ExactContact::Phone(digits) => vec![CustomerQuery {
+            phone: Some(digits),
+            ..Default::default()
+        }],
+        ExactContact::Email(email) => vec![CustomerQuery {
+            email: Some(email),
+            ..Default::default()
+        }],
+        ExactContact::NameKana(_) => kana_prefixes
+            .iter()
+            .map(|prefix| CustomerQuery {
+                name: Some(prefix),
+                ..Default::default()
+            })
+            .collect(),
+    };
     let mut matches = Vec::new();
-    for page in 0..MAX_PAGES {
-        let mut query = CustomerQuery {
-            limit: Some(PAGE_SIZE),
-            offset: Some(page * PAGE_SIZE),
-            ..CustomerQuery::default()
-        };
-        match &contact {
-            ExactContact::Phone(digits) => query.phone = Some(digits),
-            ExactContact::Email(email) => query.email = Some(email),
-        }
-        let (candidates, has_more) = state
-            .field
-            .customer_candidates_page(credentials, query)
-            .await?;
-        if has_more && candidates.len() != PAGE_SIZE as usize {
-            return Err(ApiError::conflict(
-                "顧客候補をすべて確認できません。もう一度お試しください。",
-            ));
-        }
-        matches.extend(
-            candidates
-                .into_iter()
-                .filter(|candidate| contact.matches(&candidate.customer)),
-        );
-        if !has_more {
-            return Ok(matches);
+    let mut seen = HashSet::new();
+    for mut query in queries {
+        query.limit = Some(PAGE_SIZE);
+        for page in 0..MAX_PAGES {
+            query.offset = Some(page * PAGE_SIZE);
+            let (candidates, has_more) = state
+                .field
+                .customer_candidates_page(credentials, query.clone())
+                .await?;
+            if has_more && candidates.len() != PAGE_SIZE as usize {
+                return Err(ApiError::conflict(
+                    "顧客候補をすべて確認できません。もう一度お試しください。",
+                ));
+            }
+            matches.extend(candidates.into_iter().filter(|candidate| {
+                contact.matches(&candidate.customer) && seen.insert(candidate.customer.id.clone())
+            }));
+            if !has_more {
+                break;
+            }
+            if page + 1 == MAX_PAGES {
+                return Err(ApiError::conflict(
+                    "顧客候補が多すぎるため、確認できません。別の情報で検索してください。",
+                ));
+            }
         }
     }
-    Err(ApiError::conflict(
-        "顧客候補が多すぎるため、確認できません。別の連絡先で検索してください。",
-    ))
+    Ok(matches)
 }
 
 pub async fn lookup_reception_customer(
@@ -165,30 +267,16 @@ pub async fn lookup_reception_customer(
             "愛犬の名前または会員番号を100文字以内で入力してください。",
         ));
     }
-    let value = input.contact.trim();
-    let email = value.to_lowercase();
-    let contact = if value.contains('@') {
-        if value.chars().count() > receptions::MAX_EMAIL_LEN || !receptions::is_email_like(value) {
-            return Err(ApiError::bad_request(
-                "メールアドレスをすべて入力してください。",
-            ));
-        }
-        ExactContact::Email(&email)
-    } else {
-        let digits = db::phone_key(value);
-        if !crate::limits::LIMITS
-            .phone_digits
-            .contains(digits.len() as i64)
-            || !value
-                .chars()
-                .all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '-' | '(' | ')'))
-        {
-            return Err(ApiError::bad_request(
-                "市外局番から電話番号をすべて入力してください。",
-            ));
-        }
-        ExactContact::Phone(digits)
-    };
+    let contact = match (
+        input.contact.as_deref().map(str::trim),
+        input.name_kana.as_deref().map(str::trim),
+    ) {
+        (Some(value), None) if value.contains('@') => ExactContact::email(value),
+        (Some(value), None) => ExactContact::phone(value),
+        (None, Some(value)) if input.membership.is_none() => ExactContact::name_kana(value),
+        _ => Err("検索する項目を1つ入力してください。"),
+    }
+    .map_err(ApiError::bad_request)?;
     let customers = exact_contact_candidates(&state, credentials.as_field(), contact).await?;
     let mut candidates = Vec::with_capacity(customers.len());
     for profile in customers {

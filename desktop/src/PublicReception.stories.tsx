@@ -37,7 +37,7 @@ type Story = StoryObj<typeof meta>
 export const Entry: Story = { name: '初回・再来店の入口' }
 
 export const CertificateFirst: Story = {
-  name: '接種証明書を先に読み取る',
+  name: '混合ワクチンの接種証明書を先に読み取る',
   args: {
     form: {
       ...demoForm,
@@ -49,6 +49,7 @@ export const CertificateFirst: Story = {
       },
     },
     onScanCertificate: async () => readCertificateDetails([
+      '犬 の 混合 ワク チン 接種 証 明 書',
       '飼い 主 氏 名 架空 花子',
       '飼い 主 の 生年 月 日 1986 年 7 月 14 日',
       '犬 名 モカ',
@@ -60,7 +61,7 @@ export const CertificateFirst: Story = {
     await userEvent.click(canvas.getByText('愛犬 1頭', { exact: true }))
     await userEvent.click(canvas.getByRole('button', { name: '次へ進む' }))
     await expect(canvas.getByRole('listitem', { current: 'step' })).toHaveTextContent('お客さま')
-    const certificate = canvas.getByRole('region', { name: '接種証明書から入力する' })
+    const certificate = canvas.getByRole('region', { name: '混合ワクチンの接種証明書から入力する' })
     const ownerName = canvas.getByRole('textbox', { name: /^お名前/ })
     const card = ownerName.closest('form')
     if (!card) throw new Error('Missing reception form')
@@ -70,7 +71,7 @@ export const CertificateFirst: Story = {
     const input = canvasElement.querySelector<HTMLInputElement>('input[type=file]')
     if (!input) throw new Error('Missing certificate file input')
     await expect(ownerName).toHaveValue('')
-    await userEvent.upload(input, new File(['sample'], 'rabies-certificate.jpg', { type: 'image/jpeg' }))
+    await userEvent.upload(input, new File(['sample'], 'combination-vaccine-certificate.jpg', { type: 'image/jpeg' }))
     await expect(await canvas.findByText(/読み取った項目を自動入力しました/)).toBeVisible()
     await expect(ownerName).toHaveValue('架空 花子')
     await expect(canvas.getByLabelText('生年月日', { exact: true })).toHaveValue('1986-07-14')
@@ -101,7 +102,14 @@ export const ReturningGuest: Story = {
     await userEvent.click(canvas.getByRole('radio', { name: '以前利用したことがある' }))
     await userEvent.click(canvas.getByText('愛犬 1頭', { exact: true }))
     await userEvent.click(canvas.getByRole('button', { name: /次へ進む/ }))
-    await expect(canvas.getByText(/前回登録した電話番号/)).toBeVisible()
+    await expect(canvas.getByText(/前回登録した情報を1つ/)).toBeVisible()
+    await userEvent.click(canvas.getByRole('radio', { name: 'メールアドレス' }))
+    await expect(canvas.getByRole('textbox', { name: 'メールアドレス' })).toBeVisible()
+    await userEvent.click(canvas.getByRole('radio', { name: 'お名前のフリガナ' }))
+    const kana = canvas.getByRole('textbox', { name: 'お名前のフリガナ' })
+    await userEvent.type(kana, 'ヤマダ ハナコ')
+    await expect(kana).toHaveValue('ヤマダ ハナコ')
+    await expect(canvas.getAllByRole('textbox')).toHaveLength(1)
   },
 }
 

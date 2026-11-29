@@ -260,6 +260,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
   const selectedCustomerId = preview ? linkedPreviewCustomerId || preview.reception?.confirmedCustomerId : returningCustomer?.customerId
   const receptionCustomerId = selectedCustomerId || confirmedCustomerId
   const staffHandoff = Boolean(preview?.returningVisit && !staff)
+  const returningLookupPending = Boolean(preview?.returningVisit && !preview.owner.name && !linkedPreviewCustomerId)
 
   // 入力を直しに戻っても、連絡先が変わらなければ会員と愛犬の照合結果を使う。
   useEffect(() => {
@@ -733,7 +734,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
   }, [preview, confirmedCustomerId, memberDetails?.id, membershipConfirmationEnabled])
 
   const confirmCode = async () => {
-    if (!preview || staffHandoff || reducingDogs || !fieldConsentsComplete || !limits) return
+    if (!preview || staffHandoff || returningLookupPending || reducingDogs || !fieldConsentsComplete || !limits) return
     if (readingPhotos.size > 0) { setCodeError(t('写真の読み取りが終わるまでお待ちください。', 'Wait for the photo scan to finish.')); return }
     if (!credentialUpdatesValid) { setCodeError(t('更新する証明書の情報を確認してください。', 'Review the information for the certificate you are updating.')); return }
     if (!newCredentialsValid) { setCodeError(t('証明書の有効期限を入力してください。写真から読み取った場合は、日付の確認も必要です。', 'Enter the certificate expiry date. If you scanned a photo, confirm the date as well.')); return }
@@ -912,8 +913,10 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
               {t('受付コード ', 'Check-in code ')}<strong>{preview.code}</strong>{t(' の内容です。お間違いがなければ受付してください。', '. Review your details before checking in.')}
             </p>
             <dl className="code-review-fields">
-              <div><dt>{t('お名前', 'Name')}</dt><dd>{preview.owner.name}<small>{preview.owner.nameKana}</small></dd></div>
-              <div><dt>{t('電話番号', 'Phone number')}</dt><dd>{preview.owner.phone}</dd></div>
+              {preview.owner.name && <div><dt>{t('お名前', 'Name')}</dt><dd>{preview.owner.name}<small>{preview.owner.nameKana}</small></dd></div>}
+              {!preview.owner.name && preview.owner.nameKana && <div><dt>{t('フリガナ', 'Name in kana')}</dt><dd>{preview.owner.nameKana}</dd></div>}
+              {preview.owner.phone && <div><dt>{t('電話番号', 'Phone number')}</dt><dd>{preview.owner.phone}</dd></div>}
+              {!preview.owner.name && preview.owner.email && <div><dt>{t('メールアドレス', 'Email address')}</dt><dd>{preview.owner.email}</dd></div>}
               {addressSummary && <div><dt>{t('住所', 'Address')}</dt><dd>{addressSummary}</dd></div>}
               <div><dt>{t('ご利用コース', 'Admission pass')}</dt><dd>{t('愛犬 ', '')}{receptionDogCount(dogCount ?? preview.dogCount, locale)} / {amount(dogCount !== preview.dogCount && course ? course.amount : preview.totalAmount)}</dd></div>
               <div>
@@ -944,7 +947,8 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
                   setFieldConsents({})
                 }}>お客さまを選び直す</button>
               </div>
-              : <ReturningCustomerLookup initialContact={preview.owner.phone || preview.owner.email || ''} onSelect={candidate => {
+              : <ReturningCustomerLookup key={preview.code} initialContact={preview.owner.phone || preview.owner.email || ''}
+                initialNameKana={preview.owner.phone || preview.owner.email ? '' : preview.owner.nameKana} onSelect={candidate => {
                 setLinkedPreviewCustomerId(candidate.customerId)
                 setOwner({
                   ...candidate.owner,
@@ -990,7 +994,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
           {preview ? t('やめる', 'Cancel') : t('はじめの画面へ戻る', 'Back to start')}
         </button>
         {preview && !staffHandoff ? (
-          <button type="button" className="primary-button" onClick={() => void confirmCode()} disabled={codeBusy || reducingDogs || memberLookupPending || !fieldConsentsComplete}>
+          <button type="button" className="primary-button" onClick={() => void confirmCode()} disabled={codeBusy || returningLookupPending || reducingDogs || memberLookupPending || !fieldConsentsComplete}>
             {codeBusy ? t('受付票を発行中…', 'Issuing your receipt…') : t('この内容で受付する', 'Check in')}<span aria-hidden="true">→</span>
           </button>
         ) : (

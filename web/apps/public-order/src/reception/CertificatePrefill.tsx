@@ -3,7 +3,7 @@ import { receptionTranslator, type ReceptionLocale } from '../../../../../shared
 import type { CertificateDetails } from './certificate-details'
 import type { CertificatePrefillResult, DogForm } from './form'
 
-type ScanStatus = 'idle' | 'reading' | 'invalidFile' | 'failed' | 'completed'
+type ScanStatus = 'idle' | 'reading' | 'invalidFile' | 'failed' | 'wrongCertificate' | 'completed'
 
 const MAX_PHOTO_BYTES = 15 * 1024 * 1024
 
@@ -33,6 +33,10 @@ export function CertificatePrefill({ dogs, locale, result, readPhoto, onRead }: 
       const details = await readPhoto(file)
       // Leaving the step or choosing a different number of dogs replaces this input.
       if (input.current !== fileInput) return
+      if (details.rabiesOnly) {
+        setScan('wrongCertificate')
+        return
+      }
       onRead(dogIndex, details)
       setScan('completed')
     } catch {
@@ -55,10 +59,10 @@ export function CertificatePrefill({ dogs, locale, result, readPhoto, onRead }: 
   return (
     <section className="rc-certificate" aria-labelledby="rc-certificate-title">
       <div className="rc-certificate-intro">
-        <h2 id="rc-certificate-title">{t('接種証明書から入力する', 'Fill in details from a vaccination certificate')}</h2>
+        <h2 id="rc-certificate-title">{t('混合ワクチンの接種証明書から入力する', 'Fill in details from a combination vaccine certificate')}</h2>
         <p>{t(
-          '狂犬病・混合ワクチンの証明書から、名前や生年月日、犬種、性別を空欄に自動入力します。',
-          'Fill in blank fields with names, birth dates, breed and sex from a rabies or combination vaccine certificate.',
+          '写真を読み取り、名前や生年月日、犬種、性別を空欄に自動入力します。',
+          'The photo can fill in blank fields for names, birth dates, breed and sex.',
         )}</p>
       </div>
       <div className="rc-certificate-controls">
@@ -83,6 +87,7 @@ export function CertificatePrefill({ dogs, locale, result, readPhoto, onRead }: 
       {scan === 'reading' && <p role="status">{t('写真を読み取り中…', 'Reading the photo…')}</p>}
       {scan === 'invalidFile' && <p role="alert">{t('15 MB以下の画像を選んでください。', 'Choose an image up to 15 MB.')}</p>}
       {scan === 'failed' && <p role="alert">{t('写真を読み取れませんでした。別の画像を選ぶか、手入力してください。', 'Could not read the photo. Choose another image or enter the details by hand.')}</p>}
+      {scan === 'wrongCertificate' && <p role="alert">{t('混合ワクチンの接種証明書の写真を選んでください。', 'Choose a photo of the combination vaccine certificate.')}</p>}
       {scan === 'completed' && result && <>
         {result.nameMismatch && <p role="status">{t('証明書と入力欄で名前が異なる項目をご確認ください。', 'Check the fields whose names differ from the certificate.')}</p>}
         {applied.length > 0 ? <>
