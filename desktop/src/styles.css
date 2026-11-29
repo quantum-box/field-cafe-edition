@@ -1788,6 +1788,7 @@ button { border-radius: 0; }
 }
 
 .credential-card > label { display: grid; gap: 8px; }
+.credential-type-choice { display: grid; gap: 8px; }
 .credential-card > label:has(input[type="checkbox"]) { display: flex; align-items: center; }
 .credential-photo { display: grid; gap: 16px; }
 .credential-photo-pick { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 150px; padding: 24px; background: #f2f7f4; border: 2px dashed #8ca99a; border-radius: 12px; cursor: pointer; color: #244c3a; }
@@ -1806,6 +1807,12 @@ button { border-radius: 0; }
 .credential-reading-issue { display: grid; gap: 6px; overflow-wrap: anywhere; }
 .credential-reading-issue > strong { display: flex; align-items: center; gap: 8px; }
 .credential-reading-issue > p { margin: 0; }
+.credential-prefill { margin-block-end: 20px; }
+.credential-prefill > p { margin: 8px 0 0; }
+.certificate-prefill-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); gap: 12px; margin: 0; }
+.certificate-prefill-values dt { color: #526665; font-size: 14px; }
+.certificate-prefill-values dd { margin: 4px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.certificate-prefill-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 @media (max-width: 600px) {
   .credential-section { padding: 16px; }
   .credential-card { padding: 12px; }

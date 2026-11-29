@@ -648,14 +648,16 @@ impl FieldClient {
         credentials: FieldCredentials<'_>,
         photo: Vec<u8>,
         content_type: &str,
+        include_details: bool,
     ) -> Result<crate::credential_photo::CredentialDates, FieldError> {
         let file = reqwest::multipart::Part::bytes(photo)
             .file_name("certificate.jpg")
             .mime_str(content_type)
             .map_err(|error| FieldError::BadRequest(error.to_string()))?;
-        let form = reqwest::multipart::Form::new()
-            .part("file", file)
-            .text("schema", crate::credential_photo::ocr_schema().to_string());
+        let form = reqwest::multipart::Form::new().part("file", file).text(
+            "schema",
+            json!(crate::credential_photo::ocr_schema(include_details)).to_string(),
+        );
         let request = self
             .authorized(
                 Method::POST,

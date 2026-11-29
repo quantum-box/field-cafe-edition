@@ -866,7 +866,18 @@ export interface CredentialDates {
   issuedOn: string | null
   expiresOn: string | null
   expiryAbsent: boolean
+  vaccineType?: VaccineCertificateType
+  details?: CertificateDetails
   issue?: CredentialReadingIssue
+}
+
+export type VaccineCertificateType = 'rabies' | 'combination_vaccination'
+
+export interface CertificateDetails {
+  ownerName?: string
+  ownerBirthDate?: string
+  dogName?: string
+  dogBirthDate?: string
 }
 
 export interface CredentialReadingIssue {
@@ -875,8 +886,8 @@ export interface CredentialReadingIssue {
   reasonEn?: string | null
 }
 
-export function extractCredentialDates(photo: Blob, signal?: AbortSignal): Promise<CredentialDates> {
-  return request('/v1/reception-credentials/extract', {
+export function extractCredentialDates(photo: Blob, signal?: AbortSignal, includeDetails = false): Promise<CredentialDates> {
+  return request(`/v1/reception-credentials/extract${includeDetails ? '?includeDetails=true' : ''}`, {
     method: 'POST',
     body: photo,
     headers: { 'Content-Type': photo.type || 'image/jpeg' },

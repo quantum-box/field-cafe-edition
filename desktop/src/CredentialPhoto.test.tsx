@@ -41,6 +41,16 @@ test('shows the actual expiry date when a scanned certificate has expired', asyn
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 
+test('keeps the dates blank when an update scans a different certificate type', async () => {
+  mockApi([[/\/v1\/reception-credentials\/extract$/, () => json({ issuedOn: '2026-11-09', expiresOn: '2027-11-09', expiryAbsent: false, vaccineType: 'combination_vaccination' })]])
+  const update = vi.fn()
+  render(<CredentialPhoto label="証明書" dates={{}} disabled={false} expectedType="rabies" onChange={update} onBusyChange={() => {}} />)
+  photograph()
+  expect(await screen.findByRole('alert')).toHaveTextContent('接種証明書の種類が登録内容と異なります')
+  expect(update).toHaveBeenCalledExactlyOnceWith({ issuedOn: null, expiresOn: null, expiryAbsent: false })
+  expect(screen.getByRole('button', { name: '証明書の有効期限' })).toHaveTextContent('日付を選択')
+})
+
 test('shows the anniversary rule only for a missing expiry', async () => {
   mockApi([[/\/v1\/reception-credentials\/extract$/, () => json({ issuedOn: '2024-02-29', expiresOn: '2025-02-28', expiryAbsent: true })]])
   render(<Harness />)
