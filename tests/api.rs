@@ -1289,6 +1289,76 @@ async fn returning_guest_lookup_requires_exact_contact_and_keeps_shared_numbers_
 }
 
 #[tokio::test]
+async fn returning_guest_lookup_finds_owners_by_exact_dog_name_alone() {
+    let app = test_app!("returning_guest_dog_lookup");
+    let path = "/v1/receptions/customer-lookup";
+    let mut latte = reception("090-5555-0101", 2);
+    latte["dogs"][1]["name"] = json!("ラテ");
+    latte["owner"]["address"] = json!({
+        "postalCode": "1000001", "state": "東京都", "city": "千代田区", "address1": "千代田1"
+    });
+    let (status, first) = app.post_reception(&latte).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let mut other = reception("090-5555-0102", 1);
+    other["owner"]["name"] = json!("佐藤 次郎");
+    other["owner"]["email"] = json!("jiro@example.com");
+    other["dogs"][0]["name"] = json!("ラテ");
+    let (status, second) = app.post_reception(&other).await;
+    assert_eq!(status, StatusCode::CREATED, "{second}");
+    let mut partial = reception("090-5555-0103", 1);
+    partial["owner"]["name"] = json!("鈴木 三郎");
+    partial["owner"]["email"] = json!("saburo@example.com");
+    partial["dogs"][0]["name"] = json!("カフェラテ");
+    let (status, third) = app.post_reception(&partial).await;
+    assert_eq!(status, StatusCode::CREATED, "{third}");
+
+    let request = json!({ "dogName": " ラテ " });
+    assert_eq!(
+        app.post_anonymous(path, &request).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, candidates) = app.post(path, &request).await;
+    assert_eq!(status, StatusCode::OK, "{candidates}");
+    let candidates = candidates.as_array().unwrap();
+    let mut found: Vec<_> = candidates
+        .iter()
+        .map(|candidate| candidate["customerId"].clone())
+        .collect();
+    let mut expected = vec![
+        first["customer"]["customerId"].clone(),
+        second["customer"]["customerId"].clone(),
+    ];
+    found.sort_by_key(|id| id.to_string());
+    expected.sort_by_key(|id| id.to_string());
+    assert_eq!(found, expected);
+    let customer = candidates
+        .iter()
+        .find(|candidate| candidate["customerId"] == first["customer"]["customerId"])
+        .unwrap();
+    assert_eq!(customer["owner"]["address"]["postalCode"], "1000001");
+    assert_eq!(customer["dogs"].as_array().unwrap().len(), 2);
+    assert!(customer["lastVisitedAt"].is_string());
+
+    let (status, none) = app.post(path, &json!({ "dogName": "ラ" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(none, json!([]));
+    let (_, other_store) = app.post_as(OTHER_OPERATOR_ID, path, &request).await;
+    assert_eq!(other_store, json!([]));
+    for invalid in [
+        json!({ "dogName": "  " }),
+        json!({ "dogName": "ラテ", "contact": "090-5555-0101" }),
+        json!({ "dogName": "ラテ", "nameKana": "ヤマダ ハナコ" }),
+        json!({ "dogName": "ラテ", "membership": { "by": "memberNumber", "value": "1" } }),
+    ] {
+        assert_eq!(
+            app.post(path, &invalid).await.0,
+            StatusCode::BAD_REQUEST,
+            "{invalid}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn member_lookup_matches_only_the_active_members_exact_dog_or_number() {
     let app = test_app!("reception_member_lookup");
     let path = "/v1/receptions/customer-lookup";

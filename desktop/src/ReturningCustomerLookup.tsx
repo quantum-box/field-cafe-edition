@@ -6,6 +6,7 @@ import { formatDateTime } from './format'
 const METHODS = [
   { value: 'contact', label: '連絡先のみ' },
   { value: 'nameKana', label: 'フリガナのみ' },
+  { value: 'dogNameOnly', label: '愛犬の名前のみ' },
   { value: 'dogName', label: '愛犬の名前で会員照合' },
   { value: 'memberNumber', label: '会員番号で会員照合' },
 ] as const
@@ -17,7 +18,8 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '',
 }) {
   const [contact, setContact] = useState(initialContact)
   const [nameKana, setNameKana] = useState(initialNameKana)
-  const [method, setMethod] = useState<'contact' | 'nameKana' | MembershipMatch['by']>(initialNameKana ? 'nameKana' : 'contact')
+  const [dogName, setDogName] = useState('')
+  const [method, setMethod] = useState<'contact' | 'nameKana' | 'dogNameOnly' | MembershipMatch['by']>(initialNameKana ? 'nameKana' : 'contact')
   const [verification, setVerification] = useState('')
   const [results, setResults] = useState<ReturningCustomer[] | null>(null)
   const [pending, setPending] = useState(false)
@@ -26,9 +28,16 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '',
   useEffect(() => () => activeRequest.current?.abort(), [])
 
   const kanaLookup = method === 'nameKana'
+  const dogLookup = method === 'dogNameOnly'
+  // 連絡先・フリガナ・愛犬の名前は、選んだ照合方法の1つだけを入力する。
+  const primary = dogLookup
+    ? { label: '愛犬の名前', value: dogName, set: setDogName, maxLength: 60 }
+    : kanaLookup
+      ? { label: 'お名前のフリガナ', value: nameKana, set: setNameKana, maxLength: 100 }
+      : { label: '電話番号またはメールアドレス', value: contact, set: setContact, maxLength: 254 }
   const isMemberMatch = method === 'dogName' || method === 'memberNumber'
   const verificationLabel = method === 'dogName' ? '愛犬の名前' : '会員番号'
-  const canSearch = !pending && Boolean((kanaLookup ? nameKana : contact).trim() && (!isMemberMatch || verification.trim()))
+  const canSearch = !pending && Boolean(primary.value.trim() && (!isMemberMatch || verification.trim()))
   const resetResults = () => {
     activeRequest.current?.abort()
     setResults(null)
@@ -45,7 +54,7 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '',
     setError('')
     setPending(true)
     try {
-      const customers = await lookupReceptionCustomer(kanaLookup ? { nameKana: nameKana.trim() } : {
+      const customers = await lookupReceptionCustomer(dogLookup ? { dogName: dogName.trim() } : kanaLookup ? { nameKana: nameKana.trim() } : {
         contact: contact.trim(),
         ...(isMemberMatch ? { membership: { by: method, value: verification.trim() } } : {}),
       }, controller.signal)
@@ -73,9 +82,9 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '',
         resetResults()
       }} />
       <div className={`returning-customer-fields ${isMemberMatch ? 'is-member' : ''}`}>
-        <label>{kanaLookup ? 'お名前のフリガナ' : '電話番号またはメールアドレス'}
-          <input value={kanaLookup ? nameKana : contact} maxLength={kanaLookup ? 100 : 254} autoComplete="off" aria-describedby="returning-customer-help" onChange={event => {
-            (kanaLookup ? setNameKana : setContact)(event.target.value)
+        <label>{primary.label}
+          <input value={primary.value} maxLength={primary.maxLength} autoComplete="off" aria-describedby="returning-customer-help" onChange={event => {
+            primary.set(event.target.value)
             resetResults()
           }} />
         </label>
@@ -92,7 +101,8 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '',
     </div>
     <p id="returning-customer-help">{isMemberMatch
       ? `登録した連絡先と${verificationLabel}を入力してください。`
-      : kanaLookup ? '登録したお名前のフリガナをすべて入力してください。' : '登録した連絡先をすべて入力してください。'}</p>
+      : dogLookup ? '登録した愛犬の名前をすべて入力してください。'
+        : kanaLookup ? '登録したお名前のフリガナをすべて入力してください。' : '登録した連絡先をすべて入力してください。'}</p>
     {error && <p role="alert" className="staff-error">{error}</p>}
     <div role="status">
       {pending && (isMemberMatch ? '会員情報を照合しています…' : 'お客さまを検索しています…')}
