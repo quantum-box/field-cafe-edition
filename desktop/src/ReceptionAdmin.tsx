@@ -140,7 +140,7 @@ export default function ReceptionAdmin() {
     <div className="reception-admin-toolbar">
       <form onSubmit={event => { event.preventDefault(); setSearch(query.trim()); setCursor(null); setSelected(null) }}>
         <label>受付日<input type="date" value={date} onChange={event => { setDate(event.target.value); setCursor(null); setSelected(null) }} /></label>
-        <label>受付を検索<input value={query} placeholder="お名前・電話番号・受付番号" onChange={event => setQuery(event.target.value)} /></label>
+        <label>受付を検索<input value={query} placeholder="お名前・愛犬の名前・電話番号・受付番号" onChange={event => setQuery(event.target.value)} /></label>
         <button type="submit" className="refresh-button">検索</button>
       </form>
       <label className="reception-review-filter"><input type="checkbox" checked={pendingOnly} onChange={event => {

@@ -298,8 +298,15 @@ pub async fn list_receptions(
             .push(" ESCAPE '!' OR r.customer_phone LIKE ")
             .push_bind(pattern.clone())
             .push(" ESCAPE '!' OR r.reception_number LIKE ")
+            .push_bind(pattern.clone())
+            // 愛犬の名前でも探せる。受付に紐づく犬だけを見るので、店舗の外へは広がらない。
+            .push(
+                " ESCAPE '!' OR EXISTS (SELECT 1 FROM reception_dogs rd \
+                 JOIN dogs d ON d.id = rd.dog_id \
+                 WHERE rd.reception_id = r.id AND d.name LIKE ",
+            )
             .push_bind(pattern)
-            .push(" ESCAPE '!'");
+            .push(" ESCAPE '!')");
         if term.chars().all(|value| {
             value.is_ascii_digit() || value.is_whitespace() || matches!(value, '-' | '(' | ')')
         }) {
