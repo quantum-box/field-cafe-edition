@@ -31,7 +31,7 @@ use crate::{
 
 const MAX_NAME_LEN: usize = 100;
 pub(crate) const MAX_EMAIL_LEN: usize = 254;
-const MAX_DOG_TEXT_LEN: usize = 60;
+pub(crate) const MAX_DOG_TEXT_LEN: usize = 60;
 const SEXES: [&str; 2] = ["male", "female"];
 
 /// 受付番号の採番が他端末と競合したときの再試行回数。

@@ -70,6 +70,8 @@ pub struct SearchQuery {
 pub struct ReceptionCustomerLookup {
     contact: Option<String>,
     name_kana: Option<String>,
+    /// 愛犬の名前だけで探す。連絡先やフリガナとは併用しない。
+    dog_name: Option<String>,
     membership: Option<MembershipMatch>,
 }
 
@@ -254,6 +256,46 @@ pub(crate) async fn exact_contact_candidates(
     Ok(matches)
 }
 
+const LOOKUP_ONE_FIELD: &str = "検索する項目を1つ入力してください。";
+
+/// 愛犬の名前だけで探すときに Field へ問い合わせる飼い主の上限。
+const DOG_NAME_OWNER_LIMIT: usize = 20;
+
+/// 愛犬はこのアプリだけが持つので、名前から飼い主を引いてから Field の台帳を読む。
+/// 名前はすべて一致したものだけを返す（照合順序により、かなの種別と大文字小文字は区別しない）。
+async fn customers_by_dog_name(
+    state: &AppState,
+    credentials: &crate::gateway::CallerCredentials,
+    dog_name: &str,
+) -> Result<Vec<CustomerProfile>, ApiError> {
+    if dog_name.is_empty() || dog_name.chars().count() > receptions::MAX_DOG_TEXT_LEN {
+        return Err(ApiError::bad_request(
+            "愛犬の名前をすべて入力してください。",
+        ));
+    }
+    let owner_ids =
+        records::customers_for_dog_name(&state.pool, credentials.tenant_id(), dog_name).await?;
+    if owner_ids.len() > DOG_NAME_OWNER_LIMIT {
+        return Err(ApiError::conflict(
+            "同じ名前の愛犬が多すぎるため、確認できません。別の情報で検索してください。",
+        ));
+    }
+    let mut customers = Vec::with_capacity(owner_ids.len());
+    for customer_id in owner_ids {
+        match state
+            .field
+            .get_customer_profile(credentials.as_field(), &customer_id)
+            .await
+        {
+            Ok(profile) => customers.push(profile),
+            // Field の台帳から消えたお客さまは候補にしない。
+            Err(crate::field::FieldError::NotFound(_)) => {}
+            Err(other) => return Err(other.into()),
+        }
+    }
+    Ok(customers)
+}
+
 pub async fn lookup_reception_customer(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -267,17 +309,26 @@ pub async fn lookup_reception_customer(
             "愛犬の名前または会員番号を100文字以内で入力してください。",
         ));
     }
-    let contact = match (
+    let customers = match (
         input.contact.as_deref().map(str::trim),
         input.name_kana.as_deref().map(str::trim),
+        input.dog_name.as_deref().map(str::trim),
     ) {
-        (Some(value), None) if value.contains('@') => ExactContact::email(value),
-        (Some(value), None) => ExactContact::phone(value),
-        (None, Some(value)) if input.membership.is_none() => ExactContact::name_kana(value),
-        _ => Err("検索する項目を1つ入力してください。"),
-    }
-    .map_err(ApiError::bad_request)?;
-    let customers = exact_contact_candidates(&state, credentials.as_field(), contact).await?;
+        (None, None, Some(dog_name)) if input.membership.is_none() => {
+            customers_by_dog_name(&state, &credentials, dog_name).await?
+        }
+        (contact, name_kana, None) => {
+            let contact = match (contact, name_kana) {
+                (Some(value), None) if value.contains('@') => ExactContact::email(value),
+                (Some(value), None) => ExactContact::phone(value),
+                (None, Some(value)) if input.membership.is_none() => ExactContact::name_kana(value),
+                _ => Err(LOOKUP_ONE_FIELD),
+            }
+            .map_err(ApiError::bad_request)?;
+            exact_contact_candidates(&state, credentials.as_field(), contact).await?
+        }
+        _ => return Err(ApiError::bad_request(LOOKUP_ONE_FIELD)),
+    };
     let mut candidates = Vec::with_capacity(customers.len());
     for profile in customers {
         let membership_plan = if let Some(criteria) = &input.membership {

@@ -459,6 +459,16 @@ impl FieldClient {
         self.request(Method::GET, &path, credentials, None).await
     }
 
+    /// 受付の入力に写す住所・生年月日・性別まで含めて読む。
+    pub async fn get_customer_profile(
+        &self,
+        credentials: FieldCredentials<'_>,
+        customer_id: &str,
+    ) -> Result<CustomerProfile, FieldError> {
+        let path = format!("{CUSTOMERS_PATH}/{customer_id}");
+        self.request(Method::GET, &path, credentials, None).await
+    }
+
     pub async fn create_customer(
         &self,
         credentials: FieldCredentials<'_>,

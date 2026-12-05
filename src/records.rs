@@ -187,6 +187,22 @@ pub async fn dogs_for_customers(
         .collect())
 }
 
+/// 愛犬の名前がすべて一致する飼い主を返す。上限を超えたことが分かるよう、1件多く読む。
+pub async fn customers_for_dog_name(
+    pool: &Db,
+    tenant_id: &str,
+    dog_name: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT field_customer_id FROM dogs
+         WHERE tenant_id = ? AND name = ? ORDER BY field_customer_id LIMIT 21",
+    )
+    .bind(tenant_id)
+    .bind(dog_name)
+    .fetch_all(pool)
+    .await
+}
+
 /// 顧客ごとに Cafe で発行した受付票の件数、最終日時、料金を集計する。
 #[derive(Debug, Clone, Default, FromRow)]
 pub struct VisitStats {
