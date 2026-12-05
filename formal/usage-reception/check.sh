@@ -8,7 +8,7 @@ cp UsageReception.tla UsageReception.cfg "$scratch"
 cd "$scratch"
 jar="$scratch/tla2tools.jar"
 curl --fail --silent --show-error --location --max-time 60 --output "$jar" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
-printf '%s  %s\n' 'df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469' "$jar" | shasum --algorithm 256 --check
+printf '%s  %s\n' '05d7411488abe0abaa2a9f6c8cbb2a1cfa5003e25775b3b8e4c80999bb32f63e' "$jar" | shasum --algorithm 256 --check
 
 run_tlc() {
     perl -e 'alarm shift; exec @ARGV' 60 java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \

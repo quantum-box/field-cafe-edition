@@ -1610,6 +1610,23 @@ async fn receipt_search_and_keyset_pagination_are_scoped_to_the_store() {
         .get_as(OTHER_OPERATOR_ID, "/v1/receptions?query=1011")
         .await;
     assert!(other_store["receptions"].as_array().unwrap().is_empty());
+
+    let mut with_named_dog = reception("090-8888-1014", 2);
+    with_named_dog["dogs"][1]["name"] = json!("ラテ");
+    let (_, fourth) = app.post_reception(&with_named_dog).await;
+    assert!(fourth["receptionId"].is_number(), "{fourth}");
+    let (_, by_dog) = app.get("/v1/receptions?query=ラテ").await;
+    assert_eq!(by_dog["receptions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        by_dog["receptions"][0]["receptionId"],
+        fourth["receptionId"]
+    );
+    let (_, shared_dog_name) = app.get("/v1/receptions?query=モカ").await;
+    assert_eq!(shared_dog_name["receptions"].as_array().unwrap().len(), 4);
+    let (_, other_store_dog) = app
+        .get_as(OTHER_OPERATOR_ID, "/v1/receptions?query=ラテ")
+        .await;
+    assert!(other_store_dog["receptions"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]
