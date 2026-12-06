@@ -1893,6 +1893,13 @@ button { border-radius: 0; }
 .returning-customer-form input { width: 100%; }
 .returning-customer-form .primary-button { min-width: 0; min-height: 44px; justify-content: center; }
 .returning-customer-results li > div { min-width: 0; overflow-wrap: anywhere; }
+.member-number-form { display: grid; grid-template-columns: repeat(3, minmax(0, 160px)) minmax(0, 320px) auto; align-items: end; justify-content: start; gap: 12px; }
+.member-number-form input { width: 100%; }
+.member-number-form .primary-button { min-height: 44px; justify-content: center; }
+@media (max-width: 900px) {
+  .member-number-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .member-number-form .member-number-note, .member-number-form .primary-button { grid-column: 1 / -1; }
+}
 @media (max-width: 560px) {
   .returning-customer-fields, .returning-customer-fields.is-member { grid-template-columns: minmax(0, 1fr); justify-content: stretch; }
 }

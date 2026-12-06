@@ -1139,6 +1139,72 @@ async fn stores_the_reception_so_it_can_be_read_back() {
     );
 }
 
+// ── 会員ナンバーだけの受付 ────────────────────────────────────────────
+
+#[tokio::test]
+async fn member_number_reception_needs_no_guest_fields_and_reuses_the_member() {
+    let app = test_app!("member_number_reception");
+    let payload = json!({
+        "requestKey": "paper-1", "memberNumber": " 1180 ", "cardNumber": "14",
+        "dogCount": 2, "note": "ミルク",
+    });
+
+    let (status, first) = app.post("/v1/receptions/member-number", &payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    assert_eq!(first["receptionNumber"], "RCP-0001");
+    assert_eq!(first["dogCount"], 2);
+    assert_eq!(first["totalAmount"], 0);
+    assert_eq!(first["customer"]["name"], "会員No.1180");
+    assert_eq!(first["dogs"].as_array().unwrap().len(), 0);
+
+    // 同じ鍵の再送は同じ受付を返し、顧客も来場受付も増やさない。
+    let (status, again) = app.post("/v1/receptions/member-number", &payload).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(again["receptionId"], first["receptionId"]);
+
+    // 11800 番は 1180 番と別の会員。1180 番の2回目は同じ顧客にまとまる。
+    let (_, other) = app
+        .post(
+            "/v1/receptions/member-number",
+            &json!({"requestKey": "paper-2", "memberNumber": "11800", "dogCount": 1}),
+        )
+        .await;
+    let (_, second) = app
+        .post(
+            "/v1/receptions/member-number",
+            &json!({"requestKey": "paper-3", "memberNumber": "1180", "dogCount": 1}),
+        )
+        .await;
+    assert_ne!(
+        other["customer"]["customerId"],
+        first["customer"]["customerId"]
+    );
+    assert_eq!(
+        second["customer"]["customerId"],
+        first["customer"]["customerId"]
+    );
+    assert_eq!(app.field.all().len(), 2);
+
+    let usage = app.field.usage_requests.lock().unwrap().clone();
+    assert_eq!(usage.len(), 3);
+    assert_eq!(usage[0]["subjectIds"], json!([]));
+    assert_eq!(
+        usage[0]["note"],
+        "Field Cafe 受付番号 RCP-0001 / カードNo.14 / 2頭 / ミルク"
+    );
+
+    let (_, list) = app.get("/v1/receptions").await;
+    assert_eq!(list["receptions"].as_array().unwrap().len(), 3);
+
+    let (status, _) = app
+        .post(
+            "/v1/receptions/member-number",
+            &json!({"requestKey": "paper-4", "memberNumber": " ", "dogCount": 1}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 // ── Field の顧客台帳との突き合わせ ──────────────────────────────────────
 
 #[tokio::test]

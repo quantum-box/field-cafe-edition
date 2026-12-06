@@ -460,6 +460,19 @@ export function lookupReceptionCustomer(input: { contact: string; membership?: M
   })
 }
 
+/** 会員ナンバーだけの受付（スタッフ用）。お客さま向けの必須項目は聞かない。 */
+export interface MemberNumberReceptionInput {
+  requestKey: string
+  memberNumber: string
+  cardNumber?: string
+  dogCount: number
+  note?: string
+}
+
+export function createMemberNumberReception(input: MemberNumberReceptionInput): Promise<CreateReceptionResponse> {
+  return request('/v1/receptions/member-number', { method: 'POST', body: JSON.stringify(input) })
+}
+
 export function fetchDashboard(signal?: AbortSignal): Promise<DashboardResponse> {
   return request<DashboardResponse>('/v1/dashboard', { signal })
 }
