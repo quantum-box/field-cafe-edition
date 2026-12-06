@@ -425,6 +425,21 @@ export async function fetchReceptionPage(params: { limit?: number; date?: string
   return request(withQuery('/v1/receptions', params), { signal })
 }
 
+/** Field の画面で直接登録され、Cafe の受付票がない利用受付。 */
+export interface FieldDirectReception {
+  usageReceptionId: string
+  receivedAt: string
+  customerId: string | null
+  customerName: string
+  dogNames: string[]
+  note: string | null
+}
+
+export async function fetchFieldDirectReceptions(date: string, signal?: AbortSignal): Promise<FieldDirectReception[]> {
+  const body = await request<{ receptions: FieldDirectReception[] }>(withQuery('/v1/receptions/field-direct', { date }), { signal })
+  return body.receptions
+}
+
 export interface OrderCustomerAssignment { customerId: string | null; version: number }
 export interface OrderCustomerChange { id: number; requestKey: string; expectedVersion: number; resultVersion: number; previousCustomerId: string | null; customerId: string | null; actorId: string; changed: boolean; createdAt: string }
 export interface OrderCustomerHistory { items: OrderCustomerChange[]; hasMore: boolean }

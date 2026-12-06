@@ -20,6 +20,7 @@
 
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use reqwest::{header::AUTHORIZATION, Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -562,6 +563,44 @@ impl FieldClient {
         Ok(saved.id)
     }
 
+    /// 指定した期間に Field の台帳へ記録された利用受付。取消済みは含めない。
+    ///
+    /// Field の画面で直接登録した受付も返るので、このアプリの受付票と
+    /// 件数が食い違う理由を店頭で確かめられる。
+    pub(crate) async fn list_usage_receptions(
+        &self,
+        credentials: FieldCredentials<'_>,
+        received_from: DateTime<Utc>,
+        received_until: DateTime<Utc>,
+    ) -> Result<Vec<UsageReception>, FieldError> {
+        #[derive(Deserialize)]
+        struct Page {
+            items: Vec<UsageReception>,
+            total: usize,
+        }
+        const PAGE: usize = 100;
+        const MAX_PAGES: usize = 10;
+        let stamp = |at: DateTime<Utc>| at.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let mut receptions = Vec::new();
+        for page in 0..MAX_PAGES {
+            let path = format!(
+                "{USAGE_RECEPTIONS_PATH}?receivedFrom={}&receivedUntil={}&limit={PAGE}&offset={}",
+                stamp(received_from),
+                stamp(received_until),
+                page * PAGE,
+            );
+            let list: Page = self.request(Method::GET, &path, credentials, None).await?;
+            let fetched = list.items.len();
+            receptions.extend(list.items);
+            if fetched < PAGE || receptions.len() >= list.total {
+                return Ok(receptions);
+            }
+        }
+        Err(FieldError::Transport(
+            "Field の利用受付が多すぎるため、すべてを確認できません。".into(),
+        ))
+    }
+
     /// 店舗の公開プロフィール。認証を要らないので、事前受付の URL が指す店舗が
     /// 実在するかの確認と、屋号の取得に使う（ADR-0004）。
     ///
@@ -1028,6 +1067,28 @@ impl CartLineInput<'_> {
         }
         Value::Object(body)
     }
+}
+
+/// Field の台帳にある利用受付1件。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageReception {
+    pub id: String,
+    #[serde(default)]
+    pub customer_id: Option<String>,
+    #[serde(default)]
+    pub customer_name: Option<String>,
+    pub received_at: DateTime<Utc>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub subjects: Vec<UsageSubject>,
+}
+
+/// 利用受付の対象（このアプリでは愛犬）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct UsageSubject {
+    pub name: String,
 }
 
 #[derive(Debug, Deserialize)]

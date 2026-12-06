@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { fetchPreReceptions, fetchReceptionPage, recoverPreReception, type PreReceptionSummary, type ReceptionRecord, type ReturningCustomer } from './api'
+import { fetchFieldDirectReceptions, fetchPreReceptions, fetchReceptionPage, recoverPreReception, type FieldDirectReception, type PreReceptionSummary, type ReceptionRecord, type ReturningCustomer } from './api'
 import { formatDateTime, formatSex, formatYen } from './format'
 import MembershipSummary from './MembershipSummary'
 import Reception from './Reception'
@@ -30,6 +30,8 @@ export default function ReceptionAdmin() {
   const [pendingError, setPendingError] = useState<string | null>(null)
   const [recovering, setRecovering] = useState<string | null>(null)
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null)
+  const [fieldDirect, setFieldDirect] = useState<FieldDirectReception[]>([])
+  const [fieldDirectError, setFieldDirectError] = useState<string | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -78,6 +80,20 @@ export default function ReceptionAdmin() {
     return () => controller.abort()
   }, [refresh])
 
+  // Field の画面で直接登録された受付。Cafe の受付票がないので一覧とは別に見せる。
+  useEffect(() => {
+    const controller = new AbortController()
+    setFieldDirect([])
+    setFieldDirectError(null)
+    if (!date) return
+    fetchFieldDirectReceptions(date, controller.signal)
+      .then(items => { if (!controller.signal.aborted) setFieldDirect(items) })
+      .catch(cause => {
+        if (!controller.signal.aborted) setFieldDirectError(cause instanceof Error ? cause.message : 'Fieldで登録された受付を読み込めませんでした。')
+      })
+    return () => controller.abort()
+  }, [date, refresh])
+
   const reload = () => {
     setCursor(null)
     setRefresh(value => value + 1)
@@ -98,6 +114,8 @@ export default function ReceptionAdmin() {
   }
 
   const visibleRows = pendingOnly ? rows.filter(row => row.credentialReview !== null && (row.credentialReview.pending > 0 || row.credentialReview.total === 0)) : rows
+  const term = search.toLowerCase()
+  const visibleFieldDirect = pendingOnly ? [] : fieldDirect.filter(item => !term || [item.customerName, ...item.dogNames].some(value => value.toLowerCase().includes(term)))
   const unknownCount = new Set(rows.filter(row => row.credentialReview === null).map(row => row.customer.customerId)).size
 
   if (confirmingCode !== null) return <div className="reception-admin">
@@ -172,6 +190,14 @@ export default function ReceptionAdmin() {
           const last = rows.at(-1)
           if (last) setCursor({ beforeReceivedAt: last.receivedAt, beforeId: last.receptionId })
         }}>さらに読み込む</button>}
+        {fieldDirectError && <p role="alert" className="staff-error">{fieldDirectError}</p>}
+        {visibleFieldDirect.length > 0 && <section aria-labelledby="field-direct-title">
+          <h3 id="field-direct-title">Fieldで直接登録された受付</h3>
+          <p>Fieldの画面で登録された受付です。Cafeの受付票がないため、証明書の確認や飲食割引券は使えません。</p>
+          <ul className="reception-admin-pending-list">{visibleFieldDirect.map(item => <li key={item.usageReceptionId}>
+            <div><strong>{item.customerName || 'お名前未登録'}</strong><span>{formatDateTime(item.receivedAt)}{item.dogNames.length > 0 && ` · ${item.dogNames.join('・')} · ${item.dogNames.length}頭`}</span></div>
+          </li>)}</ul>
+        </section>}
       </section>
       <section className="record-panel reception-admin-detail" aria-labelledby="reception-detail-title">
         <h2 id="reception-detail-title">受付内容の確認</h2>
