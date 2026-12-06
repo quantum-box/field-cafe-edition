@@ -171,6 +171,7 @@ test('shows receptions registered directly in Field under the Cafe receipts', as
 
   fireEvent.click(screen.getByLabelText('スタッフ確認待ちのみ'))
   await waitFor(() => expect(screen.queryByRole('heading', { name: 'Fieldで直接登録された受付' })).not.toBeInTheDocument())
+})
 
 test('records a member by number alone without asking for the guest fields', async () => {
   selectStore({ id: 'tn_test', name: 'テスト店舗' })
