@@ -373,6 +373,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
 
           {currentStep === 1 && returningVisit && (
             <div className="rc-fields">
+              {certificatePrefill}
               <ChoiceSelect label={t('検索に使う情報', 'Search field')} value={returnLookupBy} options={lookupOptions.map(option => ({ ...option }))}
                 onChange={value => {
                   const option = lookupOptions.find(choice => choice.value === value)
@@ -442,7 +443,6 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
 
           {currentStep === 2 && (
             <div className="rc-dogs">
-              {returningVisit && certificatePrefill}
               {dogs.map((dog, index) => (
                 <fieldset className="rc-dog" key={index}>
                   <legend><span>Dog</span>{String(index + 1).padStart(2, '0')}</legend>
