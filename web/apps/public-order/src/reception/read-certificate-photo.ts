@@ -4,6 +4,10 @@ import { readCertificateDetails, type CertificateDetails } from './certificate-d
 
 const MAX_IMAGE_SIDE = 2400
 const OCR_TIMEOUT_MS = 60_000
+const READ_FIELDS = [
+  'ownerName', 'ownerNameKana', 'ownerBirthDate', 'ownerPhone', 'ownerAddress',
+  'dogName', 'dogBirthDate', 'dogBreed', 'dogSex',
+] as const satisfies readonly (keyof CertificateDetails)[]
 
 async function prepareImage(file: File): Promise<Blob> {
   const bitmap = await createImageBitmap(file)
@@ -55,7 +59,7 @@ export async function readCertificatePhoto(file: File): Promise<CertificateDetai
       const { data } = await worker.recognize(image)
       if (finished) return
       primary = readCertificateDetails(data.text)
-      if (primary.rabiesOnly || (primary.dogBreed && primary.dogSex) || !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(data.text)) return primary
+      if (primary.rabiesOnly || READ_FIELDS.every(key => primary?.[key]) || !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(data.text)) return primary
 
       // Mixed-language recognition can mistake short Japanese labels for
       // Latin letters, such as 犬種 for RE. Keep the first pass's fields.
@@ -64,7 +68,9 @@ export async function readCertificatePhoto(file: File): Promise<CertificateDetai
       const japanese = readCertificateDetails((await worker.recognize(image)).data.text)
       if (japanese.rabiesOnly) return japanese
       if (!matchesCertificateName(primary.dogName ?? '', japanese.dogName)) return primary
-      return { ...primary, dogBreed: primary.dogBreed ?? japanese.dogBreed, dogSex: primary.dogSex ?? japanese.dogSex }
+      const merged: CertificateDetails = { ...primary }
+      for (const key of READ_FIELDS) if (!merged[key] && japanese[key]) Object.assign(merged, { [key]: japanese[key] })
+      return merged
     })
     return await Promise.race([failure, reading]) ?? {}
   } catch (error) {

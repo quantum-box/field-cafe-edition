@@ -46,6 +46,37 @@ describe('extracting details from public reception scans', () => {
     expect(readCertificateDetails('犬 名 モカ\nRE 柴犬 性 別 メス')).toEqual({ dogName: 'モカ', dogSex: 'female' })
   })
 
+  it('reads the owner’s address, phone and kana without taking the clinic’s', () => {
+    expect(readCertificateDetails([
+      '混合 ワクチン 接種 証明 書',
+      '飼い主',
+      'フリガナ カソウ ハナコ',
+      '氏名 架空 花子 電話 ０９０ー１２３４ー５６７８',
+      '住所 〒150-0041',
+      '東 京 都 渋 谷 区 神 南 1 - 2 - 3 サンプルマンション101',
+      '愛犬',
+      '名前 モカ',
+      '犬種 柴犬',
+      '動物病院 サンプル動物病院',
+      '住所 〒100-0001 東京都千代田区千代田1-1',
+      'TEL 03-1234-5678',
+    ].join('\n'))).toEqual({
+      ownerName: '架空 花子', ownerNameKana: 'カソウ ハナコ', ownerPhone: '090-1234-5678',
+      ownerAddress: { postalCode: '150-0041', state: '東京都', city: '渋谷区', address1: '神南1-2-3', address2: 'サンプルマンション101' },
+      dogName: 'モカ', dogBreed: '柴犬',
+    })
+  })
+
+  it('splits wards, counties and labeled lines in one row', () => {
+    expect(readCertificateDetails('飼い主住所 神奈川県横浜市中区山下町1番地2号 飼い主電話 045-123-4567').ownerAddress)
+      .toEqual({ state: '神奈川県', city: '横浜市中区', address1: '山下町1番地2号' })
+    expect(readCertificateDetails('Owner name: Jane Smith\nOwner phone: +1 415 555 0100\n郵便番号 345-0000\n住所 埼玉県北葛飾郡杉戸町清地2丁目3-4')).toEqual({
+      ownerName: 'Jane Smith', ownerPhone: '+14155550100',
+      ownerAddress: { postalCode: '345-0000', state: '埼玉県', city: '北葛飾郡杉戸町', address1: '清地2丁目3-4' },
+    })
+    expect(readCertificateDetails('住所 東京都渋谷区神南1-2-3\n所在地 大阪府大阪市北区梅田1-1').ownerAddress).toBeUndefined()
+  })
+
   it('recognizes a standalone rabies certificate and accepts a record containing combination vaccination', () => {
     expect(readCertificateDetails('犬 の 狂犬 病 予防 注射 済 証\n犬名 モカ')).toEqual({ rabiesOnly: true })
     expect(readCertificateDetails('Rabies Vaccination Certificate\nDog name: Mocha')).toEqual({ rabiesOnly: true })

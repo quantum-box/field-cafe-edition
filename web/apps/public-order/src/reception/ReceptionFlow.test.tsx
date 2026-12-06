@@ -65,6 +65,33 @@ describe('automatic certificate prefill', () => {
     expect(within(secondDog).getByRole('radio', { name: 'メス' })).toBeChecked()
   })
 
+  it('fills the address, phone and kana from the certificate', async () => {
+    const withAddress = normalizeReceptionForm({
+      courses: [{ dogCount: 1, title: '愛犬 1頭' }],
+      receptionFields: [{ fieldKey: 'customer_address', enabled: true }, { fieldKey: 'customer_name_kana', enabled: true }],
+    })
+    render(<ReceptionFlow tenantId="tn_certificatetest" form={withAddress} onSubmitReception={vi.fn()} onScanCertificate={async () => ({
+      ownerName: '架空 花子', ownerNameKana: 'カソウ ハナコ', ownerPhone: '090-1234-5678',
+      ownerAddress: { postalCode: '150-0041', state: '東京都', city: '渋谷区', address1: '神南1-2-3', address2: 'サンプルマンション101' },
+    })} />)
+    fireEvent.click(screen.getByRole('radio', { name: /愛犬 1頭/ }))
+    fireEvent.click(screen.getByRole('button', { name: '次へ進む' }))
+    const input = document.querySelector<HTMLInputElement>('input[type=file]')
+    if (!input) throw new Error('Missing certificate file input')
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [new File(['fixture'], 'certificate.jpg', { type: 'image/jpeg' })] } })
+    })
+
+    expect(screen.getByRole('textbox', { name: /^電話番号/ })).toHaveValue('090-1234-5678')
+    expect(screen.getByRole('textbox', { name: /^ふりがな/ })).toHaveValue('カソウ ハナコ')
+    expect(screen.getByRole('textbox', { name: /^郵便番号/ })).toHaveValue('150-0041')
+    expect(screen.getByRole('textbox', { name: /^都道府県/ })).toHaveValue('東京都')
+    expect(screen.getByRole('textbox', { name: /^市区町村/ })).toHaveValue('渋谷区')
+    expect(screen.getByRole('textbox', { name: /^番地/ })).toHaveValue('神南1-2-3')
+    expect(screen.getByRole('textbox', { name: /^建物名/ })).toHaveValue('サンプルマンション101')
+    expect(screen.getByText('〒150-0041 東京都 渋谷区 神南1-2-3 サンプルマンション101')).toBeVisible()
+  })
+
   it('asks for a combination vaccine certificate when the photo shows a rabies certificate', async () => {
     const finishScan = startCertificateScan()
     await finishScan({ rabiesOnly: true })

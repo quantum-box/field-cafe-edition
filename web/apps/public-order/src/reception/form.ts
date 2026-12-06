@@ -99,6 +99,14 @@ export function prefillFromCertificate(
   if (ownerMatches && boxes.ownerBirthDate.shown && !owner.birthDate && details.ownerBirthDate) {
     prefill.owner.birthDate = details.ownerBirthDate
   }
+  if (ownerMatches && boxes.nameKana.shown && !owner.nameKana.trim() && details.ownerNameKana) {
+    prefill.owner.nameKana = details.ownerNameKana
+  }
+  if (ownerMatches && !owner.phone.trim() && details.ownerPhone) prefill.owner.phone = details.ownerPhone
+  // The certificate's address is Japanese. A partly typed address is the guest's own.
+  if (ownerMatches && boxes.address.shown && (owner.country || HOME_COUNTRY) === HOME_COUNTRY && !hasAddress(owner) && details.ownerAddress) {
+    Object.assign(prefill.owner, details.ownerAddress)
+  }
   if (!dog.name.trim() && details.dogName) prefill.dog.name = details.dogName
   if (!dogMatches) return prefill
   if (!dog.breed.trim() && details.dogBreed) prefill.dog.breed = details.dogBreed

@@ -46,9 +46,14 @@ export function CertificatePrefill({ dogs, locale, result, readPhoto, onRead }: 
 
   const sex = result?.dog.sex
   const sexLabel = sex ? (sex === 'male' ? t('オス', 'Male') : t('メス', 'Female')) : undefined
+  const owner = result?.owner
+  const address = [owner?.postalCode && `〒${owner.postalCode}`, owner?.state, owner?.city, owner?.address1, owner?.address2].filter(Boolean).join(' ')
   const applied = [
-    [t('お客さまのお名前', 'Your name'), result?.owner.name],
-    [t('お客さまの生年月日', 'Your date of birth'), result?.owner.birthDate],
+    [t('お客さまのお名前', 'Your name'), owner?.name],
+    [t('ふりがな', 'Name in kana'), owner?.nameKana],
+    [t('お客さまの生年月日', 'Your date of birth'), owner?.birthDate],
+    [t('電話番号', 'Phone number'), owner?.phone],
+    [t('住所', 'Address'), address || undefined],
     [t('愛犬のお名前', 'Dog’s name'), result?.dog.name],
     [t('犬種', 'Breed'), result?.dog.breed],
     [t('愛犬の性別', 'Dog’s sex'), sexLabel],
@@ -61,8 +66,8 @@ export function CertificatePrefill({ dogs, locale, result, readPhoto, onRead }: 
       <div className="rc-certificate-intro">
         <h2 id="rc-certificate-title">{t('混合ワクチンの接種証明書から入力する', 'Fill in details from a combination vaccine certificate')}</h2>
         <p>{t(
-          '写真を読み取り、名前や生年月日、犬種、性別を空欄に自動入力します。',
-          'The photo can fill in blank fields for names, birth dates, breed and sex.',
+          '写真を読み取り、名前や住所、電話番号、生年月日、犬種、性別を空欄に自動入力します。',
+          'The photo can fill in blank fields for names, address, phone number, birth dates, breed and sex.',
         )}</p>
       </div>
       <div className="rc-certificate-controls">
