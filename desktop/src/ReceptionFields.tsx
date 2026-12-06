@@ -1,5 +1,8 @@
 import { receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../shared/reception-language'
+import { addressLines, countryOptions, HOME_COUNTRY, phonePlaceholder } from '../../shared/international-contact'
 import { DatePicker } from './DatePicker'
+
+const EMPTY_ADDRESS = { postalCode: '', state: '', city: '', address1: '' }
 import { ChoiceSelect } from './ChoiceSelect'
 import type { ReactNode } from 'react'
 import type { CustomFieldDefinition, CustomValues, ReceptionForm, ReceptionOwnerInput } from './api'
@@ -31,6 +34,8 @@ export function CustomFields({ definitions, entity, values = {}, onChange, local
 export function OwnerFields({ form, owner, onChange, addressAssist, locale = 'ja' }: { form: ReceptionForm; owner: ReceptionOwnerInput; addressAssist?: ReactNode; locale?: ReceptionLocale; onChange: (owner: ReceptionOwnerInput) => void }) {
   const t = receptionTranslator(locale)
   const address = fieldSetting(form, 'customer_address', '住所')
+  const country = owner.address?.country || HOME_COUNTRY
+  const home = country === HOME_COUNTRY
   return <div className="field-grid owner-grid">
     <label className="field"><span>{t('お名前', 'Name')} <b>{t('必須', 'Required')}</b></span><input autoComplete="name" value={owner.name} onChange={(e) => onChange({ ...owner, name: e.target.value })} placeholder={t('山田 花子', 'Jane Smith')} /></label>
     {([
@@ -47,20 +52,25 @@ export function OwnerFields({ form, owner, onChange, addressAssist, locale = 'ja
           : key === 'sex' ? <ChoiceSelect label={receptionFieldLabel(setting.label, locale)} value={owner.sex ?? ''} onChange={(value) => onChange({ ...owner, sex: value })}
             // 選択式になる前に登録された表記は、選び直すまでそのまま残す。
             options={[{ value: '', label: t('未選択', 'Select') }, ...[...new Set([...OWNER_SEX_OPTIONS, ...(owner.sex ? [owner.sex] : [])])].map((option) => ({ value: option, label: receptionFieldLabel(option, locale) }))]} />
-          : <input type={type} value={owner[key] ?? ''} onChange={(e) => onChange({ ...owner, [key]: e.target.value })} />}
+          : <input type={type} value={owner[key] ?? ''} placeholder={key === 'phone' ? phonePlaceholder(locale) : undefined} onChange={(e) => onChange({ ...owner, [key]: e.target.value })} />}
       </label>
     })}
     {address.enabled && <>
-      <p className="address-guidance">{t(`${address.label}${address.required ? '（必須）: ' : ': 入力する場合は'}郵便番号・都道府県・市区町村・番地を入力してください。`, address.required ? 'Enter your postal code, prefecture, city and street address.' : 'If you enter an address, include the postal code, prefecture, city and street address.')}</p>
-      {([
-        ['postalCode', t('郵便番号', 'Postal code'), 'postal-code', 8], ['state', t('都道府県', 'Prefecture'), 'address-level1', 100],
-        ['city', t('市区町村', 'City or ward'), 'address-level2', 100], ['address1', t('番地', 'Street address'), 'address-line1', 255], ['address2', t('建物名・部屋番号', 'Building and room number'), 'address-line2', 255],
-      ] as const).map(([key, label, autoComplete, maxLength]) => <label className="field" key={key}>
+      <p className="address-guidance">{home
+        ? t(`${address.label}${address.required ? '（必須）: ' : ': 入力する場合は'}郵便番号・都道府県・市区町村・番地を入力してください。`, address.required ? 'Enter your postal code, prefecture, city and street address.' : 'If you enter an address, include the postal code, prefecture, city and street address.')
+        : t(`${address.label}${address.required ? '（必須）: ' : ': 入力する場合は'}番地・市町村と、お住まいの国で使う郵便番号を入力してください。`, address.required ? 'Enter your street address and city, with the postal code your country uses.' : 'If you enter an address, include the street address and city, with the postal code your country uses.')}</p>
+      <label className="field">
+        <span>{t('国・地域', 'Country or region')}</span>
+        <select autoComplete="country" value={country} onChange={(e) => onChange({ ...owner, address: { ...EMPTY_ADDRESS, ...owner.address, country: e.target.value } })}>
+          {countryOptions(locale).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+      </label>
+      {addressLines(country, locale).map(({ key, label, autoComplete, maxLength }) => <label className="field" key={key}>
         <span>{label}</span>
-        <input value={owner.address?.[key] ?? ''} autoComplete={autoComplete} maxLength={maxLength} inputMode={key === 'postalCode' ? 'numeric' : undefined}
-          onChange={(e) => onChange({ ...owner, address: { postalCode: '', state: '', city: '', address1: '', ...owner.address, [key]: key === 'postalCode' ? e.target.value.normalize('NFKC') : e.target.value } })} />
+        <input value={owner.address?.[key] ?? ''} autoComplete={autoComplete} maxLength={maxLength} inputMode={key === 'postalCode' && home ? 'numeric' : undefined}
+          onChange={(e) => onChange({ ...owner, address: { ...EMPTY_ADDRESS, country, ...owner.address, [key]: key === 'postalCode' ? e.target.value.normalize('NFKC') : e.target.value } })} />
       </label>)}
-      {addressAssist}
+      {home && addressAssist}
     </>}
     <CustomFields locale={locale} definitions={form.customFieldDefinitions} entity="consumer" values={owner.customFields} onChange={(customFields) => onChange({ ...owner, customFields })} />
   </div>

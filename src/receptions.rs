@@ -119,6 +119,10 @@ pub struct OwnerInput {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnerAddress {
+    /// ISO 3166-1 alpha-2. Addresses saved before the country was asked have
+    /// none and are Japanese.
+    #[serde(default = "home_country", deserialize_with = "country_or_home")]
+    pub country: String,
     #[serde(alias = "postal_code")]
     pub postal_code: String,
     pub state: String,
@@ -127,20 +131,62 @@ pub struct OwnerAddress {
     pub address2: Option<String>,
 }
 
+pub const HOME_COUNTRY: &str = "JP";
+
+fn home_country() -> String {
+    HOME_COUNTRY.to_owned()
+}
+
+/// Field answers `"country": null` for an address recorded before it kept one.
+fn country_or_home<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?
+        .filter(|country| !country.trim().is_empty())
+        .unwrap_or_else(home_country))
+}
+
 impl OwnerAddress {
+    /// A Japanese address keeps the postal code and prefecture it always
+    /// needed. Elsewhere only the city and the street are sure to exist: the
+    /// postal code and the state are taken as written when given, since what
+    /// each country requires is checked on the reception screen.
     fn validate(self) -> Result<Self, String> {
-        let postal_code = required(&self.postal_code, "郵便番号", 8)?;
-        if !postal_code.chars().all(|c| c.is_ascii_digit() || c == '-')
-            || !(postal_code.len() == 7 && postal_code.chars().all(|c| c.is_ascii_digit())
-                || postal_code.len() == 8
-                    && postal_code.as_bytes()[3] == b'-'
-                    && postal_code.chars().filter(char::is_ascii_digit).count() == 7)
-        {
-            return Err("郵便番号は7桁の数字で入力してください。".to_owned());
+        let country = self.country.trim().to_ascii_uppercase();
+        if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
+            return Err("国を選んでください。".to_owned());
         }
+        let (postal_code, state) = if country == HOME_COUNTRY {
+            let postal_code = required(&self.postal_code, "郵便番号", 8)?;
+            if !postal_code.chars().all(|c| c.is_ascii_digit() || c == '-')
+                || !(postal_code.len() == 7 && postal_code.chars().all(|c| c.is_ascii_digit())
+                    || postal_code.len() == 8
+                        && postal_code.as_bytes()[3] == b'-'
+                        && postal_code.chars().filter(char::is_ascii_digit).count() == 7)
+            {
+                return Err("郵便番号は7桁の数字で入力してください。".to_owned());
+            }
+            (
+                postal_code.replace('-', ""),
+                required(&self.state, "都道府県", 100)?,
+            )
+        } else {
+            let postal_code = optional(Some(&self.postal_code), "郵便番号", 12)?
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            if !postal_code
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-')
+            {
+                return Err("郵便番号は英数字で入力してください。".to_owned());
+            }
+            (
+                postal_code,
+                optional(Some(&self.state), "州・地域", 100)?.unwrap_or_default(),
+            )
+        };
         Ok(Self {
-            postal_code: postal_code.replace('-', ""),
-            state: required(&self.state, "都道府県", 100)?,
+            country,
+            postal_code,
+            state,
             city: required(&self.city, "市区町村", 100)?,
             address1: required(&self.address1, "番地", 255)?,
             address2: optional(self.address2.as_deref(), "建物名・部屋番号", 255)?,
@@ -472,13 +518,16 @@ fn validate_owner(
         optional(Some(&owner.phone), "電話番号", 20)?.unwrap_or_default()
     };
 
-    let digits = i64::try_from(db::phone_key(&phone).len()).unwrap_or(i64::MAX);
-    if !phone.is_empty() && !LIMITS.phone_digits.contains(digits) {
-        return Err(format!(
-            "電話番号は市外局番からの{}桁または{}桁を、数字とハイフンで入力してください。",
-            LIMITS.phone_digits.min, LIMITS.phone_digits.max
-        ));
-    }
+    let phone = if phone.is_empty() {
+        phone
+    } else {
+        crate::limits::normalize_phone(&phone).ok_or_else(|| {
+            format!(
+                "電話番号は市外局番からの{}桁または{}桁を、数字とハイフンで入力してください。海外の番号は「+」と国番号から入力してください。",
+                LIMITS.phone_digits.min, LIMITS.phone_digits.max
+            )
+        })?
+    };
 
     let email = optional(owner.email.as_deref(), "メールアドレス", MAX_EMAIL_LEN)?;
     if let Some(email) = &email {
@@ -1416,6 +1465,7 @@ mod address_tests {
 
     fn address() -> OwnerAddress {
         OwnerAddress {
+            country: "JP".into(),
             postal_code: "100-0001".into(),
             state: " 東京都 ".into(),
             city: "千代田区".into(),
@@ -1446,6 +1496,80 @@ mod address_tests {
         .is_err());
         assert!(OwnerAddress {
             address1: " ".into(),
+            ..address()
+        }
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn an_address_saved_before_the_country_was_asked_is_japanese() {
+        for body in [
+            serde_json::json!({"postalCode": "1000001", "state": "東京都", "city": "千代田区", "address1": "千代田1-1"}),
+            serde_json::json!({"country": null, "postalCode": "1000001", "state": "東京都", "city": "千代田区", "address1": "千代田1-1"}),
+        ] {
+            let address: OwnerAddress = serde_json::from_value(body).unwrap();
+            assert_eq!(address.country, "JP");
+        }
+    }
+
+    #[test]
+    fn takes_an_address_abroad_without_a_japanese_postal_code_or_prefecture() {
+        let us = OwnerAddress {
+            country: "us".into(),
+            postal_code: "94105-1804".into(),
+            state: "CA".into(),
+            city: "San Francisco".into(),
+            address1: "1 Market St".into(),
+            address2: Some("Suite 300".into()),
+        }
+        .validate()
+        .unwrap();
+        assert_eq!(
+            (us.country.as_str(), us.postal_code.as_str()),
+            ("US", "94105-1804")
+        );
+
+        let hong_kong = OwnerAddress {
+            country: "HK".into(),
+            postal_code: String::new(),
+            state: String::new(),
+            city: "Central".into(),
+            address1: "1 Queen's Road Central".into(),
+            address2: None,
+        }
+        .validate()
+        .unwrap();
+        assert!(hong_kong.postal_code.is_empty() && hong_kong.state.is_empty());
+
+        let uk = OwnerAddress {
+            country: "GB".into(),
+            postal_code: "sw1a 1aa".into(),
+            state: String::new(),
+            city: "London".into(),
+            address1: "10 Downing Street".into(),
+            address2: None,
+        }
+        .validate()
+        .unwrap();
+        assert_eq!(uk.postal_code, "SW1A 1AA");
+
+        assert!(OwnerAddress {
+            country: "Japan".into(),
+            ..address()
+        }
+        .validate()
+        .is_err());
+        assert!(OwnerAddress {
+            country: "US".into(),
+            postal_code: "〒100".into(),
+            ..address()
+        }
+        .validate()
+        .is_err());
+        assert!(OwnerAddress {
+            country: "US".into(),
+            city: " ".into(),
             ..address()
         }
         .validate()

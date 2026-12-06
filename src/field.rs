@@ -892,6 +892,7 @@ impl CustomerInput<'_> {
             body.insert(
                 "address".to_owned(),
                 json!({
+                    "country": address.country,
                     "postal_code": address.postal_code,
                     "state": address.state,
                     "city": address.city,
@@ -1675,6 +1676,7 @@ mod address_tests {
     #[test]
     fn serializes_address_in_field_format_and_omits_absent_address() {
         let address = crate::receptions::OwnerAddress {
+            country: "JP".into(),
             postal_code: "1000001".into(),
             state: "東京都".into(),
             city: "千代田区".into(),
@@ -1687,6 +1689,7 @@ mod address_tests {
             ..Default::default()
         }
         .to_body();
+        assert_eq!(body["address"]["country"], "JP");
         assert_eq!(body["address"]["postal_code"], "1000001");
         assert_eq!(body["address"]["address1"], "千代田1-1");
         assert!(body["address"].get("postalCode").is_none());

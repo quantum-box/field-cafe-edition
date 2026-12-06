@@ -44,6 +44,7 @@ import {
 } from './receptionForm'
 import { HEALTH_POLL_INTERVAL_MS, type ConnectionState } from './connection'
 import { lookupPostalAddress, normalizePostalCode, type PostalAddress } from './postalAddress'
+import { formatAddress, hasAddressInput, HOME_COUNTRY, toAddressInput } from '../../shared/international-contact'
 import { useCurrentStore } from './auth/useCurrentStore'
 
 const STEPS = [
@@ -138,6 +139,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
   // 証明書から番地まで入れた郵便番号。検索し直すと町名だけの住所で番地が消えるので、引かない。
   const certificatePostalCode = useRef('')
   const postalCode = owner.address?.postalCode ?? ''
+  const addressAbroad = (owner.address?.country || HOME_COUNTRY) !== HOME_COUNTRY
   const [dogs, setDogs] = useState<DogForm[]>([emptyDog()])
   const [confirmedRules, setConfirmedRules] = useState<string[]>([])
   const [fieldConsents, setFieldConsents] = useState<Record<string, boolean>>({})
@@ -398,7 +400,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
     const normalized = normalizePostalCode(postalCode)
     setPostalCandidates([])
     setPostalMessage('')
-    if (!form || !fieldSetting(form, 'customer_address', '住所').enabled || !/^\d{7}$/.test(normalized)) return
+    if (!form || !fieldSetting(form, 'customer_address', '住所').enabled || addressAbroad || !/^\d{7}$/.test(normalized)) return
     if (returningCustomer?.owner.address?.postalCode === postalCode && addressRevision.current === 0 && postalRetry === 0) return
     if (certificatePostalCode.current === normalized) return
     let active = true
@@ -431,11 +433,9 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [postalCode, postalRetry, form, store?.id, returningCustomer])
+  }, [postalCode, addressAbroad, postalRetry, form, store?.id, returningCustomer])
 
-  const addressSummary = owner.address
-    ? [owner.address.postalCode, owner.address.state, owner.address.city, owner.address.address1, owner.address.address2].filter(Boolean).join(' ')
-    : ''
+  const addressSummary = hasAddressInput(owner.address) ? formatAddress(toAddressInput(owner.address!), locale) : ''
 
   const updateDog = <Field extends keyof DogForm>(
     index: number,

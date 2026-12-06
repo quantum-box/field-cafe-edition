@@ -58,6 +58,7 @@ export interface Range {
 export interface Limits {
   dogAgeYears: Range
   phoneDigits: Range
+  internationalPhoneDigits: Range
 }
 
 /**
@@ -92,6 +93,8 @@ export interface ReceptionForm {
 export type DogSex = 'male' | 'female'
 
 export interface OwnerAddressInput {
+  /** ISO 3166-1 alpha-2. */
+  country: string
   postalCode: string
   state: string
   city: string
@@ -221,6 +224,7 @@ export function normalizeReceptionForm(value: unknown): ReceptionForm {
     limits: {
       dogAgeYears: rangeValue(limits.dogAgeYears, { min: 0, max: 30 }),
       phoneDigits: rangeValue(limits.phoneDigits, { min: 10, max: 11 }),
+      internationalPhoneDigits: rangeValue(limits.internationalPhoneDigits, { min: 8, max: 15 }),
     },
     boxes: normalizeBoxes(object.receptionFields),
   }

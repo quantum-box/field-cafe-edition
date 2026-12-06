@@ -5,6 +5,7 @@ import {
   keepDogLabel, receptionAmount, receptionCourse, receptionDogCount, receptionFieldLabel, receptionRule, receptionTranslator,
   type ReceptionLocale,
 } from '../../../../../shared/reception-language'
+import { addressLines, addressPlaceholder, countryOptions, HOME_COUNTRY, phonePlaceholder } from '../../../../../shared/international-contact'
 import { CertificatePrefill } from './CertificatePrefill'
 import type { CertificateDetails } from './certificate-details'
 
@@ -410,7 +411,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
               )}
               <label className="rc-field">
                 <span>{t('電話番号', 'Phone number')} <b>{t('必須', 'Required')}</b></span>
-                <input type="tel" inputMode="tel" autoComplete="tel" value={owner.phone} onChange={(event) => updateOwner('phone', event.target.value)} placeholder="090-1234-5678" />
+                <input type="tel" inputMode="tel" autoComplete="tel" value={owner.phone} onChange={(event) => updateOwner('phone', event.target.value)} placeholder={phonePlaceholder(locale)} />
               </label>
               {boxes.email.shown && (
                 <label className="rc-field">
@@ -422,25 +423,18 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
                 <fieldset className="rc-fields">
                   <legend>{receptionFieldLabel(boxes.address.label, locale)} <RequiredMark box={boxes.address} locale={locale} /></legend>
                   <label className="rc-field">
-                    <span>{t('郵便番号', 'Postal code')}</span>
-                    <input inputMode="numeric" autoComplete="postal-code" value={owner.postalCode ?? ''} onChange={(event) => updateOwner('postalCode', event.target.value)} placeholder="100-0001" />
+                    <span>{t('国・地域', 'Country or region')}</span>
+                    <select autoComplete="country" value={owner.country || HOME_COUNTRY} onChange={(event) => updateOwner('country', event.target.value)}>
+                      {countryOptions(locale).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </select>
                   </label>
-                  <label className="rc-field">
-                    <span>{t('都道府県', 'Prefecture')}</span>
-                    <input autoComplete="address-level1" value={owner.state ?? ''} onChange={(event) => updateOwner('state', event.target.value)} placeholder={t('東京都', 'Tokyo')} />
-                  </label>
-                  <label className="rc-field">
-                    <span>{t('市区町村', 'City or ward')}</span>
-                    <input autoComplete="address-level2" value={owner.city ?? ''} onChange={(event) => updateOwner('city', event.target.value)} placeholder={t('千代田区', 'Chiyoda')} />
-                  </label>
-                  <label className="rc-field">
-                    <span>{t('番地', 'Street address')}</span>
-                    <input autoComplete="address-line1" value={owner.address1 ?? ''} onChange={(event) => updateOwner('address1', event.target.value)} placeholder={t('千代田1-1', '1-1 Chiyoda')} />
-                  </label>
-                  <label className="rc-field">
-                    <span>{t('建物名・部屋番号', 'Building and room number')}</span>
-                    <input autoComplete="address-line2" value={owner.address2 ?? ''} onChange={(event) => updateOwner('address2', event.target.value)} />
-                  </label>
+                  {addressLines(owner.country, locale).map(({ key, label, autoComplete, maxLength, need }) => (
+                    <label className="rc-field" key={key}>
+                      <span>{label}{need === 'optional' && key !== 'address2' && <small> {t('（ない場合は空欄）', '(leave blank if none)')}</small>}</span>
+                      <input autoComplete={autoComplete} maxLength={maxLength} inputMode={key === 'postalCode' && (owner.country || HOME_COUNTRY) === HOME_COUNTRY ? 'numeric' : undefined}
+                        value={owner[key] ?? ''} onChange={(event) => updateOwner(key, event.target.value)} placeholder={addressPlaceholder(owner.country, key, locale)} />
+                    </label>
+                  ))}
                 </fieldset>
               )}
             </div>
