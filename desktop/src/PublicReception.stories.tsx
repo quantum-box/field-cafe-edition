@@ -120,3 +120,23 @@ export const English: Story = {
     await expect(canvas.getByRole('heading', { name: 'Choose an admission pass' })).toBeVisible()
   },
 }
+
+export const GuestFromAbroad: Story = {
+  name: '海外のお客さま（住所・電話番号）',
+  args: {
+    form: { ...demoForm, storeName: demoStore.name, boxes: { ...LEGACY_BOXES, address: { shown: true, required: true, label: '住所' } } },
+  },
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'English' }))
+    await userEvent.click(canvas.getByText('1 dog', { exact: true }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    await expect(canvas.getByRole('textbox', { name: /^Phone number/ })).toHaveAttribute('placeholder', '090-1234-5678 or +1 415 555 0100')
+    const addressBoxes = () => canvas.getAllByRole('textbox').slice(-5).map(box => box.closest('label')?.querySelector('span')?.textContent?.trim())
+    await expect(addressBoxes()).toEqual(['Postal code', 'Prefecture', 'City or ward', 'Street address', 'Building and room number'])
+    const country = canvas.getByRole('combobox', { name: 'Country or region' })
+    await userEvent.selectOptions(country, 'US')
+    await expect(addressBoxes()).toEqual(['Street address', 'Apartment, suite or building', 'City or town', 'State', 'Postal / ZIP code'])
+    await userEvent.selectOptions(country, 'HK')
+    await expect(canvas.queryByRole('textbox', { name: /^Postal/ })).toBeNull()
+  },
+}

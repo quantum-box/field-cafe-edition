@@ -402,6 +402,25 @@ fn address(value: &Value) -> Option<String> {
         return Some(s.to_owned());
     }
     let part = |k: &str| value[k].as_str().unwrap_or_default().trim().to_owned();
+    let country = part("country");
+    if !country.is_empty() && country != "JP" {
+        let region = [part("state"), part("postalCode")]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let lines = [
+            part("address1"),
+            part("address2"),
+            part("city"),
+            region,
+            country,
+        ]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>();
+        return (lines.len() > 1).then(|| lines.join(", "));
+    }
     let body = ["state", "city", "address1", "address2"]
         .iter()
         .map(|k| part(k))
@@ -495,7 +514,26 @@ pub fn status_label(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{line_rows, money};
+    use super::{address, line_rows, money};
+
+    #[test]
+    fn writes_each_address_the_way_its_country_does() {
+        let japan = serde_json::json!({"postalCode": "1000001", "state": "東京都", "city": "千代田区", "address1": "千代田1-1"});
+        assert_eq!(
+            address(&japan).as_deref(),
+            Some("〒1000001 東京都千代田区千代田1-1")
+        );
+        let us = serde_json::json!({"country": "US", "postalCode": "94105", "state": "CA", "city": "San Francisco", "address1": "1 Market St"});
+        assert_eq!(
+            address(&us).as_deref(),
+            Some("1 Market St, San Francisco, CA 94105, US")
+        );
+        let hong_kong = serde_json::json!({"country": "HK", "postalCode": "", "state": "", "city": "Central", "address1": "1 Queen's Road Central"});
+        assert_eq!(
+            address(&hong_kong).as_deref(),
+            Some("1 Queen's Road Central, Central, HK")
+        );
+    }
     use serde_json::json;
 
     #[test]

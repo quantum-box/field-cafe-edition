@@ -105,9 +105,11 @@ function validateAddress(value: unknown): OwnerAddressInput | undefined {
   const address = value as Record<string, unknown>
   const address2 =
     address.address2 === undefined || address.address2 === null ? '' : text(address.address2, '建物名・部屋番号')
+  const optionalText = (value: unknown, label: string) => value === undefined || value === null ? '' : text(value, label)
   return {
-    postalCode: text(address.postalCode, '郵便番号'),
-    state: text(address.state, '都道府県'),
+    country: optionalText(address.country, '国') || 'JP',
+    postalCode: optionalText(address.postalCode, '郵便番号'),
+    state: optionalText(address.state, '都道府県'),
     city: text(address.city, '市区町村'),
     address1: text(address.address1, '番地'),
     ...(address2 ? { address2 } : {}),

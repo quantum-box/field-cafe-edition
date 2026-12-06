@@ -1,5 +1,6 @@
 import { receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../shared/reception-language'
 import { validDate } from '../../shared/reception-prefill'
+import { checkPhone, hasAddressInput, toAddressInput, validateAddress } from '../../shared/international-contact'
 export { ageFromBirthDate, matchesCertificateName } from '../../shared/reception-prefill'
 /**
  * セルフ受付の入力状態と検証。
@@ -50,7 +51,6 @@ function builtInCustomValues(dog: DogForm, form?: ReceptionForm): CustomValues {
 
 export const emptyDog = (): DogForm => ({ name: '', breed: '', ageYears: '', sex: '' })
 
-const digitsOf = (value: string) => value.replace(/\D/g, '')
 
 const isEmailLike = (value: string) => /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(value)
 
@@ -62,10 +62,9 @@ export function validateOwner(owner: ReceptionOwnerInput, limits: Limits, form?:
   if (requiredField(form, 'customer_name_kana', true) && !owner.nameKana.trim()) return t(`${fieldSetting(form, 'customer_name_kana', 'ふりがな').label}を入力してください。`, 'Enter your name in kana.')
   if (requiredField(form, 'customer_phone', true) && !owner.phone.trim()) return t(`${fieldSetting(form, 'customer_phone', '電話番号').label}を入力してください。`, 'Enter your phone number.')
 
-  const digits = digitsOf(owner.phone).length
-  if (owner.phone.trim() && (digits < limits.phoneDigits.min || digits > limits.phoneDigits.max)) {
-    return t(`電話番号は市外局番からの${limits.phoneDigits.min}桁または${limits.phoneDigits.max}桁を、数字とハイフンで入力してください。`,
-      `Enter a ${limits.phoneDigits.min}- or ${limits.phoneDigits.max}-digit phone number including the area code.`)
+  if (owner.phone.trim()) {
+    const phone = checkPhone(owner.phone, limits, locale)
+    if (!phone.ok) return phone.error
   }
 
   const email = owner.email?.trim()
@@ -77,13 +76,7 @@ export function validateOwner(owner: ReceptionOwnerInput, limits: Limits, form?:
   if (owner.birthDate && !validDate(owner.birthDate)) return t('生年月日をご確認ください。', 'Check your date of birth.')
   const customError = validateCustom(form, 'consumer', owner.customFields, locale)
   if (customError) return customError
-  const address = owner.address
-  if (address && Object.values(address).some((value) => value?.trim())) {
-    if (!/^([0-9]{7}|[0-9]{3}-[0-9]{4})$/.test(address.postalCode.trim())) return t('郵便番号は7桁の数字で入力してください。', 'Enter a seven-digit postal code.')
-    if (!address.state.trim()) return t('都道府県を入力してください。', 'Enter your prefecture.')
-    if (!address.city.trim()) return t('市区町村を入力してください。', 'Enter your city or ward.')
-    if (!address.address1.trim()) return t('番地を入力してください。', 'Enter your street address.')
-  }
+  if (hasAddressInput(owner.address)) return validateAddress(owner.address!, locale)
   return null
 }
 
@@ -156,13 +149,7 @@ export function toOwnerInput(owner: ReceptionOwnerInput, form?: ReceptionForm): 
     nameKana: owner.nameKana.trim(),
     phone: owner.phone.trim(),
     email: owner.email?.trim() || undefined,
-    address: owner.address && Object.values(owner.address).some((value) => value?.trim()) ? {
-      postalCode: owner.address.postalCode.trim().replace('-', ''),
-      state: owner.address.state.trim(),
-      city: owner.address.city.trim(),
-      address1: owner.address.address1.trim(),
-      address2: owner.address.address2?.trim() || undefined,
-    } : undefined,
+    address: hasAddressInput(owner.address) ? toAddressInput(owner.address!) : undefined,
   }
 }
 

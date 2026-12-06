@@ -33,6 +33,7 @@ export interface Range {
 export interface Limits {
   dogAgeYears: Range
   phoneDigits: Range
+  internationalPhoneDigits?: Range
 }
 
 export interface FieldConsentItem {
@@ -86,6 +87,8 @@ export interface ReceptionForm {
 export type DogSex = 'male' | 'female'
 
 export interface ReceptionAddress {
+  /** ISO 3166-1 alpha-2. Missing on an address saved before the country was asked: Japan. */
+  country?: string
   postalCode: string
   state: string
   city: string

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { LEGACY_BOXES, type GuestBoxes, type Limits } from './contract'
 import { EMPTY_OWNER, emptyDog, isTenantId, prefillFromCertificate, toDogInput, toOwnerInput, validateDog, validateOwner } from './form'
 
-const LIMITS: Limits = { dogAgeYears: { min: 0, max: 30 }, phoneDigits: { min: 10, max: 11 } }
+const LIMITS: Limits = { dogAgeYears: { min: 0, max: 30 }, phoneDigits: { min: 10, max: 11 }, internationalPhoneDigits: { min: 8, max: 15 } }
 
 describe('the reception form checks the same things the API does', () => {
   it('names the owner field that is still missing', () => {
@@ -59,12 +59,36 @@ describe('the boxes a store asks of guests', () => {
     }
     expect(validateOwner(filled, LIMITS, boxes)).toBeNull()
     expect(toOwnerInput(filled, boxes).address).toEqual({
-      postalCode: '100-0001',
+      country: 'JP',
+      postalCode: '1000001',
       state: '東京都',
       city: '千代田区',
       address1: '千代田1-1',
-      address2: undefined,
     })
+  })
+
+  it('takes an address and a phone number from abroad', () => {
+    const abroad = {
+      ...owner,
+      phone: '+1 (415) 555-0100',
+      country: 'US',
+      postalCode: '94105',
+      state: '',
+      city: 'San Francisco',
+      address1: '1 Market St',
+    }
+    expect(validateOwner(abroad, LIMITS, boxes, 'en')).toBe('Enter your state.')
+    const filled = { ...abroad, state: 'CA' }
+    expect(validateOwner(filled, LIMITS, boxes, 'en')).toBeNull()
+    expect(toOwnerInput(filled, boxes).address).toEqual({
+      country: 'US', postalCode: '94105', state: 'CA', city: 'San Francisco', address1: '1 Market St',
+    })
+    expect(validateOwner({ ...filled, postalCode: '〒100' }, LIMITS, boxes, 'en')).toBe('Check your postal or ZIP code (for example 94105).')
+    expect(validateOwner({ ...filled, phone: '415-555-0100' }, LIMITS, boxes, 'en'))
+      .toBe('Enter a Japanese number with the area code (10 or 11 digits), or an international number starting with + and the country code.')
+    const hongKong = { ...owner, country: 'HK', postalCode: '', state: '', city: 'Central', address1: "1 Queen's Road Central" }
+    expect(validateOwner(hongKong, LIMITS, boxes)).toBeNull()
+    expect(toOwnerInput(hongKong, boxes).address?.postalCode).toBe('')
   })
 
   it('names the store wording for a required furigana', () => {

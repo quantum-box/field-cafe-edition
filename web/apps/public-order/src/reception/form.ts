@@ -10,6 +10,7 @@
  */
 import { LEGACY_BOXES, type DogInput, type DogSex, type GuestBox, type GuestBoxes, type Limits, type OwnerInput } from './contract'
 import { receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../../../../shared/reception-language'
+import { checkPhone, hasAddressInput, HOME_COUNTRY, toAddressInput, validateAddress } from '../../../../../shared/international-contact'
 import { ageFromBirthDate, matchesCertificateName, validBirthDate } from '../../../../../shared/reception-prefill'
 import type { CertificateDetails } from './certificate-details'
 
@@ -29,6 +30,7 @@ export interface OwnerForm {
   nameKana: string
   phone: string
   email?: string
+  country?: string
   postalCode?: string
   state?: string
   city?: string
@@ -41,6 +43,7 @@ export const EMPTY_OWNER: OwnerForm = {
   nameKana: '',
   phone: '',
   email: '',
+  country: HOME_COUNTRY,
   postalCode: '',
   state: '',
   city: '',
@@ -58,9 +61,8 @@ export function validateReturningLookup(by: ReturningLookupBy, value: string, li
   const input = value.trim()
   switch (by) {
     case 'phone': {
-      const digits = digitsOf(input).length
-      return /^[\d\s()-]+$/u.test(input) && digits >= limits.phoneDigits.min && digits <= limits.phoneDigits.max
-        ? null : t('登録した電話番号を市外局番から入力してください。', 'Enter your registered phone number, including the area code.')
+      return checkPhone(input, limits, locale).ok
+        ? null : t('登録した電話番号を市外局番から入力してください。海外の番号は「+」と国番号から入力してください。', 'Enter your registered phone number, including the area code, or + and the country code for a number outside Japan.')
     }
     case 'email':
       return input.length <= 254 && isEmailLike(input)
@@ -109,15 +111,18 @@ export function prefillFromCertificate(
   return prefill
 }
 
-const digitsOf = (value: string) => value.replace(/\D/g, '')
-
 const isEmailLike = (value: string) => /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(value)
 
-const ADDRESS_LINES = ['postalCode', 'state', 'city', 'address1', 'address2'] as const
+const addressOf = (owner: OwnerForm) => ({
+  country: owner.country,
+  postalCode: owner.postalCode ?? '',
+  state: owner.state ?? '',
+  city: owner.city ?? '',
+  address1: owner.address1 ?? '',
+  address2: owner.address2,
+})
 
-function hasAddress(owner: OwnerForm): boolean {
-  return ADDRESS_LINES.some((line) => (owner[line] ?? '').trim() !== '')
-}
+const hasAddress = (owner: OwnerForm) => hasAddressInput(addressOf(owner))
 
 /**
  * The first thing still missing, or `null` when the owner is complete.
@@ -142,11 +147,8 @@ export function validateOwner(
   }
   if (!owner.phone.trim()) return t('電話番号を入力してください。', 'Enter your phone number.')
 
-  const digits = digitsOf(owner.phone).length
-  if (digits < limits.phoneDigits.min || digits > limits.phoneDigits.max) {
-    return t(`電話番号は市外局番からの${limits.phoneDigits.min}桁または${limits.phoneDigits.max}桁を、数字とハイフンで入力してください。`,
-      `Enter a ${limits.phoneDigits.min}- or ${limits.phoneDigits.max}-digit phone number including the area code.`)
-  }
+  const phone = checkPhone(owner.phone, limits, locale)
+  if (!phone.ok) return phone.error
 
   const email = boxes.email.shown ? owner.email?.trim() : ''
   if (boxes.email.shown && boxes.email.required && !email) {
@@ -154,16 +156,10 @@ export function validateOwner(
   }
   if (email && !isEmailLike(email)) return t('メールアドレスの形式をご確認ください。', 'Enter a valid email address.')
 
+  // The API takes an address only as a whole. A building name alone is not an address.
   if (boxes.address.shown && (boxes.address.required || hasAddress(owner))) {
-    // The API takes an address only as a whole: postal code, prefecture,
-    // city and street. A building name alone is not an address.
-    if (!(owner.postalCode ?? '').trim()) return t('郵便番号を入力してください。', 'Enter your postal code.')
-    if (!/^\d{3}-?\d{4}$/.test((owner.postalCode ?? '').trim())) {
-      return t('郵便番号は7桁の数字で入力してください。', 'Enter a seven-digit postal code.')
-    }
-    if (!(owner.state ?? '').trim()) return t('都道府県を入力してください。', 'Enter your prefecture.')
-    if (!(owner.city ?? '').trim()) return t('市区町村を入力してください。', 'Enter your city or ward.')
-    if (!(owner.address1 ?? '').trim()) return t('番地を入力してください。', 'Enter your street address.')
+    const error = validateAddress(addressOf(owner), locale)
+    if (error) return error
   }
 
   return null
@@ -224,13 +220,7 @@ export function toOwnerInput(owner: OwnerForm, boxes: GuestBoxes = LEGACY_BOXES)
     email: (boxes.email.shown && owner.email?.trim()) || undefined,
   }
   if (boxes.address.shown && hasAddress(owner)) {
-    input.address = {
-      postalCode: (owner.postalCode ?? '').trim(),
-      state: (owner.state ?? '').trim(),
-      city: (owner.city ?? '').trim(),
-      address1: (owner.address1 ?? '').trim(),
-      address2: (owner.address2 ?? '').trim() || undefined,
-    }
+    input.address = toAddressInput(addressOf(owner))
   }
   return input
 }

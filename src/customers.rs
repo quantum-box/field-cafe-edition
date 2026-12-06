@@ -113,18 +113,9 @@ fn kana_key(value: &str) -> String {
 
 impl ExactContact {
     fn phone(value: &str) -> Result<Self, &'static str> {
-        let digits = db::phone_key(value);
-        if crate::limits::LIMITS
-            .phone_digits
-            .contains(digits.len() as i64)
-            && value
-                .chars()
-                .all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '-' | '(' | ')'))
-        {
-            Ok(Self::Phone(digits))
-        } else {
-            Err("市外局番から電話番号をすべて入力してください。")
-        }
+        crate::limits::normalize_phone(value)
+            .map(|phone| Self::Phone(db::phone_key(&phone)))
+            .ok_or("市外局番から電話番号をすべて入力してください。海外の番号は「+」と国番号から入力してください。")
     }
 
     fn email(value: &str) -> Result<Self, &'static str> {

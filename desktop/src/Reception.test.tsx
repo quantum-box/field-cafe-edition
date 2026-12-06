@@ -166,7 +166,7 @@ test('sends every entered field and shows the number issued by the API', async (
         nameKana: 'やまだ はなこ',
         phone: '090-1234-5678',
         email: 'hanako@example.com',
-        address: { postalCode: '1000001', state: '東京都', city: '千代田区', address1: '千代田1-1', address2: 'サンプル101' },
+        address: { country: 'JP', postalCode: '1000001', state: '東京都', city: '千代田区', address1: '千代田1-1', address2: 'サンプル101' },
       },
       dogs: [{ name: 'モカ', breed: 'トイプードル', ageYears: 5, sex: 'female' }],
       confirmedRules: ['vaccination', 'health', 'supervision', 'manners'],
