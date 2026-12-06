@@ -129,6 +129,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             post(member_number_reception::create),
         )
         .route(
+            "/v1/receptions/field-direct",
+            get(receptions::list_field_direct_receptions),
+        )
+        .route(
             "/v1/receptions/customer-lookup",
             post(customers::lookup_reception_customer),
         )

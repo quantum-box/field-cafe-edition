@@ -276,6 +276,99 @@ pub struct ListQuery {
     pub before_id: Option<u64>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FieldDirectQuery {
+    pub date: NaiveDate,
+}
+
+/// Field の画面で直接登録され、このアプリの受付票がない利用受付。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldDirectReception {
+    pub usage_reception_id: String,
+    pub received_at: String,
+    pub customer_id: Option<String>,
+    pub customer_name: String,
+    pub dog_names: Vec<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldDirectListResponse {
+    pub receptions: Vec<FieldDirectReception>,
+}
+
+/// 指定した営業日に Field へ直接登録された利用受付を返す。
+///
+/// このアプリが送った受付は `field_usage_id` で見分けて除く。残るのは Field の
+/// 画面などで登録された分で、店頭で Field と件数を突き合わせるために見せる。
+pub async fn list_field_direct_receptions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<FieldDirectQuery>,
+) -> Result<Json<FieldDirectListResponse>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let day_start = |date: NaiveDate| {
+        date.and_hms_opt(0, 0, 0)
+            .and_then(|start| start.and_local_timezone(clock::jst()).single())
+            .map(|start| start.with_timezone(&chrono::Utc))
+    };
+    let (Some(from), Some(until)) = (
+        day_start(query.date),
+        query.date.succ_opt().and_then(day_start),
+    ) else {
+        return Err(ApiError::bad_request("受付日を確認できません。"));
+    };
+    let recorded = state
+        .field
+        .list_usage_receptions(credentials.as_field(), from, until)
+        .await?;
+    if recorded.is_empty() {
+        return Ok(Json(FieldDirectListResponse { receptions: vec![] }));
+    }
+
+    let mut builder =
+        sqlx::QueryBuilder::new("SELECT field_usage_id FROM receptions WHERE tenant_id = ");
+    builder
+        .push_bind(credentials.tenant_id().to_owned())
+        .push(" AND field_usage_id IN (");
+    let mut ids = builder.separated(", ");
+    for reception in &recorded {
+        ids.push_bind(reception.id.clone());
+    }
+    builder.push(")");
+    let issued: std::collections::HashSet<String> = builder
+        .build_query_scalar()
+        .fetch_all(&state.pool)
+        .await?
+        .into_iter()
+        .collect();
+
+    let mut receptions: Vec<FieldDirectReception> = recorded
+        .into_iter()
+        .filter(|reception| !issued.contains(&reception.id))
+        .map(|reception| FieldDirectReception {
+            usage_reception_id: reception.id,
+            received_at: reception
+                .received_at
+                .with_timezone(&clock::jst())
+                .to_rfc3339_opts(SecondsFormat::Millis, false),
+            customer_id: reception.customer_id,
+            customer_name: reception.customer_name.unwrap_or_default(),
+            dog_names: reception
+                .subjects
+                .into_iter()
+                .map(|subject| subject.name)
+                .collect(),
+            note: reception.note,
+        })
+        .collect();
+    receptions.sort_by(|a, b| b.received_at.cmp(&a.received_at));
+    Ok(Json(FieldDirectListResponse { receptions }))
+}
+
 pub async fn create_reception(
     State(state): State<AppState>,
     headers: HeaderMap,

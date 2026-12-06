@@ -54,6 +54,8 @@ struct FieldStub {
     fail_after_membership_commit: Arc<Mutex<bool>>,
     usage_receipts: Arc<Mutex<UsageReceipts>>,
     usage_requests: Arc<Mutex<Vec<Value>>>,
+    /// Field の画面で直接登録された利用受付。(店舗, 受付) の組で持つ。
+    direct_usage: Arc<Mutex<Vec<(String, Value)>>>,
     drop_usage_response: Arc<Mutex<bool>>,
     allow_missing_phone: Arc<Mutex<bool>>,
     require_plan: Arc<Mutex<bool>>,
@@ -404,6 +406,48 @@ async fn stub_assignment(State(stub): State<FieldStub>) -> Json<Value> {
     Json(json!({"customer_id":assignment.customer_id,"version":assignment.version}))
 }
 
+/// 台帳の利用受付を、このアプリが送った分と直接登録された分を合わせて返す。
+async fn stub_list_usage_receptions(
+    State(stub): State<FieldStub>,
+    headers: axum::http::HeaderMap,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Json<Value> {
+    let tenant = headers["x-operator-id"].to_str().unwrap().to_owned();
+    let bound = |key: &str| {
+        chrono::DateTime::parse_from_rfc3339(&query[key]).expect("the range should be RFC 3339")
+    };
+    let (from, until) = (bound("receivedFrom"), bound("receivedUntil"));
+    let mut items: Vec<Value> = stub
+        .usage_receipts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|((owner, _), _)| owner == &tenant)
+        .map(|(_, (body, response))| {
+            json!({"id":response["id"],"customerId":body["customerId"],"customerName":"Cafe の受付",
+                "receivedAt":body["receivedAt"],"note":body["note"],"subjects":[]})
+        })
+        .collect();
+    items.extend(
+        stub.direct_usage
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(owner, _)| owner == &tenant)
+            .map(|(_, item)| item.clone()),
+    );
+    items.retain(|item| {
+        let at =
+            chrono::DateTime::parse_from_rfc3339(item["receivedAt"].as_str().unwrap()).unwrap();
+        from <= at && at < until
+    });
+    let total = items.len();
+    let offset: usize = query["offset"].parse().unwrap();
+    let limit: usize = query["limit"].parse().unwrap();
+    let page: Vec<Value> = items.into_iter().skip(offset).take(limit).collect();
+    Json(json!({"items":page,"limit":limit,"offset":offset,"total":total}))
+}
+
 async fn stub_usage_reception(
     State(stub): State<FieldStub>,
     headers: axum::http::HeaderMap,
@@ -515,7 +559,10 @@ async fn start_field_stub() -> (SocketAddr, FieldStub) {
             "/v1/erp/membership/registrations",
             post(stub_register_membership),
         )
-        .route("/v1/erp/usage-receptions", post(stub_usage_reception))
+        .route(
+            "/v1/erp/usage-receptions",
+            post(stub_usage_reception).get(stub_list_usage_receptions),
+        )
         .route("/v1/storekit/customers", get(stub_list).post(stub_create))
         .route(
             "/v1/storekit/customers/{customer_id}",
@@ -1704,6 +1751,72 @@ async fn filters_receptions_by_customer() {
     let receptions = body["receptions"].as_array().unwrap();
     assert_eq!(receptions.len(), 1);
     assert_eq!(receptions[0]["customer"]["customerId"], customer_id);
+}
+
+#[tokio::test]
+async fn field_direct_receptions_list_what_field_recorded_without_a_cafe_receipt() {
+    let app = test_app!("field_direct_receptions");
+    let (status, issued) = app.post_reception(&reception("090-8888-2011", 1)).await;
+    assert_eq!(status, StatusCode::CREATED, "{issued}");
+    let today = issued["businessDate"].as_str().unwrap().to_owned();
+    let direct = |id: &str, name: &str, time: &str, dogs: &[&str]| {
+        json!({"id":id,"customerId":format!("cus_{id}"),"customerName":name,
+            "receivedAt":format!("{today}T{time}+09:00"),"note":null,
+            "subjects":dogs.iter().map(|dog| json!({"id":format!("csj_{dog}"),"name":dog})).collect::<Vec<_>>()})
+    };
+    {
+        let mut ledger = app.field.direct_usage.lock().unwrap();
+        ledger.push((
+            OPERATOR_ID.to_owned(),
+            direct(
+                "urc_direct_1",
+                "Michelle",
+                "00:00:00",
+                &["ROSCOE", "ROSCHE"],
+            ),
+        ));
+        ledger.push((
+            OPERATOR_ID.to_owned(),
+            direct("urc_direct_2", "髙橋 直之", "23:59:59", &["Kamui"]),
+        ));
+        ledger.push((
+            OTHER_OPERATOR_ID.to_owned(),
+            direct("urc_direct_3", "他店のお客さま", "12:00:00", &[]),
+        ));
+    }
+
+    let uri = format!("/v1/receptions/field-direct?date={today}");
+    let (status, body) = app.get(&uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows = body["receptions"].as_array().unwrap();
+    // Cafe が送った受付と他店の受付は出ない。新しい順に並ぶ。
+    assert_eq!(rows.len(), 2, "{body}");
+    assert_eq!(rows[0]["usageReceptionId"], "urc_direct_2");
+    assert_eq!(rows[0]["customerName"], "髙橋 直之");
+    assert_eq!(rows[0]["receivedAt"], format!("{today}T23:59:59.000+09:00"));
+    assert_eq!(rows[1]["dogNames"], json!(["ROSCOE", "ROSCHE"]));
+
+    // 営業日は JST で区切る。前日と翌日には出ない。
+    let date = chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d").unwrap();
+    for other in [date.pred_opt().unwrap(), date.succ_opt().unwrap()] {
+        let (status, body) = app
+            .get(&format!("/v1/receptions/field-direct?date={other}"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["receptions"].as_array().unwrap().is_empty(), "{body}");
+    }
+
+    let (_, other_store) = app.get_as(OTHER_OPERATOR_ID, &uri).await;
+    assert_eq!(other_store["receptions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        other_store["receptions"][0]["usageReceptionId"],
+        "urc_direct_3"
+    );
+
+    let (status, _) = app.get_anonymous(&uri).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = app.get("/v1/receptions/field-direct").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

@@ -147,6 +147,32 @@ test('reports unavailable status instead of calling it confirmed or an empty pen
   expect(screen.queryByText('スタッフ確認待ちのお客さまはいません。')).not.toBeInTheDocument()
 })
 
+test('shows receptions registered directly in Field under the Cafe receipts', async () => {
+  const requests: string[] = []
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/receptions\/field-direct\?/, url => {
+    requests.push(url)
+    return json({ receptions: [
+      { usageReceptionId: 'urc_1', receivedAt: '2026-12-05T13:13:00.000+09:00', customerId: 'cus_1', customerName: 'Michelle', dogNames: ['ROSCOE', 'ROSCHE'], note: null },
+      { usageReceptionId: 'urc_2', receivedAt: '2026-12-05T13:17:00.000+09:00', customerId: 'cus_2', customerName: '髙橋 直之', dogNames: ['Kamui'], note: null },
+    ] })
+  }])
+  mockApi(routes)
+  render(<ReceptionAdmin />)
+  expect(await screen.findByRole('heading', { name: 'Fieldで直接登録された受付' })).toBeInTheDocument()
+  expect(screen.getByText('Michelle')).toBeInTheDocument()
+  expect(screen.getByText(/ROSCOE・ROSCHE · 2頭/)).toBeInTheDocument()
+  expect(new URL(requests[0], 'http://localhost').searchParams.get('date')).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+
+  fireEvent.change(screen.getByLabelText('受付を検索'), { target: { value: 'kamui' } })
+  fireEvent.click(screen.getByRole('button', { name: '検索' }))
+  await waitFor(() => expect(screen.queryByText('Michelle')).not.toBeInTheDocument())
+  expect(screen.getByText('髙橋 直之')).toBeInTheDocument()
+
+  fireEvent.click(screen.getByLabelText('スタッフ確認待ちのみ'))
+  await waitFor(() => expect(screen.queryByRole('heading', { name: 'Fieldで直接登録された受付' })).not.toBeInTheDocument())
+})
+
 test('records a member by number alone without asking for the guest fields', async () => {
   selectStore({ id: 'tn_test', name: 'テスト店舗' })
   const sent: unknown[] = []

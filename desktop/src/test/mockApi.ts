@@ -117,6 +117,7 @@ export const defaultRoutes = (): [RegExp, Handler][] => [
   [/\/v1\/dashboard$/, () => json(DASHBOARD)],
   [/\/v1\/customers\/[^?]+$/, () => json(CUSTOMER_DETAIL)],
   [/\/v1\/customers(\?|$)/, () => json({ customers: [CUSTOMER] })],
+  [/\/v1\/receptions\/field-direct\?/, () => json({ receptions: [] })],
   [/\/v1\/receptions(\?|$)/, () => json({ receptions: [RECEPTION] })],
   [/\/v1\/pre-receptions\/482913\/confirm$/, () => json({ ...RECEPTION, status: 'accepted' }, 201)],
   [/\/v1\/pre-receptions\/123456\/confirm$/, () => json({ ...RECEPTION, status: 'accepted' }, 201)],
