@@ -134,3 +134,14 @@ it('adds breed and sex only to empty fields for the matching dog', () => {
   expect(prefill({ ...dog, breed: 'ミックス', sex: 'male' }).dog).toEqual({})
   expect(prefill({ ...dog, name: 'ココ' })).toMatchObject({ dog: {}, nameMismatch: true })
 })
+
+it('adds the owner’s kana, phone and whole address only to blank fields', () => {
+  const ownerAddress = { postalCode: '150-0041', state: '東京都', city: '渋谷区', address1: '神南1-2-3' }
+  const certificate = { ownerName: '架空 花子', ownerNameKana: 'カソウ ハナコ', ownerPhone: '090-1234-5678', ownerAddress }
+  const boxes = { ...LEGACY_BOXES, address: { ...LEGACY_BOXES.address, shown: true } }
+  const prefill = (owner: typeof EMPTY_OWNER) => prefillFromCertificate(owner, emptyDog(), certificate, boxes, LIMITS).owner
+  expect(prefill(EMPTY_OWNER)).toEqual({ name: '架空 花子', nameKana: 'カソウ ハナコ', phone: '090-1234-5678', ...ownerAddress })
+  expect(prefill({ ...EMPTY_OWNER, name: '架空花子', phone: '080-0000-0000', city: '港区' })).toEqual({ nameKana: 'カソウ ハナコ' })
+  expect(prefill({ ...EMPTY_OWNER, name: '別人 太郎' })).toEqual({})
+  expect(prefillFromCertificate(EMPTY_OWNER, emptyDog(), certificate, LEGACY_BOXES, LIMITS).owner).not.toHaveProperty('city')
+})
