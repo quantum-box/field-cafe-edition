@@ -9,7 +9,11 @@ import styles from './styles.css?inline'
 const sampleExpiry = '2025-11-28'
 const sampleRabies = {
   issuedOn: '2026-11-10', expiresOn: '2027-11-10', expiryAbsent: false, vaccineType: 'rabies',
-  details: { ownerName: '架空 花子', ownerBirthDate: '1986-07-14', dogName: 'モカ', dogBirthDate: '2021-03-16' },
+  details: {
+    ownerName: '架空 花子', ownerBirthDate: '1986-07-14', ownerPhone: '090-0000-1234',
+    ownerAddress: { postalCode: '150-0041', state: '東京都', city: '渋谷区', address1: '神南1-2-3' },
+    dogName: 'モカ', dogBirthDate: '2021-03-16', dogBreed: '柴', dogSex: 'female',
+  },
 }
 
 const meta = {
@@ -24,7 +28,7 @@ const meta = {
   beforeEach: ({ id }) => {
     const fetch = window.fetch
     selectStore(demoStore)
-    const scanFirst = id.endsWith('--rabies-certificate-first')
+    const scanFirst = /--(rabies-certificate-first|two-dog-certificates-first)$/.test(id)
     const pending = {
       code: '482913',
       status: 'pending',
@@ -75,6 +79,7 @@ const meta = {
           ...(scanFirst ? [
             { fieldKey: 'customer_birth_date', label: '生年月日', enabled: true, required: true },
             { fieldKey: 'subject_birth_date', label: '愛犬の誕生日', enabled: true, required: true },
+            { fieldKey: 'customer_address', label: '住所', enabled: true, required: false },
           ] : []),
         ] }
         : demoForm)
@@ -216,6 +221,24 @@ export const RabiesCertificateFirst: Story = {
     await expect(canvas.getByText(sampleRabies.details.ownerBirthDate)).toBeVisible()
     await expect(canvas.getByText(sampleRabies.details.dogBirthDate)).toBeVisible()
     canvas.getByRole('button', { name: '読み取った内容を使う' }).scrollIntoView({ block: 'center' })
+  },
+}
+
+export const TwoDogCertificatesFirst: Story = {
+  name: '2頭分の証明書を先に読み取る',
+  render: () => <Reception />,
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByText('愛犬 2頭', { exact: true }))
+    await userEvent.click(canvas.getByRole('button', { name: /次へ進む/ }))
+    await userEvent.click(canvas.getByRole('button', { name: '接種証明書を先に読み取る' }))
+    await uploadSampleCertificate(canvas.getByLabelText('1頭目の接種証明書の写真'), 'rabies')
+    await expect(await canvas.findByRole('button', { name: '読み取った内容を1頭目に使う' })).toBeVisible()
+    await uploadSampleCertificate(canvas.getByLabelText('2頭目の接種証明書の写真'), 'rabies')
+    await expect(await canvas.findByRole('button', { name: '読み取った内容を2頭目に使う' })).toBeVisible()
+    await expect(canvas.getByRole('button', { name: '読み取った内容を1頭目に使う' })).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: '読み取った内容を1頭目に使う' }))
+    await expect(canvas.getByLabelText('番地')).toHaveValue('神南1-2-3')
+    canvas.getByRole('button', { name: '読み取った内容を2頭目に使う' }).scrollIntoView({ block: 'center' })
   },
 }
 

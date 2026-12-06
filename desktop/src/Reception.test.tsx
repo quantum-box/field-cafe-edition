@@ -812,11 +812,10 @@ test('applies a rabies certificate before the guest fields and retains it for th
   expect(name).toHaveValue('')
   fireEvent.change(screen.getByLabelText(/電話番号 必須/), { target: { value: '090-1234-5678' } })
   fireEvent.click(screen.getByRole('button', { name: '接種証明書を先に読み取る' }))
-  fireEvent.click(screen.getByRole('radio', { name: '2頭目' }))
-  fireEvent.change(screen.getByLabelText('接種証明書の写真'), { target: { files: [new File(['jpeg'], 'rabies.jpg', { type: 'image/jpeg' })] } })
+  fireEvent.change(screen.getByLabelText('2頭目の接種証明書の写真'), { target: { files: [new File(['jpeg'], 'rabies.jpg', { type: 'image/jpeg' })] } })
   expect(await screen.findByText('狂犬病予防接種証明書')).toBeInTheDocument()
   expect(name).toHaveValue('')
-  fireEvent.click(screen.getByRole('button', { name: '読み取った内容を使う' }))
+  fireEvent.click(screen.getByRole('button', { name: '読み取った内容を2頭目に使う' }))
   expect(name).toHaveValue('架空 花子')
   expect(screen.getByRole('button', { name: '生年月日' })).toHaveTextContent('1986/07/14')
   expect(screen.getByLabelText(/電話番号 必須/)).toHaveValue('090-1234-5678')
@@ -846,6 +845,55 @@ test('applies a rabies certificate before the guest fields and retains it for th
   })
 })
 
+
+test('reads one certificate per dog without losing the first scan, filling the address and keeping the photo', async () => {
+  const certificates = [
+    { issuedOn: '2026-01-10', expiresOn: '2027-01-10', expiryAbsent: false, vaccineType: 'rabies', details: {
+      ownerName: '架空 花子', ownerPhone: '090-1234-5678', dogName: 'モカ', dogBreed: '柴', dogSex: 'female',
+      ownerAddress: { postalCode: '150-0041', state: '東京都', city: '渋谷区', address1: '神南1-2-3', address2: 'サンプル101' } } },
+    { issuedOn: '2026-02-01', expiresOn: '2027-02-01', expiryAbsent: false, vaccineType: 'combination_vaccination', details: {
+      ownerName: '架空 花子', dogName: 'ラテ', dogBreed: 'トイプードル', dogSex: 'male' } },
+  ]
+  const postal = vi.fn(() => json({ items: [postalResult()] }))
+  mockApi([
+    [/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields, { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true }] })],
+    [/\/v1\/reception-credentials\/extract\?includeDetails=true$/, () => json(certificates.shift())],
+    [/\/v1\/postal-code-addresses\?postalCode=/, postal],
+    ...defaultRoutes(),
+  ])
+  await renderConnected()
+  chooseCourse(2)
+  fireEvent.click(screen.getByRole('button', { name: '接種証明書を先に読み取る' }))
+  fireEvent.change(screen.getByLabelText('1頭目の接種証明書の写真'), { target: { files: [new File(['a'], 'moka.jpg', { type: 'image/jpeg' })] } })
+  expect(await screen.findByText('柴')).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('2頭目の接種証明書の写真'), { target: { files: [new File(['b'], 'latte.jpg', { type: 'image/jpeg' })] } })
+  expect(await screen.findByText('トイプードル')).toBeInTheDocument()
+  expect(screen.getByText('柴')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '読み取った内容を1頭目に使う' }))
+  fireEvent.click(screen.getByRole('button', { name: '読み取った内容を2頭目に使う' }))
+
+  expect(screen.getByLabelText(/お名前 必須/)).toHaveValue('架空 花子')
+  expect(screen.getByLabelText(/電話番号 必須/)).toHaveValue('090-1234-5678')
+  expect(screen.getByLabelText('郵便番号')).toHaveValue('150-0041')
+  expect(screen.getByLabelText('都道府県')).toHaveValue('東京都')
+  expect(screen.getByLabelText('市区町村')).toHaveValue('渋谷区')
+  expect(screen.getByLabelText('番地')).toHaveValue('神南1-2-3')
+  expect(screen.getByLabelText('建物名・部屋番号')).toHaveValue('サンプル101')
+  await new Promise(resolve => setTimeout(resolve, 500))
+  expect(postal).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('番地')).toHaveValue('神南1-2-3')
+
+  fireEvent.change(screen.getByLabelText(/ふりがな 必須/), { target: { value: 'かくう はなこ' } })
+  next()
+  expect(screen.getAllByLabelText(/愛犬のお名前 必須/).map(input => (input as HTMLInputElement).value)).toEqual(['モカ', 'ラテ'])
+  expect(screen.getAllByLabelText(/犬種 必須/).map(input => (input as HTMLInputElement).value)).toEqual(['柴', 'トイプードル'])
+  screen.getAllByPlaceholderText('3').forEach(input => fireEvent.change(input, { target: { value: '4' } }))
+  next()
+  expect(screen.getByRole('button', { name: '証明書 1 の有効期限' })).toHaveTextContent('2027/01/10')
+  expect(screen.getByRole('button', { name: '証明書 2 の有効期限' })).toHaveTextContent('2027/02/01')
+  expect(screen.getByRole('img', { name: '証明書 1 の写真' })).toBeInTheDocument()
+  expect(screen.getByRole('img', { name: '証明書 2 の写真' })).toBeInTheDocument()
+})
 
 test('automatically restores a staged certificate when staff opens a saved code', async () => {
   let sent: { reception?: { newCredentials?: unknown[] } } | undefined

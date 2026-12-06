@@ -24,7 +24,7 @@ export function anniversary(value: string): string {
   return next.toISOString().slice(0, 10)
 }
 
-export default function CredentialPhoto({ label, dates, disabled, onChange, onBusyChange, onRead, includeDetails = false, allowManual = true, expectedType, locale = 'ja' }: {
+export default function CredentialPhoto({ label, dates, disabled, onChange, onBusyChange, onRead, onPhoto, initialPhoto, includeDetails = false, allowManual = true, expectedType, locale = 'ja' }: {
   label: string
   locale?: ReceptionLocale
   dates: CredentialEdits
@@ -32,12 +32,15 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
   onChange: (dates: CredentialEdits) => void
   onBusyChange: (busy: boolean) => void
   onRead?: (result: CredentialDates | null) => void
+  onPhoto?: (photo: File) => void
+  /** 先に読み取った証明書の写真。同じ証明書をもう一度撮らずに見比べられるようにする。 */
+  initialPhoto?: File
   includeDetails?: boolean
   allowManual?: boolean
   expectedType?: VaccineCertificateType
 }) {
   const t = receptionTranslator(locale)
-  const [photo, setPhoto] = useState<File | null>(null)
+  const [photo, setPhoto] = useState<File | null>(initialPhoto ?? null)
   const [preview, setPreview] = useState('')
   const [reading, setReading] = useState(false)
   const [error, setError] = useState('')
@@ -71,6 +74,7 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
     const controller = new AbortController()
     request.current = controller
     setPhoto(file)
+    onPhoto?.(file)
     setError('')
     setTypeMismatch(false)
     setIssue(null)

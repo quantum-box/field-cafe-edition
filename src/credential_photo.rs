@@ -10,6 +10,7 @@ use axum::{
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::gateway::{resolve_credentials, ApiError, AppState};
 
@@ -45,6 +46,32 @@ pub struct CertificateDetails {
     pub dog_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dog_birth_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_phone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_address: Option<CertificateAddress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dog_breed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dog_sex: Option<DogSex>,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateAddress {
+    pub postal_code: String,
+    pub state: String,
+    pub city: String,
+    pub address1: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address2: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum DogSex {
+    Male,
+    Female,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -79,6 +106,14 @@ pub(crate) fn ocr_schema(include_details: bool) -> Vec<Value> {
             json!({"key":"owner_birth_date", "label":"飼い主の生年月日と明記された日付だけを YYYY-MM-DD で。犬の生年月日、接種日、発行日とは区別。和暦は西暦へ。不明なら null", "fieldType":"date"}),
             json!({"key":"dog_name", "label":"この接種証明書の犬の名前（犬名、愛犬名）。飼い主名、犬種、獣医師名とは区別。対象を一頭に特定できない場合は null", "fieldType":"text"}),
             json!({"key":"dog_birth_date", "label":"この犬の生年月日と明記された日付だけを YYYY-MM-DD で。飼い主の生年月日や接種日と区別。和暦は西暦へ。年齢からの推測はせず、不明なら null", "fieldType":"date"}),
+            json!({"key":"owner_phone", "label":"飼い主（所有者）の電話番号を数字とハイフンで。動物病院・発行者の電話番号とは区別し、不明なら null", "fieldType":"text"}),
+            json!({"key":"owner_postal_code", "label":"飼い主の住所の郵便番号を数字7桁で。動物病院・発行者の住所とは区別し、記載がなければ null", "fieldType":"text"}),
+            json!({"key":"owner_state", "label":"飼い主の住所の都道府県。記載が市区町村からでも、市区町村から明らかなら補う。動物病院・発行者の住所とは区別し、不明なら null", "fieldType":"text"}),
+            json!({"key":"owner_city", "label":"飼い主の住所の市区町村（政令市は区まで）。動物病院・発行者の住所とは区別し、不明なら null", "fieldType":"text"}),
+            json!({"key":"owner_address1", "label":"飼い主の住所のうち町名・番地（例: 神南1-2-3）。町名を落とさない。建物名は含めない。不明なら null", "fieldType":"text"}),
+            json!({"key":"owner_address2", "label":"飼い主の住所の建物名・部屋番号。記載がなければ null", "fieldType":"text"}),
+            json!({"key":"dog_breed", "label":"この犬の犬種（種類）を印字どおりに。毛色とは区別し、不明なら null", "fieldType":"text"}),
+            json!({"key":"dog_sex", "label":"この犬の性別。オス・雄・牡・♂ は male、メス・雌・牝・♀ は female。不明なら null", "fieldType":"select", "options":["male", "female"]}),
         ]);
     }
     schema
@@ -149,6 +184,14 @@ pub(crate) fn from_fields(fields: &BTreeMap<String, Value>) -> CredentialDates {
             owner_birth_date: birth_date("owner_birth_date"),
             dog_name: name(fields.get("dog_name"), 60),
             dog_birth_date: birth_date("dog_birth_date"),
+            owner_phone: phone(fields.get("owner_phone")),
+            owner_address: address(fields),
+            dog_breed: name(fields.get("dog_breed"), 60),
+            dog_sex: match fields.get("dog_sex").and_then(Value::as_str) {
+                Some("male") => Some(DogSex::Male),
+                Some("female") => Some(DogSex::Female),
+                _ => None,
+            },
         };
         (details != CertificateDetails::default()).then_some(details)
     } else {
@@ -174,6 +217,44 @@ fn name(value: Option<&Value>, max_len: usize) -> Option<String> {
     let text = value?.as_str()?.trim();
     (!text.is_empty() && text.chars().count() <= max_len && !text.chars().any(char::is_control))
         .then(|| text.to_owned())
+}
+
+fn phone(value: Option<&Value>) -> Option<String> {
+    let text: String = value?
+        .as_str()?
+        .nfkc()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| {
+            if matches!(c, 'ー' | '−' | '‐' | '–' | '—') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    (text.chars().all(|c| c.is_ascii_digit() || c == '-') && (10..=11).contains(&digits))
+        .then_some(text)
+}
+
+/// Only a complete address is used: the reception form rejects one without a
+/// postal code, prefecture, city and street.
+fn address(fields: &BTreeMap<String, Value>) -> Option<CertificateAddress> {
+    let text = |key: &str, max_len| name(fields.get(key), max_len);
+    let digits: String = fields
+        .get("owner_postal_code")?
+        .as_str()?
+        .nfkc()
+        .filter(char::is_ascii_digit)
+        .collect();
+    (digits.len() == 7).then_some(())?;
+    Some(CertificateAddress {
+        postal_code: format!("{}-{}", &digits[..3], &digits[3..]),
+        state: text("owner_state", 64)?,
+        city: text("owner_city", 128)?,
+        address1: text("owner_address1", 255)?,
+        address2: text("owner_address2", 255),
+    })
 }
 
 fn reason(value: Option<&Value>) -> Option<String> {
@@ -337,6 +418,41 @@ mod tests {
         let details = read.details.unwrap();
         assert_eq!(details.owner_birth_date, None);
         assert_eq!(details.dog_birth_date, None);
+    }
+
+    #[test]
+    fn recognized_certificates_read_the_owner_contact_and_dog_profile() {
+        let mut fields = BTreeMap::from([
+            ("document_status".into(), json!("certificate")),
+            ("owner_phone".into(), json!("０９０ー1234-5678")),
+            ("owner_postal_code".into(), json!("〒１５０-００４１")),
+            ("owner_state".into(), json!("東京都")),
+            ("owner_city".into(), json!("渋谷区")),
+            ("owner_address1".into(), json!("神南1-2-3")),
+            ("owner_address2".into(), json!(null)),
+            ("dog_breed".into(), json!("柴")),
+            ("dog_sex".into(), json!("female")),
+        ]);
+        let details = from_fields(&fields).details.unwrap();
+        assert_eq!(details.owner_phone.as_deref(), Some("090-1234-5678"));
+        assert_eq!(
+            details.owner_address,
+            Some(CertificateAddress {
+                postal_code: "150-0041".into(),
+                state: "東京都".into(),
+                city: "渋谷区".into(),
+                address1: "神南1-2-3".into(),
+                address2: None,
+            })
+        );
+        assert_eq!(details.dog_breed.as_deref(), Some("柴"));
+        assert_eq!(details.dog_sex, Some(DogSex::Female));
+
+        fields.insert("owner_city".into(), json!(null));
+        fields.insert("owner_phone".into(), json!("03-1234"));
+        let details = from_fields(&fields).details.unwrap();
+        assert_eq!(details.owner_address, None);
+        assert_eq!(details.owner_phone, None);
     }
 
     #[test]
