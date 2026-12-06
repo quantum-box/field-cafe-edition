@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { emptyDog, validateDog, validateOwner, toDogInput, toOwnerInput, type DogForm } from './receptionForm'
+import { emptyDog, receptionFormFor, validateDog, validateOwner, toDogInput, toOwnerInput, type DogForm } from './receptionForm'
 import type { Limits, ReceptionForm, ReceptionOwnerInput } from './api'
 
 const limits: Limits = { dogAgeYears: { min: 0, max: 30 }, phoneDigits: { min: 10, max: 11 } }
@@ -96,4 +96,23 @@ test('a Field custom field that repeats the built-in breed or age is filled from
   // 犬種・年齢は固定欄で聞くので、追加項目として空でも不足にしない。
   expect(validateDog(0, dog(), limits, form)).toBe('体格を入力してください。')
   expect(toDogInput(dog({ customFields: { size: '小型' } }), form).customFields).toEqual({ size: '小型', breed: 'トイプードル', age: 5 })
+})
+
+test('applies the guest-only requirements to guests but not to staff entry', () => {
+  const form = {
+    receptionFields: [
+      { fieldKey: 'customer_name_kana', label: 'ふりがな', enabled: true, required: false, requiredForSelfEntry: false },
+      { fieldKey: 'customer_phone', label: '電話番号', enabled: true, required: false, requiredForSelfEntry: false },
+      { fieldKey: 'customer_birth_date', label: '生年月日', enabled: true, required: false, requiredForSelfEntry: true },
+      { fieldKey: 'customer_email', label: 'メール', enabled: true, required: true, requiredForSelfEntry: false },
+    ],
+    customFieldDefinitions: [],
+  } as unknown as ReceptionForm
+  const filled = owner({ phone: '', email: 'hanako@example.com' })
+
+  expect(validateOwner(filled, limits, receptionFormFor(form, true))).toBeNull()
+  expect(validateOwner(filled, limits, receptionFormFor(form, false))).toBe('生年月日を入力してください。')
+  expect(validateOwner({ ...filled, birthDate: '1990-01-01' }, limits, receptionFormFor(form, false))).toBeNull()
+  // スタッフ用の必須は、スタッフの入力でもそのまま当てる。
+  expect(validateOwner({ ...filled, email: '' }, limits, receptionFormFor(form, true))).toBe('メールを入力してください。')
 })

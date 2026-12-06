@@ -57,7 +57,10 @@ export interface ReceptionField {
   fieldKey: string
   label: string
   enabled: boolean
+  /** 店頭スタッフが入力するときの必須（Field の「必須」）。 */
   required: boolean
+  /** お客さま自身が入力するときの必須（Field の「お客様入力で必須」）。 */
+  requiredForSelfEntry?: boolean
 }
 
 export type CustomValues = Record<string, string | number | boolean | null>

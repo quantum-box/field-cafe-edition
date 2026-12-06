@@ -153,6 +153,22 @@ export function toOwnerInput(owner: ReceptionOwnerInput, form?: ReceptionForm): 
   }
 }
 
+/**
+ * 入力する人に合わせた受付フォーム。
+ *
+ * Field には「必須」（店頭スタッフ用）と「お客様入力で必須」の2つがある。
+ * スタッフの入力には前者だけを当て、お客さま向けの必須は求めない。お客さま
+ * 自身の入力には両方を当てる（受付は店舗の資格情報で Field に登録するので、
+ * スタッフ用の必須も満たしている必要がある）。
+ */
+export function receptionFormFor(form: ReceptionForm, staffEntry: boolean): ReceptionForm {
+  if (staffEntry) return form
+  return {
+    ...form,
+    receptionFields: form.receptionFields.map((field) => ({ ...field, required: field.required || Boolean(field.requiredForSelfEntry) })),
+  }
+}
+
 export function fieldSetting(form: ReceptionForm | undefined, key: string, label = key, required = false) {
   return form?.receptionFields?.find((field) => field.fieldKey === key) ?? { fieldKey: key, label, enabled: !form?.receptionFields, required }
 }

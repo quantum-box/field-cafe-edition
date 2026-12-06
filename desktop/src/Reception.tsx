@@ -40,6 +40,7 @@ import {
   validateDog,
   validateDogs,
   validateOwner,
+  receptionFormFor,
   type DogForm,
 } from './receptionForm'
 import { HEALTH_POLL_INTERVAL_MS, type ConnectionState } from './connection'
@@ -95,6 +96,8 @@ export function msUntilNextPricingBoundary(now: Date): number {
 }
 
 export default function Reception({ initialCode = '', onCancel, returningCustomer, staff = false }: { initialCode?: string; onCancel?: () => void; returningCustomer?: ReturningCustomer; staff?: boolean } = {}) {
+  // 店頭スタッフの入力（再来店の呼び出し・事前受付の確認）。お客さま向けの必須は当てない。
+  const staffEntry = staff || Boolean(returningCustomer)
   const [locale, setLocale] = useState<ReceptionLocale>('ja')
   const t = receptionTranslator(locale)
   const steps = locale === 'en' ? ENGLISH_STEPS : STEPS
@@ -191,14 +194,14 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
     try {
       const fresh = await fetchReceptionForm(signal)
       const consentsChanged = JSON.stringify(formRef.current?.fieldConsentItems ?? null) !== JSON.stringify(fresh.fieldConsentItems ?? null)
-      setForm(fresh)
+      setForm(receptionFormFor(fresh, staffEntry))
       // 確認事項が変わっていなければ、読み直しのあいだに付けたチェックは消さない。
       if (!keepCurrent || consentsChanged) setFieldConsents({})
     } catch (error) {
       if (signal?.aborted || keepCurrent) return
       setFormError(error instanceof Error ? error.message : '受付フォームを読み込めませんでした')
     }
-  }, [])
+  }, [staffEntry])
 
   // 料金は 15:00 と 0:00（JST）で1日利用・夕方利用が切り替わる（API の pricing.rs）。
   // 画面を開いたまま境目をまたぐと古い料金を見せたまま新しい料金で受け付けて
