@@ -84,4 +84,16 @@ describe('automatic certificate prefill', () => {
     expect(screen.getByRole('textbox', { name: /^お名前/ })).toHaveValue('')
     expect(screen.queryByText(/自動入力しました/)).not.toBeInTheDocument()
   })
+
+  it('asks a returning guest for the certificate before the dog details', () => {
+    render(<ReceptionFlow tenantId="tn_certificatetest" form={form} onScanCertificate={vi.fn()} onSubmitReception={vi.fn()} />)
+    fireEvent.click(screen.getByRole('radio', { name: /愛犬 1頭/ }))
+    fireEvent.click(screen.getByRole('radio', { name: '以前利用したことがある' }))
+    fireEvent.click(screen.getByRole('button', { name: '次へ進む' }))
+    expect(screen.getByRole('region', { name: '混合ワクチンの接種証明書から入力する' })).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '090-1234-5678' } })
+    fireEvent.click(screen.getByRole('button', { name: '次へ進む' }))
+    expect(screen.getByRole('textbox', { name: /^愛犬のお名前/ })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '混合ワクチンの接種証明書から入力する' })).not.toBeInTheDocument()
+  })
 })
