@@ -880,6 +880,10 @@ export interface CertificateDetails {
   ownerBirthDate?: string
   dogName?: string
   dogBirthDate?: string
+  ownerPhone?: string
+  ownerAddress?: { postalCode: string; state: string; city: string; address1: string; address2?: string }
+  dogBreed?: string
+  dogSex?: 'male' | 'female'
 }
 
 export interface CredentialReadingIssue {

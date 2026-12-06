@@ -1,5 +1,5 @@
-import CredentialPhoto, { type CredentialEdits } from './CredentialPhoto'
-import CertificatePrefill, { certificateTitle, vaccinationType } from './CertificatePrefill'
+import CredentialPhoto from './CredentialPhoto'
+import CertificatePrefill, { certificateTitle, vaccinationType, type ApplyCertificate } from './CertificatePrefill'
 import { DatePicker } from './DatePicker'
 import { ChoiceSelect } from './ChoiceSelect'
 import { OwnerFields, CustomFields } from './ReceptionFields'
@@ -17,7 +17,6 @@ import {
   fetchReceptionMembership,
   type ReceptionMembershipView,
   type NewReceptionCredential,
-  type CredentialDates,
   type ReceptionCredentialUpdate,
   fetchPreReception,
   fetchPreReceptionResult,
@@ -122,7 +121,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
     else next.delete(key)
     return next
   })
-  const [newCredentials, setNewCredentials] = useState<(NewReceptionCredential & { draftId: string; expiryAbsent?: boolean; manual?: boolean })[]>([])
+  const [newCredentials, setNewCredentials] = useState<(NewReceptionCredential & { draftId: string; expiryAbsent?: boolean; manual?: boolean; photo?: File })[]>([])
   const [credentialUpdates, setCredentialUpdates] = useState<(ReceptionCredentialUpdate & { expiryAbsent?: boolean; manual?: boolean })[]>([])
   const [pendingStaffCode, setPendingStaffCode] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
@@ -136,6 +135,8 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
   const [postalCandidates, setPostalCandidates] = useState<PostalAddress[]>([])
   const [postalRetry, setPostalRetry] = useState(0)
   const addressRevision = useRef(0)
+  // 証明書から番地まで入れた郵便番号。検索し直すと町名だけの住所で番地が消えるので、引かない。
+  const certificatePostalCode = useRef('')
   const postalCode = owner.address?.postalCode ?? ''
   const [dogs, setDogs] = useState<DogForm[]>([emptyDog()])
   const [confirmedRules, setConfirmedRules] = useState<string[]>([])
@@ -399,6 +400,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
     setPostalMessage('')
     if (!form || !fieldSetting(form, 'customer_address', '住所').enabled || !/^\d{7}$/.test(normalized)) return
     if (returningCustomer?.owner.address?.postalCode === postalCode && addressRevision.current === 0 && postalRetry === 0) return
+    if (certificatePostalCode.current === normalized) return
     let active = true
     const revision = addressRevision.current
     const controller = new AbortController()
@@ -447,16 +449,28 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
 
   const dogOptions = dogs.map((dog, index) => ({ value: String(index), label: dog.name || t(`${index + 1}頭目`, `Dog ${index + 1}`) }))
 
-  const applyCertificatePrefill = (dogIndex: number, dates: CredentialEdits, scan: CredentialDates) => {
+  const prefillFields = {
+    ownerBirthDate: fieldSetting(form ?? undefined, 'customer_birth_date').enabled,
+    ownerPhone: fieldSetting(form ?? undefined, 'customer_phone').enabled,
+    ownerAddress: fieldSetting(form ?? undefined, 'customer_address').enabled,
+    dogSex: fieldSetting(form ?? undefined, 'subject_sex', '性別', true).enabled,
+  }
+
+  const applyCertificatePrefill: ApplyCertificate = (dogIndex, dates, scan, photo) => {
     if (!form || !credentialSetting || !limits || !dogs[dogIndex]) return
     if (scan.details) {
       const details = scan.details
       setOwner(current => {
         if (!matchesCertificateName(current.name, details.ownerName)) return current
+        const addressBlank = !current.address || !Object.values(current.address).some(value => value?.trim())
+        const address = prefillFields.ownerAddress && addressBlank ? details.ownerAddress : undefined
+        if (address) certificatePostalCode.current = normalizePostalCode(address.postalCode)
         return {
           ...current,
           name: current.name.trim() ? current.name : details.ownerName ?? '',
-          ...(fieldSetting(form, 'customer_birth_date').enabled && !current.birthDate && details.ownerBirthDate ? { birthDate: details.ownerBirthDate } : {}),
+          ...(prefillFields.ownerBirthDate && !current.birthDate && details.ownerBirthDate ? { birthDate: details.ownerBirthDate } : {}),
+          ...(prefillFields.ownerPhone && !current.phone.trim() && details.ownerPhone ? { phone: details.ownerPhone } : {}),
+          ...(address ? { address: { ...address, address2: address.address2 ?? '' } } : {}),
         }
       })
       setDogs(current => current.map((dog, index) => {
@@ -465,6 +479,8 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
         return {
           ...dog,
           name: dog.name.trim() ? dog.name : details.dogName ?? '',
+          breed: dog.breed.trim() ? dog.breed : details.dogBreed ?? '',
+          ...(prefillFields.dogSex && !dog.sex && details.dogSex ? { sex: details.dogSex } : {}),
           ...(fieldSetting(form, 'subject_birth_date').enabled && birthDate ? { birthDate } : {}),
           ageYears: dog.ageYears || (details.dogBirthDate && birthDate === details.dogBirthDate ? ageFromBirthDate(birthDate, limits.dogAgeYears) : ''),
         }
@@ -472,7 +488,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
     }
     if (dates.expiresOn && matchesCertificateName(dogs[dogIndex].name, scan.details?.dogName)) {
       const kind = scan.vaccineType ?? 'vaccination'
-      const draft = { draftId: crypto.randomUUID(), dogIndex, kind, label: certificateTitle(kind, 'ja'), issuedOn: dates.issuedOn ?? undefined, expiresOn: dates.expiresOn, expiryAbsent: dates.expiryAbsent, verified: false }
+      const draft = { draftId: crypto.randomUUID(), dogIndex, kind, label: certificateTitle(kind, 'ja'), issuedOn: dates.issuedOn ?? undefined, expiresOn: dates.expiresOn, expiryAbsent: dates.expiryAbsent, verified: false, ...(photo ? { photo } : {}) }
       setNewCredentials(current => current.some(item => item.dogIndex === dogIndex && item.kind === kind && item.issuedOn === draft.issuedOn && item.expiresOn === draft.expiresOn) ? current : [...current, draft])
     }
     setStepError(null)
@@ -481,8 +497,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
 
   const renderCertificatePrefill = () => credentialSetting &&
     <CertificatePrefill key={dogs.length} locale={locale} dogNames={dogs.map(dog => dog.name)} ownerName={owner.name}
-      ownerBirthDateEnabled={fieldSetting(form ?? undefined, 'customer_birth_date').enabled}
-      onApply={applyCertificatePrefill} onBusyChange={busy => photoBusy('certificate-prefill', busy)} />
+      fields={prefillFields} onApply={applyCertificatePrefill} onBusyChange={(index, busy) => photoBusy(`certificate-prefill-${index}`, busy)} />
 
   const toggleRule = (ruleId: string) => {
     setConfirmedRules((current) =>
@@ -578,7 +593,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
         ...(receptionCustomerId ? { confirmedCustomerId: receptionCustomerId } : {}),
         ...confirmedSubjects(),
         ...(planId ? { planId } : {}),
-        ...(newCredentials.length ? { newCredentials: newCredentials.map(({ draftId: _draftId, expiryAbsent: _expiryAbsent, manual, ...credential }) => ({ ...credential, verified: manual ? false : credential.verified })) } : {}),
+        ...(newCredentials.length ? { newCredentials: newCredentials.map(({ draftId: _draftId, expiryAbsent: _expiryAbsent, manual, photo: _photo, ...credential }) => ({ ...credential, verified: manual ? false : credential.verified })) } : {}),
         ...(fieldConsentItems.length ? { fieldConsents: fieldConsentAnswers() } : {}),
       }
       if (!store?.id) throw new Error('店舗を選択してから受付してください。')
@@ -750,7 +765,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
     setCodeBusy(true)
     setCodeError(null)
     try {
-      const result = await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(receptionCustomerId ? { confirmedCustomerId: receptionCustomerId } : {}), ...confirmedSubjects(), ...(newCredentials.length ? { newCredentials: newCredentials.map(({ draftId: _draftId, expiryAbsent: _expiryAbsent, manual, ...credential }) => ({ ...credential, verified: manual ? false : credential.verified })) } : {}) })
+      const result = await confirmPreReception(preview.code, fieldConsentAnswers(), { owner: toOwnerInput(owner, form ?? undefined), dogs: dogs.map((dog) => toDogInput(dog, form ?? undefined)), confirmedRules, fieldConsents: fieldConsentAnswers(), ...(planId ? { planId } : {}), ...(receptionCustomerId ? { confirmedCustomerId: receptionCustomerId } : {}), ...confirmedSubjects(), ...(newCredentials.length ? { newCredentials: newCredentials.map(({ draftId: _draftId, expiryAbsent: _expiryAbsent, manual, photo: _photo, ...credential }) => ({ ...credential, verified: manual ? false : credential.verified })) } : {}) })
       if (store?.id && window.localStorage.getItem(`field-cafe.pending-staff.${store.id}`) === preview.code) {
         window.localStorage.removeItem(`field-cafe.pending-staff.${store.id}`); setPendingStaffCode(null)
       }
@@ -848,7 +863,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
           <div className="credential-type-choice">{t('接種証明書の種類', 'Type of vaccination certificate')}<ChoiceSelect label={t(`証明書 ${index + 1} の種類`, `Type of certificate ${index + 1}`)} value={vaccinationType(item.kind) ?? 'vaccination'}
             options={['vaccination', 'rabies', 'combination_vaccination'].map(kind => ({ value: kind, label: kind === 'vaccination' ? t('種類未指定', 'Type unspecified') : certificateTitle(kind, locale), disabled: readingPhotos.has(item.draftId) }))}
             onChange={kind => setNewCredentials(current => current.map(entry => entry.draftId === item.draftId ? { ...entry, kind, label: certificateTitle(kind, 'ja'), verified: false } : entry))} /></div>
-          <CredentialPhoto locale={locale} label={t(`証明書 ${index + 1} `, `Certificate ${index + 1}`)} dates={item} disabled={submitting || codeBusy}
+          <CredentialPhoto locale={locale} label={t(`証明書 ${index + 1} `, `Certificate ${index + 1}`)} dates={item} disabled={submitting || codeBusy} initialPhoto={item.photo}
             onBusyChange={busy => photoBusy(item.draftId, busy)}
             onRead={result => {
               if (!result) return
@@ -1068,7 +1083,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
               setPostalMessage('filled')
             }} options={postalCandidates.map((candidate, index) => ({ value: String(index), label: `${candidate.state}${candidate.city}${candidate.address1}` }))} />
           </label>}
-          <button type="button" className="retry-api" disabled={!/^\d{7}$/.test(normalizePostalCode(postalCode))} onClick={() => setPostalRetry((value) => value + 1)}>{t('郵便番号から再検索', 'Look up postal code again')}</button>
+          <button type="button" className="retry-api" disabled={!/^\d{7}$/.test(normalizePostalCode(postalCode))} onClick={() => { certificatePostalCode.current = ''; setPostalRetry((value) => value + 1) }}>{t('郵便番号から再検索', 'Look up postal code again')}</button>
         </div>
       } />
     </>
