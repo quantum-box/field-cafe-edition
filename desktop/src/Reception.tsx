@@ -293,7 +293,6 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
     restoredDraftCode.current = null
     restoredLinksCode.current = null
     setMemberDetails(null); setSubjectChoices([]); setSubjectError(null); setConfirmedCredentialIds([]); setCredentialUpdates([])
-    setNewCredentials(current => current.filter(item => !item.manual).map(item => ({ ...item, verified: false })))
     if (confirmedCustomerId) {
       void fetchReceptionMembership(confirmedCustomerId, controller.signal).then(data => {
         if (!controller.signal.aborted) setMemberDetails({ id: confirmedCustomerId, data })
@@ -308,7 +307,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
     preservedDogNames.current = null
     if (preserved) return
     setSubjectChoices([]); setConfirmedCredentialIds([]); setCredentialUpdates([])
-    setNewCredentials(current => current.filter(item => !item.manual).map(item => ({ ...item, verified: false })))
+    // 撮影した証明書は何頭目かで結びつく。名前を後から入れても控えたまま残す。
   }, [dogNames])
 
   const subjectsConfirmed = !confirmedCustomerId || (memberDetails?.id === confirmedCustomerId && !subjectError && dogs.every((_, index) => subjectChoices[index] !== undefined))
@@ -522,7 +521,8 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
       return
     }
     if (currentStep === 1) {
-      const error = ownerError()
+      const error = newCredentialsValid ? ownerError()
+        : t('証明書の有効期限を入力してください。写真から読み取った場合は、日付の確認も必要です。', 'Enter the certificate expiry date. If you scanned a photo, confirm the date as well.')
       if (error) {
         setStepError(error)
         return
@@ -834,14 +834,12 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
     {confirmedCustomerId && !memberDetails && !subjectError && <p role="status">{t('愛犬の登録情報を確認しています…', 'Loading the registered dogs…')}</p>}
     {memberDetails?.id === confirmedCustomerId && dogs.map((dog, index) => <label key={index}>{t(`愛犬「${dog.name}」の登録確認`, `Registration for ${dog.name}`)}
       <ChoiceSelect label={t(`愛犬 ${dog.name} の登録確認`, `Registration for ${dog.name}`)} value={subjectChoices[index] === undefined ? '' : subjectChoices[index] === null ? 'new' : `existing:${subjectChoices[index]}`} onChange={value => {
+        // 撮影済みの証明書は愛犬の入力より前の段階で控えたもの。ここで外すと戻らないと直せないので、登録済みの分だけ選び直す。
         setConfirmedCredentialIds([]); setCredentialUpdates([])
-        setNewCredentials(current => current.filter(item => item.dogIndex !== index || !item.manual)
-          .map(item => item.dogIndex === index ? { ...item, verified: false } : item))
         setSubjectChoices(current => { const next = [...current]; next[index] = value === 'new' ? null : value.startsWith('existing:') ? value.slice(9) : undefined; return next })
       }} options={[{ value: '', label: t('選択してください', 'Select a dog') }, { value: 'new', label: t('新規登録する', 'Register a new dog') }, ...memberDetails.data.subjects.filter(subject => subject.subjectType === 'dog' && !subject.archived).map(subject => ({ value: `existing:${subject.id}`, label: `${subject.name}（${subject.id}）` }))]} />
     </label>)}
-    {credentialSetting && <fieldset className="credential-section" disabled={submitting || codeBusy}><legend>{t(`${credentialSetting.label}の確認`, `Verify ${fieldLabel(credentialSetting.label).toLowerCase()}`)}{credentialSetting.required && t('（必須）', ' (required)')}</legend>
-      <p>{t('狂犬病や混合ワクチンの接種証明書を写真で読み取るか、日付を手入力してください。手入力した内容はスタッフが後から確認します。有効期限の記載がない場合は接種日から1年間です。', 'Scan a rabies or combination vaccine certificate, or enter its dates by hand. Staff will verify manually entered dates. If no expiry date is shown, the certificate is valid for one year from vaccination.')}</p>
+    {credentialSetting && memberDetails?.id === confirmedCustomerId && memberDetails.data.credentials.some(item => !item.archived && (!item.subjectId || subjectChoices.includes(item.subjectId))) && <fieldset className="credential-section" disabled={submitting || codeBusy}><legend>{t('登録済みの証明書', 'Certificates on file')}</legend>
       {memberDetails?.id === confirmedCustomerId && memberDetails.data.credentials.filter(item => !item.archived && (!item.subjectId || subjectChoices.includes(item.subjectId))).map(item => {
         const update = credentialUpdates.find(entry => entry.id === item.id)
         return <div key={item.id}><label><input type="checkbox" checked={confirmedCredentialIds.includes(item.id)} onChange={event => {
@@ -857,7 +855,14 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
           <button type="button" className="credential-action credential-action-quiet" onClick={() => setCredentialUpdates(current => current.filter(entry => entry.id !== item.id))}>{t('更新を取り消す', 'Cancel update')}</button>
         </fieldset>}</div>
       })}
-      {<><button type="button" className="primary-button" onClick={() => setNewCredentials(current => [...current, { draftId: crypto.randomUUID(), dogIndex: 0, kind: 'vaccination', label: certificateTitle('vaccination', 'ja'), verified: false }])} disabled={readingPhotos.size > 0}>{t('証明書を追加する', 'Add a certificate')}</button>
+    </fieldset>}
+  </>
+
+  /** 証明書の撮影と控え。愛犬の入力より前（お客さま情報の段階）で出す。 */
+  const renderCredentialCapture = () => <>
+    {credentialSetting && <fieldset className="credential-section" disabled={submitting || codeBusy}><legend>{t(`${credentialSetting.label}の確認`, `Verify ${fieldLabel(credentialSetting.label).toLowerCase()}`)}{credentialSetting.required && t('（必須）', ' (required)')}</legend>
+      <p>{t('狂犬病や混合ワクチンの接種証明書を写真で読み取るか、日付を手入力してください。手入力した内容はスタッフが後から確認します。有効期限の記載がない場合は接種日から1年間です。', 'Scan a rabies or combination vaccine certificate, or enter its dates by hand. Staff will verify manually entered dates. If no expiry date is shown, the certificate is valid for one year from vaccination.')}</p>
+      <button type="button" className="primary-button" onClick={() => setNewCredentials(current => [...current, { draftId: crypto.randomUUID(), dogIndex: 0, kind: 'vaccination', label: certificateTitle('vaccination', 'ja'), verified: false }])} disabled={readingPhotos.size > 0}>{t('証明書を追加する', 'Add a certificate')}</button>
         {newCredentials.map((item, index) => <div className="credential-card" key={item.draftId}>
           <label>{t('対象の愛犬', 'Dog covered by this certificate')}<ChoiceSelect label={t(`証明書 ${index + 1} の愛犬`, `Dog for certificate ${index + 1}`)} value={String(item.dogIndex)} onChange={value => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, dogIndex: Number(value), verified: false } : entry))} options={dogOptions} /></label>
           <div className="credential-type-choice">{t('接種証明書の種類', 'Type of vaccination certificate')}<ChoiceSelect label={t(`証明書 ${index + 1} の種類`, `Type of certificate ${index + 1}`)} value={vaccinationType(item.kind) ?? 'vaccination'}
@@ -874,7 +879,6 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
           {!item.manual && <label><input type="checkbox" checked={item.verified} onChange={event => setNewCredentials(current => current.map((entry, i) => i === index ? { ...entry, verified: event.target.checked } : entry))} />{t('証明書を確認した', 'I checked the certificate')}</label>}
           <button type="button" className="credential-action credential-action-remove" disabled={readingPhotos.size > 0} onClick={() => setNewCredentials(current => current.filter((_, i) => i !== index))}>{t('この証明書を削除', 'Remove this certificate')}</button>
         </div>)}
-      </>}
     </fieldset>}
   </>
 
@@ -977,6 +981,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
             {form && <>
               <h3>{t('お客さま情報の確認・追加入力', 'Review or complete guest details')}</h3>
               {renderCertificatePrefill()}
+              {renderCredentialCapture()}
               {renderMemberConfirmation()}
               {renderPlanSelection()}
               <OwnerFields locale={locale} form={form} owner={owner} onChange={setOwner} />
@@ -1056,6 +1061,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
     if (currentStep === 1) return <>
       {returningCustomer && <p>登録済みのお客さま情報を呼び出しました。内容をご確認ください。</p>}
       {renderCertificatePrefill()}
+      {renderCredentialCapture()}
       <OwnerFields locale={locale} form={form} owner={owner} onChange={(nextOwner) => {
         if (nextOwner.address !== owner.address) {
           addressRevision.current += 1
