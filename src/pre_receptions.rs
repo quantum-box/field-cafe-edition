@@ -793,7 +793,7 @@ pub async fn get_pre_reception_result(
     Ok(Json(PreReceptionResult { status, reception }))
 }
 
-async fn read_receipt(
+pub(crate) async fn read_receipt(
     state: &AppState,
     tenant_id: &str,
     id: u64,

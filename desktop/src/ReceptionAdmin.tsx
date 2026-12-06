@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { fetchPreReceptions, fetchReceptionPage, recoverPreReception, type PreReceptionSummary, type ReceptionRecord, type ReturningCustomer } from './api'
 import { formatDateTime, formatSex, formatYen } from './format'
 import MembershipSummary from './MembershipSummary'
+import MemberNumberReception from './MemberNumberReception'
 import Reception from './Reception'
 import ReturningCustomerLookup from './ReturningCustomerLookup'
 import { credentialReview, readReceptionReviews, type CredentialReview, type ReviewedReception } from './receptionReview'
@@ -119,6 +120,7 @@ export default function ReceptionAdmin() {
       <p>事前受付を確定し、Cafeで受付したお客さまの証明書を確認します。</p>
     </section>
     <ReturningCustomerLookup onSelect={setReturningCustomer} />
+    <MemberNumberReception onDone={reload} />
     <section className="record-panel reception-admin-pending" aria-labelledby="pending-title">
       <h2 id="pending-title">事前受付の確認</h2>
       <form className="reception-admin-code" onSubmit={event => { event.preventDefault(); if (/^\d{6}$/.test(code)) setConfirmingCode(code) }}>
