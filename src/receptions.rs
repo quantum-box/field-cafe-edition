@@ -35,7 +35,7 @@ pub(crate) const MAX_DOG_TEXT_LEN: usize = 60;
 const SEXES: [&str; 2] = ["male", "female"];
 
 /// 受付番号の採番が他端末と競合したときの再試行回数。
-const MAX_PERSIST_ATTEMPTS: usize = 3;
+pub(crate) const MAX_PERSIST_ATTEMPTS: usize = 3;
 
 const DEFAULT_LIST_LIMIT: u32 = 50;
 const MAX_LIST_LIMIT: u32 = 200;
@@ -730,7 +730,7 @@ pub(crate) fn name_key(name: &str) -> String {
     name.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-fn reception_number(daily_number: u32) -> String {
+pub(crate) fn reception_number(daily_number: u32) -> String {
     format!("RCP-{daily_number:04}")
 }
 

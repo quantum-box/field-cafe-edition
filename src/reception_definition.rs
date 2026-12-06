@@ -19,7 +19,14 @@ pub type Values = BTreeMap<String, Value>;
 pub struct ReceptionField {
     pub field_key: String,
     pub enabled: bool,
+    /// 店頭スタッフが入力するときの必須（Field の「必須」）。Field の登録が
+    /// 受け付ける条件そのものなので、ここでもこの値で確かめる。
     pub required: bool,
+    /// お客さま自身が入力するときの必須（Field の「お客様入力で必須」）。
+    /// 店頭の受付端末でお客さまが入力するときだけ画面が足して使う。スタッフの
+    /// 入力には当てない。古い Field は返さないので、無いときは必須にしない。
+    #[serde(default)]
+    pub required_for_self_entry: bool,
     pub label: String,
 }
 
@@ -466,18 +473,23 @@ mod tests {
                 field_key: "subject_name".into(),
                 enabled: true,
                 required: true,
+                required_for_self_entry: false,
                 label: "愛犬名".into(),
             }],
             custom_field_definitions: vec![],
             membership_plans: vec![],
         };
         assert!(definition.validate(&reception).is_ok());
+        // お客さまだけに必須の欄は、スタッフの入力では求めない。
         definition.reception_fields.push(ReceptionField {
             field_key: "customer_phone".into(),
             enabled: true,
-            required: true,
+            required: false,
+            required_for_self_entry: true,
             label: "緊急連絡先".into(),
         });
+        assert!(definition.validate(&reception).is_ok());
+        definition.reception_fields[1].required = true;
         assert!(definition
             .validate(&reception)
             .unwrap_err()

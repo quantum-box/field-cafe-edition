@@ -164,12 +164,26 @@ pub async fn migrate(pool: &Db) -> Result<()> {
         "ALTER TABLE receptions ADD COLUMN meal_voucher_used_at DATETIME NULL",
         "ALTER TABLE receptions ADD COLUMN field_usage_request JSON NULL",
         "ALTER TABLE receptions ADD COLUMN field_usage_id VARCHAR(64) NULL",
+        // 会員ナンバーだけの受付（`member_number_reception`）の再送を見分ける鍵。
+        "ALTER TABLE receptions ADD COLUMN request_key VARCHAR(80) NULL",
     ] {
         if let Err(error) = sqlx::query(statement).execute(pool).await {
             if !matches!(&error, sqlx::Error::Database(db) if db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>().is_some_and(|error| error.number() == 1060))
             {
                 return Err(error.into());
             }
+        }
+    }
+    // 1061: 同じ名前の索引がもうある。起動が重なっても安全にする。
+    if let Err(error) = sqlx::query(
+        "ALTER TABLE receptions ADD UNIQUE KEY uk_receptions_request_key (tenant_id, request_key)",
+    )
+    .execute(pool)
+    .await
+    {
+        if !matches!(&error, sqlx::Error::Database(db) if db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>().is_some_and(|error| error.number() == 1061))
+        {
+            return Err(error.into());
         }
     }
     if let Err(error) =

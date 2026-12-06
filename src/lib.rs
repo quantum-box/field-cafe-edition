@@ -25,6 +25,7 @@ pub mod db;
 pub mod field;
 pub mod gateway;
 pub mod limits;
+pub mod member_number_reception;
 pub mod menu;
 pub mod order_appearance;
 pub mod order_customers;
@@ -121,6 +122,11 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route(
             "/v1/receptions",
             post(receptions::create_reception).get(receptions::list_receptions),
+        )
+        // 名簿を取り込む前の店が、紙の受付表と同じく会員ナンバーだけで受付する。
+        .route(
+            "/v1/receptions/member-number",
+            post(member_number_reception::create),
         )
         .route(
             "/v1/receptions/field-direct",

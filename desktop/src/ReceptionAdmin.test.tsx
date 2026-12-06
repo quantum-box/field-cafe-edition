@@ -171,4 +171,29 @@ test('shows receptions registered directly in Field under the Cafe receipts', as
 
   fireEvent.click(screen.getByLabelText('スタッフ確認待ちのみ'))
   await waitFor(() => expect(screen.queryByRole('heading', { name: 'Fieldで直接登録された受付' })).not.toBeInTheDocument())
+
+test('records a member by number alone without asking for the guest fields', async () => {
+  selectStore({ id: 'tn_test', name: 'テスト店舗' })
+  const sent: unknown[] = []
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/receptions\/member-number$/, (_url, init) => {
+    expect(init?.method).toBe('POST')
+    sent.push(JSON.parse(String(init?.body)))
+    return json({
+      ...RECEPTION, status: 'accepted', receptionNumber: 'RCP-0008', dogCount: 2, totalAmount: 0, dogs: [],
+      customer: { customerId: 'cus_1180', name: '会員No.1180', nameKana: '', phone: '' },
+    }, 201)
+  }])
+  mockApi(routes)
+  render(<ReceptionAdmin />)
+  const submit = screen.getByRole('button', { name: '受付する' })
+  expect(submit).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('会員ナンバー（必須）'), { target: { value: ' 1180 ' } })
+  fireEvent.change(screen.getByLabelText('カードナンバー'), { target: { value: '14' } })
+  fireEvent.change(screen.getByLabelText('頭数'), { target: { value: '2' } })
+  fireEvent.change(screen.getByLabelText('メモ（初回時ワクチン等）'), { target: { value: 'ミルク' } })
+  fireEvent.click(submit)
+  expect(await screen.findByText('受付しました。受付番号 RCP-0008（会員No.1180・2頭）')).toBeInTheDocument()
+  expect(sent).toEqual([{ requestKey: expect.any(String), memberNumber: '1180', cardNumber: '14', dogCount: 2, note: 'ミルク' }])
+  expect(screen.getByLabelText('会員ナンバー（必須）')).toHaveValue('')
 })

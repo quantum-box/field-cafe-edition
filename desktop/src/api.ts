@@ -57,7 +57,10 @@ export interface ReceptionField {
   fieldKey: string
   label: string
   enabled: boolean
+  /** 店頭スタッフが入力するときの必須（Field の「必須」）。 */
   required: boolean
+  /** お客さま自身が入力するときの必須（Field の「お客様入力で必須」）。 */
+  requiredForSelfEntry?: boolean
 }
 
 export type CustomValues = Record<string, string | number | boolean | null>
@@ -473,6 +476,19 @@ export function lookupReceptionCustomer(input: { contact: string; membership?: M
   return request('/v1/receptions/customer-lookup', {
     method: 'POST', body: JSON.stringify(input), signal,
   })
+}
+
+/** 会員ナンバーだけの受付（スタッフ用）。お客さま向けの必須項目は聞かない。 */
+export interface MemberNumberReceptionInput {
+  requestKey: string
+  memberNumber: string
+  cardNumber?: string
+  dogCount: number
+  note?: string
+}
+
+export function createMemberNumberReception(input: MemberNumberReceptionInput): Promise<CreateReceptionResponse> {
+  return request('/v1/receptions/member-number', { method: 'POST', body: JSON.stringify(input) })
 }
 
 export function fetchDashboard(signal?: AbortSignal): Promise<DashboardResponse> {
