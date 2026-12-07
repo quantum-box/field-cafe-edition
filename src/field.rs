@@ -90,6 +90,10 @@ pub enum FieldError {
     BadRequest(String),
     #[error("{0}")]
     Conflict(String),
+    /// Field refused a paid feature (photo reading) because the tenant has no
+    /// usable billing: no account linked, no payment method, or no balance.
+    #[error("{0}")]
+    PaymentRequired(String),
     /// Field was reachable but unhappy, or was not reachable at all.
     #[error("{0}")]
     Transport(String),
@@ -104,6 +108,7 @@ impl FieldError {
             StatusCode::FORBIDDEN => Self::Forbidden(detail),
             StatusCode::NOT_FOUND => Self::NotFound(detail),
             StatusCode::CONFLICT => Self::Conflict(detail),
+            StatusCode::PAYMENT_REQUIRED => Self::PaymentRequired(detail),
             status if status.is_client_error() => Self::BadRequest(detail),
             _ => Self::Transport(detail),
         }

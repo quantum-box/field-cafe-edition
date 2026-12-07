@@ -305,16 +305,36 @@ impl From<FieldError> for ApiError {
             FieldError::NotFound(_) => (StatusCode::NOT_FOUND, "field_not_found"),
             FieldError::BadRequest(_) => (StatusCode::BAD_REQUEST, "field_rejected_request"),
             FieldError::Conflict(_) => (StatusCode::CONFLICT, "field_conflict"),
+            FieldError::PaymentRequired(_) => {
+                (StatusCode::PAYMENT_REQUIRED, "field_payment_required")
+            }
             FieldError::Transport(_) => (StatusCode::BAD_GATEWAY, "field_unavailable"),
         };
 
+        let message = match &error {
+            FieldError::PaymentRequired(detail) => payment_required_message(detail).to_owned(),
+            _ => error.to_string(),
+        };
         Self {
             status,
             code,
-            message: error.to_string(),
+            message,
             source: None,
             stock: None,
         }
+    }
+}
+
+/// Field's 402 text is English and names its own internals ("upstream
+/// billing account"). Staff only need to know the feature is off for this
+/// account and who can turn it on, so the reason is mapped to that.
+fn payment_required_message(detail: &str) -> &'static str {
+    if detail.contains("credit balance is exhausted") {
+        "写真の読み取りに使える残高がなくなりました。管理者に支払い設定を確認してください。"
+    } else if detail.contains("no payment method") {
+        "支払い方法が登録されていないため、写真の読み取りが使えません。管理者に支払い設定を確認してください。"
+    } else {
+        "このアカウントでは写真の読み取りが使えません。管理者に支払い設定を確認してください。"
     }
 }
 
@@ -468,6 +488,25 @@ mod stock_tests {
     #[test]
     fn leaves_other_rejections_alone() {
         assert!(stock_shortage(&FieldError::BadRequest("Invalid coupon".to_owned())).is_none());
+    }
+
+    #[test]
+    fn payment_required_is_explained_in_japanese_without_upstream_text() {
+        let error = ApiError::from(FieldError::PaymentRequired(
+            "PaymentRequired: document extraction is unavailable: no upstream billing account is linked"
+                .to_owned(),
+        ));
+        assert_eq!(error.status, StatusCode::PAYMENT_REQUIRED);
+        assert_eq!(error.code, "field_payment_required");
+        assert_eq!(
+            error.message,
+            "このアカウントでは写真の読み取りが使えません。管理者に支払い設定を確認してください。"
+        );
+        let exhausted = ApiError::from(FieldError::PaymentRequired(
+            "document extraction is unavailable: the upstream credit balance is exhausted"
+                .to_owned(),
+        ));
+        assert!(exhausted.message.contains("残高"));
     }
 }
 

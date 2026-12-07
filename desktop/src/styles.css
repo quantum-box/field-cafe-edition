@@ -1621,7 +1621,10 @@ button { border-radius: 0; }
 /* 写真からメニューを追加 */
 .menu-photo-import { margin-bottom: 16px; }
 .menu-photo-hint, .menu-photo-notice { margin: 0; font-size: 0.85rem; }
-.menu-photo-pick { align-self: flex-start; cursor: pointer; }
+.menu-photo-pick { align-self: flex-start; margin: 0; }
+.menu-photo-unavailable { display: grid; gap: 4px; justify-items: start; padding: 10px 12px; border-radius: 6px; color: #714812; background: #fff0cd; font-size: 0.85rem; }
+.menu-photo-unavailable p { margin: 0; }
+.menu-photo-unavailable .back-button { min-height: 0; padding: 0; color: inherit; font-size: inherit; font-weight: 600; }
 .menu-photo-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 .menu-photo-table th { text-align: left; font-weight: 600; padding: 4px 6px; }
 .menu-photo-table td { padding: 4px 6px; vertical-align: top; }
