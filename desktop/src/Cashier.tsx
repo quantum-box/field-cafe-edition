@@ -33,7 +33,9 @@ export default function Cashier() {
       .then(setStores)
       .catch((e) => setError(e.message))
   }, [])
-  const [orders, setOrders] = useState<Order[]>([])
+  const [allOrders, setOrders] = useState<Order[]>([])
+  // 集計と同じ店舗の注文だけを並べる。「店舗未指定の注文」は店舗の無い注文だけ。
+  const orders = allOrders.filter((order) => (order.storeId ?? '') === storeId)
   useEffect(() => {
     let active = true
     void fetchCounterOrders()

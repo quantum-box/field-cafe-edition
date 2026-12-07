@@ -579,6 +579,8 @@ export interface PlaceOrderInput {
   guestCounts?: GuestCount[]
   /** 来店区分（新規／既存）。スタッフの注文でだけ送る。 */
   visitType?: VisitType
+  /** 注文を受けた店舗（`sto_…`）。スタッフの注文でだけ送る。 */
+  storeId?: string
 }
 
 export type VisitType = 'new' | 'repeat'
@@ -611,6 +613,8 @@ export interface Order {
   tableNumber: string | null
   customerName: string | null
   customerId?: string | null
+  /** 注文が属する店舗（`sto_…`）。店舗を選ばずに入れた注文は null。 */
+  storeId?: string | null
   customerLinkStatus?: 'confirmed' | 'unconfirmed'
   totalAmount: number
   /** Field のクーポン値引き額（円）。 */

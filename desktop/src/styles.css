@@ -1649,10 +1649,13 @@ button { border-radius: 0; }
 
 /* 注文入力: 検索・カテゴリへのジャンプ・合計へのショートカット */
 .order-browse { display: grid; gap: 8px; }
+/* 入力欄を囲む枠の幅いっぱいに広げる。枠は flex ではないので、flex-basis では広がらない。 */
+.order-search-field .menu-search { box-sizing: border-box; width: 100%; }
 .order-category-nav { display: flex; flex-wrap: wrap; gap: 6px; }
 .order-category-nav button { min-height: 40px; padding: 6px 14px; font: inherit; font-size: 0.85rem; color: #123047; background: white; border: 1px solid rgb(18 48 71 / 26%); border-radius: 999px; cursor: pointer; }
 .order-category-nav button small { opacity: 0.6; }
-.order-category-nav button[aria-current='true'] { color: #f7f5ef; background: #123047; border-color: #123047; }
+.order-category-nav button[aria-current='true'],
+.order-category-nav button[aria-current='true']:hover:not(:disabled) { color: #f7f5ef; background: #123047; border-color: #123047; }
 .order-pad .menu-group { scroll-margin-top: 64px; }
 .order-summary { scroll-margin-top: 12px; }
 .order-jump-bar { display: none; }
@@ -1678,7 +1681,8 @@ button { border-radius: 0; }
 .order-steps { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .order-steps li { flex: 1 1 0; }
 .order-steps button { width: 100%; min-height: 40px; padding: 6px 8px; font: inherit; font-size: 0.8rem; color: #123047; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
-.order-steps li[aria-current='step'] button { color: #f7f5ef; background: #123047; border-color: #123047; font-weight: 700; }
+.order-steps li[aria-current='step'] button,
+.order-steps li[aria-current='step'] button:hover:not(:disabled) { color: #f7f5ef; background: #123047; border-color: #123047; font-weight: 700; }
 .order-steps button:disabled { opacity: 0.45; cursor: default; }
 .order-guest-step { display: grid; gap: 14px; padding: 18px; background: rgb(255 255 255 / 70%); border: 1px solid rgb(18 48 71 / 14%); }
 .order-guest-step h2 { margin: 0; font-size: 1.05rem; }

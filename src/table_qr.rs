@@ -48,7 +48,7 @@ pub struct PhysicalStore {
     pub name: String,
 }
 
-const PHYSICAL_STORES: &str = "/v1/field/order-entry-points/stores";
+pub(crate) const PHYSICAL_STORES: &str = "/v1/field/order-entry-points/stores";
 
 fn settings_path(store_id: &str) -> Result<String, ApiError> {
     if store_id.is_empty()

@@ -47,6 +47,8 @@ import {
 import { currentSessionId, restoreSession, startNewSession } from './session'
 import { clearOrderDraft, hasDraftContent, loadOrderDraft, saveOrderDraft } from './orderDraft'
 import { useCurrentStore } from './auth/useCurrentStore'
+import { categoryNamesByProduct, groupByCategory } from './menuGroups'
+import OrderStorePicker, { useOrderStore } from './OrderStorePicker'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
@@ -67,6 +69,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const [menu, setMenu] = useState<Menu | null>(null)
   const [menuError, setMenuError] = useState<string | null>(null)
   const store = useCurrentStore()
+  const orderStore = useOrderStore(channel === 'staff', store?.id)
   // リロードやタブを閉じても入力中の注文が消えないよう、端末に下書きを残す。
   const [restored] = useState(() => {
     const draft = loadOrderDraft(store?.id, channel)
@@ -203,14 +206,11 @@ export default function OrderPad({ channel }: OrderPadProps) {
       try {
         const admin = await fetchMenuItems(signal)
         if (signal?.aborted || version !== menuVersion.current) return
-        const byProduct: Record<string, string> = {}
         const images: Record<string, string[]> = {}
         for (const entry of admin) {
           if (entry.storefrontProductId && entry.imageUrls?.length) images[entry.storefrontProductId] = entry.imageUrls
-          const name = entry.category?.trim()
-          if (entry.storefrontProductId && name) byProduct[entry.storefrontProductId] = name
         }
-        setCategoryByProduct(byProduct)
+        setCategoryByProduct(categoryNamesByProduct(admin))
         setImageUrlsByProduct(images)
       } catch {
         // カテゴリが引けなくても注文はできる。見出しが「その他」にまとまるだけ。
@@ -371,6 +371,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
         items: orderLines(cart),
         ...(channel === 'staff' && guestTotal(guests) > 0 ? { guestCounts: toGuestCounts(guests) } : {}),
         ...(channel === 'staff' && visitType ? { visitType } : {}),
+        ...(channel === 'staff' && orderStore.storeId ? { storeId: orderStore.storeId } : {}),
       })
       setPlaced(order)
       setCart({})
@@ -522,7 +523,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     return (
       <section className="order-done" aria-live="polite">
         <span className="complete-stamp">受付済</span>
-        <p>Order number</p>
+        <p>注文番号</p>
         <strong>{placed.orderNumber || '注文番号を取得できません'}</strong>
         <p className="complete-message">
           ご注文を受け付けました。お会計はカウンターでお願いします。
@@ -599,6 +600,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
       {stepped && step === 'guest' && (
         <section className="order-guest-step" aria-labelledby="order-guest-title">
           <h2 id="order-guest-title">席・お客さま <em>すべて任意</em></h2>
+          <OrderStorePicker {...orderStore} />
           {guestFields}
           {visitPicker}
           {guestPicker}
@@ -1010,38 +1012,3 @@ function ChoiceSheet({ item, selections, onCancel, onAdd }: ChoiceSheetProps) {
     </div>
   )
 }
-
-interface MenuGroup {
-  id: string
-  name: string
-  items: MenuEntry[]
-}
-
-/**
- * Groups the menu the way Field ordered its categories, with anything
- * uncategorised kept at the end rather than dropped.
- */
-function groupByCategory(menu: Menu | null, categoryByProduct: Record<string, string> = {}): MenuGroup[] {
-  if (!menu) return []
-
-  const groups = menu.categories.map((category) => ({
-    id: category.id,
-    name: category.name,
-    items: menu.items.filter((item) => item.categoryId === category.id),
-  }))
-  const known = new Set(menu.categories.map((category) => category.id))
-  const uncategorised = menu.items.filter((item) => !item.categoryId || !known.has(item.categoryId))
-  // Field にカテゴリが無い商品は、メニュー管理のカテゴリ名でまとめる（出てきた順）。
-  const byName = new Map<string, MenuEntry[]>()
-  const rest: MenuEntry[] = []
-  for (const item of uncategorised) {
-    const name = categoryByProduct[item.id]
-    if (name) byName.set(name, [...(byName.get(name) ?? []), item])
-    else rest.push(item)
-  }
-  for (const [name, entries] of byName) groups.push({ id: `admin:${name}`, name, items: entries })
-  if (rest.length > 0) groups.push({ id: 'other', name: 'その他', items: rest })
-
-  return groups.filter((group) => group.items.length > 0)
-}
-

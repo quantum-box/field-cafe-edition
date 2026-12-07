@@ -6,8 +6,10 @@ import {
   getCounterOrder,
   HttpApiError,
   advanceOrder,
+  listPhysicalOrderStores,
   type CounterCommand,
   type CounterOrder,
+  type PhysicalOrderStore,
 } from './api'
 /** Field の操作履歴に残す、理由を書かなかった訂正の理由。 */
 const AMEND_REASON = '注文内容の訂正'
@@ -29,6 +31,21 @@ export default function CounterOrderEditor({
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
+  const [stores, setStores] = useState<PhysicalOrderStore[] | null>(null)
+  useEffect(() => {
+    let active = true
+    // 店舗名が引けなくても会計はできる。そのときは「店舗名を確認できません」と出す。
+    void listPhysicalOrderStores()
+      .then((value) => {
+        if (active) setStores(value)
+      })
+      .catch(() => {
+        if (active) setStores([])
+      })
+    return () => {
+      active = false
+    }
+  }, [])
   const pendingKey = `cafe:counter:${currentStore()?.id ?? ''}:${id}`
   type Pending = {
     action: 'amend' | 'counter-payment' | 'counter-refund'
@@ -175,7 +192,7 @@ export default function CounterOrderEditor({
       {order && (
         <>
           <p>
-            店舗: {order.storeId || '未指定'}
+            店舗: {storeLabel(order.storeId, stores)}
             。返金の記録だけでは注文の取消や在庫の返品は行いません。
           </p>
           <p>
@@ -233,15 +250,19 @@ export default function CounterOrderEditor({
             </p>
           </fieldset>
           <label>
-            操作理由
+            操作理由（入金・返金の記録では必須）
             <input
-              placeholder="数量変更では省略できます"
+              placeholder="例: 現金で受け取り"
+              aria-describedby="counter-reason-help"
               value={reason}
               maxLength={500}
               disabled={locked}
               onChange={(e) => setReason(e.target.value)}
             />
           </label>
+          <small id="counter-reason-help">
+            入金と返金を記録するときは必ず入力してください。数量変更だけなら空のままで記録できます。
+          </small>
           <button
             disabled={
               locked ||
@@ -338,4 +359,11 @@ export default function CounterOrderEditor({
       )}
     </section>
   )
+}
+
+/** 店舗IDは画面に出さない。一覧に無いときも番号ではなく文で伝える。 */
+function storeLabel(storeId: string, stores: PhysicalOrderStore[] | null): string {
+  if (!storeId) return '未指定'
+  if (stores === null) return '読み込み中'
+  return stores.find((store) => store.id === storeId)?.name ?? '店舗名を確認できません'
 }

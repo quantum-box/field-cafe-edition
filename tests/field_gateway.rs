@@ -960,6 +960,54 @@ async fn staff_orders_send_formal_channel_and_selected_fulfillment() {
 }
 
 #[tokio::test]
+async fn staff_orders_carry_the_chosen_store_after_checking_it_is_this_tenants() {
+    let (field, mut seen) = start_field_stub().await;
+    let (status, _) = call(
+        field,
+        "POST",
+        "/v1/orders",
+        Some(json!({
+            "sessionId": "staff-session", "channel": "staff", "fulfillmentMethod": "dine_in",
+            "storeId": "bst_test", "items": [{"productId":"pd_latte", "quantity":1}]
+        })),
+    )
+    .await;
+    assert_eq!(status, 201);
+    assert_eq!(
+        seen.recv().await.expect("stores").path,
+        "/v1/field/order-entry-points/stores"
+    );
+    seen.recv().await.expect("cart");
+    seen.recv().await.expect("item");
+    let checkout = seen.recv().await.expect("checkout");
+    assert_eq!(checkout.body["store_id"], "bst_test");
+}
+
+#[tokio::test]
+async fn an_order_naming_an_unknown_store_or_coming_from_a_guest_is_refused() {
+    for (channel, store) in [("staff", "bst_other"), ("self", "bst_test")] {
+        let (field, mut seen) = start_field_stub().await;
+        let (status, _) = call(
+            field,
+            "POST",
+            "/v1/orders",
+            Some(json!({
+                "sessionId": "s", "channel": channel, "storeId": store,
+                "items": [{"productId":"pd_latte", "quantity":1}]
+            })),
+        )
+        .await;
+        assert_eq!(status, 400, "{channel} {store}");
+        while let Ok(call) = seen.try_recv() {
+            assert_ne!(
+                call.path, "/v1/storekit/carts",
+                "no cart for a refused order"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn older_staff_clients_keep_their_table_and_legacy_attribution() {
     let (field, mut seen) = start_field_stub().await;
     let (status, _) = call(
