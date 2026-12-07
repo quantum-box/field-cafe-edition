@@ -2,6 +2,10 @@
 
 - [はじめに](../README.md)
 
+# User Guide
+
+- [スタッフアプリ（Field Cafe Staff）](src/userguide/mobile/staff-app.md)
+
 # Architecture
 
 - [ADR-0001: 公開注文アプリを Cloudflare Workers 上の TanStack Start で構築する](src/architecture/decisions/ADR-0001-public-order-cloudflare-tanstack-start.md)
