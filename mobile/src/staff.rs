@@ -1701,8 +1701,27 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
             Some(body) => body,
             None => {
                 if edit_cancels.get_untracked() {
-                    editing.set(None);
-                    return advance(order_id, "cancel");
+                    // 取り消しもダイアログを開いたまま送る。先に閉じると、ダイアログと一緒に
+                    // この送信の処理まで捨てられ、ボタンが「送信中…」のまま戻らない。
+                    edit_busy.set(true);
+                    edit_error.set(String::new());
+                    spawn_local(async move {
+                        let id = order_id.clone();
+                        let result = authed(token, move |access| {
+                            api::advance_order(access, &current, &id, "cancel")
+                        })
+                        .await;
+                        edit_busy.set(false);
+                        match result {
+                            Ok(_) => {
+                                orders.update(|list| list.retain(|o| o["orderId"] != order_id.as_str()));
+                                editing.set(None);
+                                reload();
+                            }
+                            Err(message) => edit_error.set(message),
+                        }
+                    });
+                    return;
                 }
                 let nanos = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
