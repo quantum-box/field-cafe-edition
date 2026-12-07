@@ -28,6 +28,7 @@ import {
   type SelectionsByProduct,
 } from '@field-cafe/ordering'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { OrderNumber } from '../public-order/order-number'
 
 import {
   createGuestSession,
@@ -89,7 +90,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
   }, [state.step])
   const [sessionActive, setSessionActive] = useState(!isKiosk)
   const [busy, setBusy] = useState(false)
-  const [paymentMethod, setPaymentMethod] = useState<'in_store' | 'online'>('in_store')
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('in_store')
   const [menuError, setMenuError] = useState<string | null>(null)
   const idempotencyKey = useRef<string | null>(null)
   // Choices are read the first time an item is tapped and kept for the
@@ -413,8 +414,11 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
           />
         )}
 
-        {state.step === 'confirm' && menu && (<><label className="payment-choice">お支払い方法<select value={paymentMethod} disabled={busy || shared.busy || Boolean(shared.snapshot?.pending)} onChange={e=>setPaymentMethod(e.target.value as typeof paymentMethod)}><option value="in_store">店頭でお支払い</option><option value="online">オンライン決済</option></select></label>
+        {state.step === 'confirm' && menu && (
           <ConfirmStep
+            paymentMethod={paymentMethod}
+            paymentDisabled={busy || shared.busy || Boolean(shared.snapshot?.pending)}
+            onPaymentMethodChange={setPaymentMethod}
             lines={lines}
             total={total}
             pricingReady={cartSelections.ready}
@@ -431,7 +435,7 @@ export function OrderFlow({ publicToken, entry, realtime = false }: OrderFlowPro
             onNoteChange={(key, note) => updateCart((cart) => setLineNote(cart, key, note))}
             onBack={() => setState((current) => ({ ...current, step: 'menu', error: null }))}
             onSubmit={() => void submitOrder()}
-          /></>
+          />
         )}
 
         {state.step === 'complete' && state.placedOrder && (
@@ -621,7 +625,12 @@ function ChoiceSheet({ item, selections, onCancel, onAdd, disabled, returnFocusT
   )
 }
 
+type PaymentMethod = 'in_store' | 'online'
+
 interface ConfirmStepProps {
+  paymentMethod: PaymentMethod
+  paymentDisabled: boolean
+  onPaymentMethodChange: (method: PaymentMethod) => void
   pricingReady: boolean
   allowPendingRetry: boolean
   editsDisabled: boolean
@@ -639,6 +648,9 @@ interface ConfirmStepProps {
 }
 
 function ConfirmStep({
+  paymentMethod,
+  paymentDisabled,
+  onPaymentMethodChange,
   pricingReady,
   allowPendingRetry,
   editsDisabled,
@@ -666,7 +678,7 @@ function ConfirmStep({
           <p className="eyebrow">Confirm</p>
           <h1 id="confirm-title">注文内容を確認</h1>
         </div>
-        <p className="step-hint">お会計はカウンターでお願いします</p>
+        <p className="step-hint">{paymentMethod === 'online' ? '注文のあとにオンライン決済へ進みます' : 'お会計はカウンターでお願いします'}</p>
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       <ul className="confirm-list">
@@ -726,6 +738,18 @@ function ConfirmStep({
           placeholder="例: やまだ"
         />
       </label>
+      <label className="field-label" htmlFor="payment-method">
+        お支払い方法
+        <select
+          id="payment-method"
+          value={paymentMethod}
+          disabled={paymentDisabled}
+          onChange={(event) => onPaymentMethodChange(event.currentTarget.value as PaymentMethod)}
+        >
+          <option value="in_store">店頭でお支払い</option>
+          <option value="online">オンライン決済</option>
+        </select>
+      </label>
       <div className="form-actions">
         <button type="button" className="button button-secondary" disabled={busy} onClick={onBack}>
           メニューに戻る
@@ -776,8 +800,7 @@ function CompleteStep({ order, isKiosk, publicToken, busy, onEnd, onNext }: Comp
       <span className="complete-mark" aria-hidden="true">✓</span>
       <p className="eyebrow">Order received</p>
       <h1 id="complete-title">ご注文を受け付けました</h1>
-      <p className="order-number-label">注文番号</p>
-      <strong className="order-number">{order.orderNumber || '番号を確認できません。スタッフにお声がけください。'}</strong>
+      <OrderNumber orderNumber={order.orderNumber} />
       {order.checkoutUrl && order.paymentStatus !== 'paid' && <a className="button button-primary" href={order.checkoutUrl} rel="noreferrer">オンライン決済に進む</a>}
       {order.status === 'pending' && !order.checkoutUrl && <p role="alert">決済の準備が完了していません。再注文せず、スタッフに注文番号をお伝えください。</p>}
       <p className="complete-copy">{order.paymentStatus === 'paid' ? 'お支払いを確認しました。' : order.checkoutUrl || order.status === 'pending' ? 'オンライン決済の完了後に調理を開始します。' : 'お会計はカウンターでお願いします。'}できあがりましたらお呼びします。</p>

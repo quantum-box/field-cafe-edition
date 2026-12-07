@@ -1233,6 +1233,10 @@ button { border-radius: 0; }
 
 .queue-card > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .queue-card > header strong { font-family: "SF Mono", ui-monospace, monospace; font-size: 1.2rem; }
+/* お客さまの画面と同じ4桁を大きく、元の注文番号は小さく添える。 */
+.queue-number { display: grid; gap: 2px; }
+.queue-card > header .queue-number strong { font-size: 1.8rem; letter-spacing: .06em; line-height: 1; }
+.queue-number small { color: rgb(23 43 52 / 60%); font-family: "SF Mono", ui-monospace, monospace; font-size: 0.7rem; }
 
 .queue-status {
   padding: 4px 10px;

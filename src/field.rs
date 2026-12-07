@@ -33,6 +33,10 @@ const CARTS_PATH: &str = "/v1/storekit/carts";
 const CHECKOUT_PATH: &str = "/v1/storekit/checkout_sessions";
 const ORDERS_PATH: &str = "/v1/storekit/orders";
 const MENU_ITEMS_PATH: &str = "/v1/order/products";
+const PRODUCT_CATEGORIES_PATH: &str = "/v1/order/product-categories";
+/// カテゴリを空にしたメニューの行き先。Field の REST はカテゴリの紐づけを
+/// 外せないので、お客さまの画面がまとめる見出しと同じ名前の分類へ付け替える。
+pub const UNCATEGORISED_MENU_CATEGORY: &str = "その他";
 const MENU_OCR_PATH: &str = "/v1/field/ocr/product/draft";
 /// A vision read of a whole menu board takes far longer than a CRUD call.
 const OCR_TIMEOUT: Duration = Duration::from_secs(120);
@@ -171,6 +175,43 @@ impl FieldClient {
     ) -> Result<Vec<StorefrontCategory>, FieldError> {
         self.request(Method::GET, STOREFRONT_CATEGORIES_PATH, credentials, None)
             .await
+    }
+
+    /// メニュー管理で入れたカテゴリ名を、お客さまの注文画面が使う店頭の分類
+    /// (`cat_…`) に揃えて、その id を返す。
+    ///
+    /// メニュー管理のカテゴリは ERP 商品の文字の項目にしか入らず、店頭の商品は
+    /// `categoryId` でしか分類されない。揃えないと、管理画面では分かれて見える
+    /// のにお客さまの画面では全品が「その他」にまとまる。同じ名前の分類があれば
+    /// それを使い、無ければ末尾に作る。
+    pub async fn ensure_menu_category(
+        &self,
+        credentials: FieldCredentials<'_>,
+        name: &str,
+    ) -> Result<String, FieldError> {
+        let name = name.trim();
+        let categories = self.list_categories(credentials).await?;
+        if let Some(found) = categories
+            .iter()
+            .find(|category| category.name.trim() == name)
+        {
+            return Ok(found.id.clone());
+        }
+        let sort_order = categories
+            .iter()
+            .map(|category| category.sort_order)
+            .max()
+            .map_or(0, |max| max.saturating_add(1));
+        let path = format!("{PRODUCT_CATEGORIES_PATH}/{}", menu_category_slug(name));
+        let created: StorefrontCategory = self
+            .request(
+                Method::PUT,
+                &path,
+                credentials,
+                Some(json!({ "name": name, "sortOrder": sort_order })),
+            )
+            .await?;
+        Ok(created.id)
     }
 
     /// The variants and option groups one storefront product offers
@@ -364,12 +405,13 @@ impl FieldClient {
         &self,
         credentials: FieldCredentials<'_>,
         input: &MenuItemInput,
+        category_id: Option<&str>,
     ) -> Result<MenuItem, FieldError> {
         self.request(
             Method::POST,
             MENU_ITEMS_PATH,
             credentials,
-            Some(create_menu_item_body(input)),
+            Some(with_category_id(create_menu_item_body(input), category_id)),
         )
         .await
     }
@@ -379,13 +421,14 @@ impl FieldClient {
         credentials: FieldCredentials<'_>,
         item_id: &str,
         input: &MenuItemInput,
+        category_id: Option<&str>,
     ) -> Result<MenuItem, FieldError> {
         let path = format!("{MENU_ITEMS_PATH}/{item_id}");
         self.request(
             Method::PATCH,
             &path,
             credentials,
-            Some(update_menu_item_body(input)),
+            Some(with_category_id(update_menu_item_body(input), category_id)),
         )
         .await
     }
@@ -1368,6 +1411,25 @@ pub struct OptionInput {
 const MENU_ITEM_KIND: &str = "PRODUCT";
 /// `MONTHLY` / `YEARLY` / `WEEKLY` / `DAILY` / `ONCE` / `USAGE_BASED` のどれか。
 const MENU_ITEM_BILLING_CYCLE: &str = "ONCE";
+
+/// 分類の slug は英小文字・数字・ハイフンだけなので、日本語のカテゴリ名から
+/// 決まった形で作る。同じ名前は同じ slug になり、作り直しても増えない。
+fn menu_category_slug(name: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(name.trim().as_bytes());
+    let hex: String = digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("cafe-menu-{hex}")
+}
+
+fn with_category_id(mut body: Value, category_id: Option<&str>) -> Value {
+    if let Some(category_id) = category_id {
+        body["categoryId"] = Value::String(category_id.to_owned());
+    }
+    body
+}
 
 fn create_menu_item_body(input: &MenuItemInput) -> Value {
     let mut body = json!({
