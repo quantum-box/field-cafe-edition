@@ -124,3 +124,109 @@ describe('automatic certificate prefill', () => {
     expect(screen.queryByRole('region', { name: '混合ワクチンの接種証明書から入力する' })).not.toBeInTheDocument()
   })
 })
+
+describe('address from the postal code', () => {
+  beforeEach(() => { vi.spyOn(window, 'scrollTo').mockImplementation(() => {}) })
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  const withAddress = normalizeReceptionForm({
+    courses: [{ dogCount: 1, title: '愛犬 1頭' }],
+    receptionFields: [{ fieldKey: 'customer_address', enabled: true }],
+  })
+
+  function openOwnerStep(lookup: (postalCode: string) => Promise<{ state: string; city: string; address1: string }[]>) {
+    render(<ReceptionFlow tenantId="tn_postaltest" form={withAddress} onSubmitReception={vi.fn()} onLookupPostalCode={lookup} />)
+    fireEvent.click(screen.getByRole('radio', { name: /愛犬 1頭/ }))
+    fireEvent.click(screen.getByRole('button', { name: '次へ進む' }))
+  }
+
+  it('fills the prefecture, city and town once seven digits are typed', async () => {
+    vi.useFakeTimers()
+    const lookup = vi.fn(async () => [{ state: '東京都', city: '千代田区', address1: '千代田' }])
+    openOwnerStep(lookup)
+    fireEvent.change(screen.getByRole('textbox', { name: /^郵便番号/ }), { target: { value: '100-0001' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+    vi.useRealTimers()
+
+    expect(lookup).toHaveBeenCalledWith('1000001')
+    expect(screen.getByRole('textbox', { name: /^都道府県/ })).toHaveValue('東京都')
+    expect(screen.getByRole('textbox', { name: /^市区町村/ })).toHaveValue('千代田区')
+    expect(screen.getByRole('textbox', { name: /^番地/ })).toHaveValue('千代田')
+    expect(screen.getByText('住所を入力しました。番地を続けて入力してください。')).toBeVisible()
+  })
+
+  it('keeps a street number the guest already typed', async () => {
+    vi.useFakeTimers()
+    const lookup = vi.fn(async () => [{ state: '東京都', city: '千代田区', address1: '千代田' }])
+    openOwnerStep(lookup)
+    fireEvent.change(screen.getByRole('textbox', { name: /^番地/ }), { target: { value: '千代田1-1' } })
+    fireEvent.change(screen.getByRole('textbox', { name: /^郵便番号/ }), { target: { value: '1000001' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+    vi.useRealTimers()
+
+    expect(screen.getByRole('textbox', { name: /^番地/ })).toHaveValue('千代田1-1')
+  })
+
+  it('lets the guest pick when one code covers several towns', async () => {
+    vi.useFakeTimers()
+    openOwnerStep(async () => [
+      { state: '北海道', city: '架空市', address1: '一条' },
+      { state: '北海道', city: '架空市', address1: '二条' },
+    ])
+    fireEvent.change(screen.getByRole('textbox', { name: /^郵便番号/ }), { target: { value: '0600000' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+    vi.useRealTimers()
+
+    fireEvent.click(screen.getByRole('radio', { name: '北海道架空市二条' }))
+    expect(screen.getByRole('textbox', { name: /^番地/ })).toHaveValue('二条')
+  })
+})
+
+describe('the store’s own checklist', () => {
+  beforeEach(() => { vi.spyOn(window, 'scrollTo').mockImplementation(() => {}) })
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('asks the store’s items instead of the fixed rules and sends the answers', async () => {
+    const withChecklist = normalizeReceptionForm({
+      courses: [{ dogCount: 1, title: '愛犬 1頭' }],
+      rules: [{ id: 'vaccination', title: '混合ワクチンを確認しました', detail: '' }],
+      fieldConsentItems: [
+        { consentKey: 'vaccination', label: '狂犬病と混合ワクチンを接種済みです。', body: null, required: true, termsVersion: '1' },
+        { consentKey: 'toys', label: 'おもちゃはほかのワンちゃんに配慮して使います。', body: null, required: true, termsVersion: '1' },
+      ],
+    })
+    const submit = vi.fn(async () => ({ code: '123456', storeName: 'わんテラス本店', ownerName: '架空 花子', dogCount: 1, totalAmount: 1600, expiresAt: '' }))
+    render(<ReceptionFlow tenantId="tn_checklisttest" form={withChecklist} onSubmitReception={submit} />)
+    fireEvent.click(screen.getByRole('radio', { name: /愛犬 1頭/ }))
+    fireEvent.click(screen.getByRole('button', { name: '次へ進む' }))
+    fireEvent.change(screen.getByRole('textbox', { name: /^お名前/ }), { target: { value: '架空 花子' } })
+    fireEvent.change(screen.getByRole('textbox', { name: /^電話番号/ }), { target: { value: '090-0000-0000' } })
+    fireEvent.click(screen.getByRole('button', { name: '次へ進む' }))
+    fireEvent.change(screen.getByRole('textbox', { name: /^愛犬のお名前/ }), { target: { value: 'モカ' } })
+    fireEvent.change(screen.getByRole('textbox', { name: /^犬種/ }), { target: { value: '柴犬' } })
+    fireEvent.change(screen.getByRole('spinbutton', { name: /^年齢/ }), { target: { value: '3' } })
+    fireEvent.click(screen.getByRole('radio', { name: 'メス' }))
+    fireEvent.click(screen.getByRole('button', { name: '次へ進む' }))
+
+    expect(screen.queryByText('混合ワクチンを確認しました')).not.toBeInTheDocument()
+    const submitButton = screen.getByRole('button', { name: 'この内容で事前受付する' })
+    fireEvent.click(screen.getByRole('checkbox', { name: /狂犬病と混合ワクチン/ }))
+    expect(submitButton).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox', { name: /おもちゃ/ }))
+    await act(async () => { fireEvent.click(submitButton) })
+
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+      confirmedRules: [],
+      fieldConsents: [
+        { consentKey: 'vaccination', termsVersion: '1', label: '狂犬病と混合ワクチンを接種済みです。', body: null, accepted: true },
+        { consentKey: 'toys', termsVersion: '1', label: 'おもちゃはほかのワンちゃんに配慮して使います。', body: null, accepted: true },
+      ],
+    }))
+  })
+})

@@ -502,17 +502,28 @@ pub fn validate(
     request: ReceptionRequest,
     at: DateTime<FixedOffset>,
 ) -> Result<ValidReception, String> {
-    validate_inner(request, true, |owner| validate_owner(owner, true, true), at)
+    validate_inner(
+        request,
+        true,
+        false,
+        |owner| validate_owner(owner, true, true),
+        at,
+    )
 }
 
 /// The public form can collect kana, but staff can fill it in at confirmation
 /// when the tenant requires it. The public form keeps its phone and dog checks.
+///
+/// 店舗が Field に確認事項を登録していると、スマートフォンはそちらに同意し、
+/// 固定の確認事項は空で届く。どちらで揃えるべきかは店舗の設定を読む
+/// `pre_receptions::create_pre_reception` が確かめる。
 pub fn validate_public(
     request: ReceptionRequest,
     at: DateTime<FixedOffset>,
 ) -> Result<ValidReception, String> {
     validate_inner(
         request,
+        true,
         true,
         |owner| validate_owner(owner, true, false),
         at,
@@ -525,6 +536,7 @@ pub(crate) fn validate_public_returning_lookup(
 ) -> Result<ValidReception, String> {
     validate_inner(
         request,
+        true,
         true,
         |owner| {
             let mut validated = ValidOwner::default();
@@ -548,6 +560,7 @@ pub fn validate_dynamic(
     validate_inner(
         request,
         false,
+        true,
         |owner| validate_owner(owner, false, false),
         at,
     )
@@ -556,6 +569,7 @@ pub fn validate_dynamic(
 fn validate_inner(
     request: ReceptionRequest,
     legacy: bool,
+    rules_replaceable: bool,
     validate_owner_input: impl FnOnce(OwnerInput) -> Result<ValidOwner, String>,
     at: DateTime<FixedOffset>,
 ) -> Result<ValidReception, String> {
@@ -573,7 +587,7 @@ fn validate_inner(
         .enumerate()
         .map(|(index, dog)| validate_dog(index, dog, legacy))
         .collect::<Result<Vec<_>, _>>()?;
-    let confirmed_rules = if legacy {
+    let confirmed_rules = if !rules_replaceable {
         rules::validate(&request.confirmed_rules)?
     } else {
         rules::validate_unless_replaced(&request.confirmed_rules)?

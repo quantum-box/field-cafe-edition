@@ -160,6 +160,8 @@ pub async fn migrate(pool: &Db) -> Result<()> {
         "ALTER TABLE pre_receptions ADD COLUMN owner_birth_date CHAR(10) NULL",
         "ALTER TABLE pre_receptions ADD COLUMN draft_request JSON NULL",
         "ALTER TABLE pre_receptions ADD COLUMN returning_visit BOOLEAN NOT NULL DEFAULT FALSE",
+        // お客さまがスマートフォンで同意した、店の確認事項。
+        "ALTER TABLE pre_receptions ADD COLUMN field_consents JSON NULL",
         "ALTER TABLE receptions ADD COLUMN meal_voucher_order_id VARCHAR(80) NULL",
         "ALTER TABLE receptions ADD COLUMN meal_voucher_used_at DATETIME NULL",
         "ALTER TABLE receptions ADD COLUMN field_usage_request JSON NULL",

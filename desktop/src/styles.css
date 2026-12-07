@@ -815,12 +815,6 @@ button { border-radius: 0; }
 .detail-fields dt { color: #67777a; font-size: 0.68rem; white-space: nowrap; }
 .detail-fields dd { margin: 0; font-size: 0.75rem; text-align: right; overflow-wrap: anywhere; }
 
-.detail-fields .field-id {
-  color: #7a8886;
-  font-family: "SF Mono", ui-monospace, monospace;
-  font-size: 0.66rem;
-}
-
 .detail-section {
   margin: 22px 0 4px;
   color: #2a6f97;
@@ -1516,6 +1510,9 @@ button { border-radius: 0; }
 .field-consents { margin-top: 24px; }
 .field-consents-title { margin: 0 0 2px; font-size: 1.05rem; font-weight: 600; }
 .field-consents small { white-space: pre-wrap; }
+.field-consents-note { margin: 0 0 6px; color: #2f6b4f; font-size: 0.92rem; }
+.field-consents .is-guest-agreed { cursor: default; }
+.guest-agreed-badge { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: #e3f1e8; color: #2f6b4f; font-size: 0.78rem; font-style: normal; font-weight: 600; }
 
 .store-switch { min-height: 44px; padding: 6px 10px; border: 1px solid rgb(247 245 239 / 45%); border-radius: 8px; color: #f7f5ef; background: transparent; font: inherit; font-size: .75rem; cursor: pointer; }
 .store-switch:hover { background: rgb(247 245 239 / 12%); }

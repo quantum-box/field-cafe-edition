@@ -45,6 +45,7 @@ import {
 } from './receptionForm'
 import { HEALTH_POLL_INTERVAL_MS, type ConnectionState } from './connection'
 import { lookupPostalAddress, normalizePostalCode, type PostalAddress } from './postalAddress'
+import { mergePostalAddress } from '../../shared/postal-address'
 import { formatAddress, hasAddressInput, HOME_COUNTRY, toAddressInput } from '../../shared/international-contact'
 import { useCurrentStore } from './auth/useCurrentStore'
 
@@ -336,10 +337,17 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
   const course = form?.courses.find((entry) => entry.dogCount === dogCount)
   const totalAmount = course?.amount ?? 0
   const fieldConsentItems = form?.fieldConsentItems?.filter((item) => item.active) ?? []
-  const fieldConsentsComplete = fieldConsentItems.every((item) => !item.required || fieldConsents[item.consentKey] === true)
+  // お客さまが事前受付で同意した項目。文言が今の確認事項と同じものだけを同意済みにし、
+  // スタッフに同じ確認をさせない。スタッフが保存した下書き（reception）の回答は含めない。
+  const guestAgreedConsents = new Set(preview && !preview.reception ? (preview.fieldConsents ?? [])
+    .filter((answer) => answer.accepted && fieldConsentItems.some((item) => item.consentKey === answer.consentKey &&
+      item.termsVersion === answer.termsVersion && item.label === answer.label && (item.body ?? null) === (answer.body ?? null)))
+    .map((answer) => answer.consentKey) : [])
+  const consentAccepted = (consentKey: string) => guestAgreedConsents.has(consentKey) || fieldConsents[consentKey] === true
+  const fieldConsentsComplete = fieldConsentItems.every((item) => !item.required || consentAccepted(item.consentKey))
   const fieldConsentAnswers = () => fieldConsentItems.map((item) => ({
     consentKey: item.consentKey, termsVersion: item.termsVersion,
-    label: item.label, body: item.body, accepted: fieldConsents[item.consentKey] === true,
+    label: item.label, body: item.body, accepted: consentAccepted(item.consentKey),
   }))
   // Field に確認事項がある店舗では固定の確認事項が届かないので、そちらの回答だけで揃う。
   const allRulesConfirmed = Boolean(
@@ -347,7 +355,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
   )
   const checkCount = form ? form.rules.length + fieldConsentItems.length : 0
   const checkedCount = (form?.rules.filter((rule) => confirmedRules.includes(rule.id)).length ?? 0) +
-    fieldConsentItems.filter((item) => fieldConsents[item.consentKey] === true).length
+    fieldConsentItems.filter((item) => consentAccepted(item.consentKey)).length
 
   const selectCourse = (size: number) => {
     if (size === 1 && dogs.length === 2 && (newCredentials.length > 0 || dogs.some(dog =>
@@ -416,7 +424,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
         const addresses = await lookupPostalAddress(normalized, controller.signal)
         if (!active || controller.signal.aborted || addressRevision.current !== revision) return
         if (addresses.length === 1) {
-          setOwner((current) => current.address ? { ...current, address: { ...current.address, ...addresses[0] } } : current)
+          setOwner((current) => current.address ? { ...current, address: mergePostalAddress(current.address, addresses[0]) } : current)
           setPostalMessage('filled')
         } else if (addresses.length > 1) {
           setPostalCandidates(addresses)
@@ -690,10 +698,13 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
       setNewCredentials([])
       setPreview(found)
       setDogCount(found.dogCount)
+      const loadedAddress = draft?.owner.address ?? found.owner.address
+      // お客さまが入れた住所をそのまま見せる。郵便番号の検索で番地を上書きしない。
+      if (loadedAddress?.postalCode) certificatePostalCode.current = normalizePostalCode(loadedAddress.postalCode)
       setOwner({
         ...(draft?.owner ?? found.owner),
         email: draft?.owner.email ?? found.owner.email ?? '',
-        address: draft?.owner.address ?? found.owner.address,
+        address: loadedAddress,
       })
       setDogs(
         (draft?.dogs ?? found.dogs).map((dog) => ({ ...dog, ageYears: String(dog.ageYears) })),
@@ -819,14 +830,18 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
   const renderFieldConsents = () => fieldConsentItems.length > 0 && (
     <fieldset className="rules-list field-consents" aria-labelledby="field-consents-title">
       <p id="field-consents-title" className="field-consents-title">{t('お客さま登録の確認事項', 'Guest registration checklist')}</p>
-      {fieldConsentItems.map((item) => (
-        <label key={item.consentKey} className={fieldConsents[item.consentKey] ? 'is-checked' : ''}>
-          <input type="checkbox" checked={fieldConsents[item.consentKey] === true}
+      {guestAgreedConsents.size > 0 && <p className="field-consents-note">{guestAgreedConsents.size === fieldConsentItems.length
+        ? t('すべての項目に、お客さまが事前受付で同意済みです。', 'The guest agreed to every item during pre-check-in.')
+        : t('「同意済み」の項目は、お客さまが事前受付で同意しています。残りの項目を確認してください。', 'Items marked “Agreed” were agreed during pre-check-in. Confirm the rest.')}</p>}
+      {fieldConsentItems.map((item) => {
+        const agreed = guestAgreedConsents.has(item.consentKey)
+        return <label key={item.consentKey} className={`${consentAccepted(item.consentKey) ? 'is-checked' : ''}${agreed ? ' is-guest-agreed' : ''}`}>
+          <input type="checkbox" checked={consentAccepted(item.consentKey)} disabled={agreed}
             onChange={(event) => setFieldConsents((current) => ({ ...current, [item.consentKey]: event.target.checked }))} />
           <span className="check-box" aria-hidden="true">✓</span>
-          <span><strong>{item.label}{item.required && t('（必須）', ' (required)')}</strong>{item.body && <small>{item.body}</small>}</span>
+          <span><strong>{item.label}{item.required && !agreed && t('（必須）', ' (required)')}</strong>{agreed && <em className="guest-agreed-badge">{t('お客さま同意済み', 'Agreed by guest')}</em>}{item.body && <small>{item.body}</small>}</span>
         </label>
-      ))}
+      })}
     </fieldset>
   )
 
@@ -956,7 +971,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
               </div>
               <div>
                 <dt>{t('ご利用前の確認', 'Before you visit')}</dt>
-                <dd>{preview.confirmedRules.length} {t('項目 確認済み', 'confirmed')}</dd>
+                <dd>{preview.confirmedRules.length + guestAgreedConsents.size} {t('項目 確認済み', 'confirmed')}</dd>
               </div>
             </dl>
             {renderDogReduction(true)}
@@ -1087,7 +1102,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
               const selected = postalCandidates[Number(value)]
               if (!selected) return
               addressRevision.current += 1
-              setOwner((current) => current.address ? { ...current, address: { ...current.address, ...selected } } : current)
+              setOwner((current) => current.address ? { ...current, address: mergePostalAddress(current.address, selected) } : current)
               setPostalCandidates([])
               setPostalMessage('filled')
             }} options={postalCandidates.map((candidate, index) => ({ value: String(index), label: `${candidate.state}${candidate.city}${candidate.address1}` }))} />

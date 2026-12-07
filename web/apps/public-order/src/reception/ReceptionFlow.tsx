@@ -8,6 +8,8 @@ import {
 import { addressLines, addressPlaceholder, countryOptions, HOME_COUNTRY, phonePlaceholder } from '../../../../../shared/international-contact'
 import { CertificatePrefill } from './CertificatePrefill'
 import type { CertificateDetails } from './certificate-details'
+import { mergePostalAddress, type PostalAddressMatch } from '../../../../../shared/postal-address'
+import { japanesePostalCode } from './postal-lookup'
 
 import {
   formatExpiry,
@@ -61,7 +63,11 @@ interface ReceptionFlowProps {
   form: ReceptionForm
   onScanCertificate?: (file: File) => Promise<CertificateDetails>
   onSubmitReception: (input: PreReceptionInput) => Promise<PreReception>
+  /** 郵便番号から住所の候補を引く。渡されないときは自動入力をしない。 */
+  onLookupPostalCode?: (postalCode: string) => Promise<PostalAddressMatch[]>
 }
+
+type PostalStatus = '' | 'searching' | 'filled' | 'choose' | 'missing' | 'error'
 
 interface ReceptionDraft {
   owner: OwnerForm
@@ -75,7 +81,7 @@ interface ReceptionDraft {
  * number is issued when the guest types the code into the store's terminal
  * (ADR-0004). Until then nothing about them is in the customer ledger.
  */
-export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitReception }: ReceptionFlowProps) {
+export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitReception, onLookupPostalCode }: ReceptionFlowProps) {
   const [currentStep, setCurrentStep] = useState(0)
   const [locale, setLocale] = useState<ReceptionLocale>('ja')
   const [returningVisit, setReturningVisit] = useState(false)
@@ -85,11 +91,15 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
   const [draft, setDraft] = useState<ReceptionDraft>(() => ({ owner: EMPTY_OWNER, dogs: [emptyDog()] }))
   const { owner, dogs } = draft
   const [confirmedRules, setConfirmedRules] = useState<string[]>([])
+  const [acceptedConsents, setAcceptedConsents] = useState<string[]>([])
   const [stepError, setStepError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [result, setResult] = useState<PreReception | null>(null)
   const stepHeadingRef = useRef<HTMLHeadingElement>(null)
+  const [postalStatus, setPostalStatus] = useState<PostalStatus>('')
+  const [postalCandidates, setPostalCandidates] = useState<PostalAddressMatch[]>([])
+  const lookedUpPostalCode = useRef<string | null>(null)
 
   // A code issued earlier today is worth more than a blank form.
   useEffect(() => {
@@ -109,6 +119,53 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
   const { limits } = form
   const boxes = form.boxes
   const returnLookupValue = owner[returnLookupBy] ?? ''
+  const postalLookupCode = onLookupPostalCode && boxes.address.shown && !returningVisit && (owner.country || HOME_COUNTRY) === HOME_COUNTRY
+    ? japanesePostalCode(owner.postalCode)
+    : null
+
+  // 郵便番号が7桁そろったら住所を引く。同じ番号は二度引かない（入れ直した住所を上書きしない）。
+  useEffect(() => {
+    if (!postalLookupCode) {
+      lookedUpPostalCode.current = null
+      setPostalStatus('')
+      setPostalCandidates([])
+      return
+    }
+    if (!onLookupPostalCode || lookedUpPostalCode.current === postalLookupCode) return
+    let active = true
+    const timer = window.setTimeout(async () => {
+      lookedUpPostalCode.current = postalLookupCode
+      setPostalStatus('searching')
+      setPostalCandidates([])
+      try {
+        const matches = await onLookupPostalCode(postalLookupCode)
+        if (!active) return
+        if (matches.length === 1) {
+          setDraft(current => ({ ...current, owner: mergePostalAddress(current.owner, matches[0]) }))
+          setPostalStatus('filled')
+        } else if (matches.length > 1) {
+          setPostalCandidates(matches)
+          setPostalStatus('choose')
+        } else {
+          setPostalStatus('missing')
+        }
+      } catch {
+        if (active) setPostalStatus('error')
+      }
+    }, 400)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [postalLookupCode, onLookupPostalCode])
+
+  const choosePostalCandidate = (index: number) => {
+    const match = postalCandidates[index]
+    if (!match) return
+    setDraft(current => ({ ...current, owner: mergePostalAddress(current.owner, match) }))
+    setPostalCandidates([])
+    setPostalStatus('filled')
+  }
   const lookupOptions = [
     { value: 'phone', label: t('電話番号', 'Phone number') },
     { value: 'email', label: t('メールアドレス', 'Email address') },
@@ -118,8 +175,16 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
     ? validateReturningLookup(returnLookupBy, returnLookupValue, limits, locale)
     : validateOwner(owner, limits, boxes, locale)
   const course = form.courses.find((entry) => entry.dogCount === dogCount) ?? null
-  const allRulesConfirmed =
-    form.rules.length > 0 && form.rules.every((rule) => confirmedRules.includes(rule.id))
+  // 店が Field に確認事項を登録していれば、固定の確認事項の代わりにそちらへ同意してもらう。
+  // 店頭のスタッフ画面は、ここで同意した項目を同意済みとして扱う。
+  const storeChecklist = form.consentItems.length > 0
+  const allRulesConfirmed = storeChecklist
+    ? form.consentItems.every((item) => !item.required || acceptedConsents.includes(item.consentKey))
+    : form.rules.length > 0 && form.rules.every((rule) => confirmedRules.includes(rule.id))
+  const checklistSize = storeChecklist ? form.consentItems.length : form.rules.length
+  const checkedCount = storeChecklist
+    ? form.consentItems.filter((item) => acceptedConsents.includes(item.consentKey)).length
+    : confirmedRules.length
 
   const focusStep = () => window.requestAnimationFrame(() => stepHeadingRef.current?.focus())
   const moveToStep = (step: number) => {
@@ -214,6 +279,12 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
     readPhoto={onScanCertificate} onRead={applyCertificate}
   />
 
+  const toggleConsent = (consentKey: string) => {
+    setAcceptedConsents((current) =>
+      current.includes(consentKey) ? current.filter((key) => key !== consentKey) : [...current, consentKey],
+    )
+  }
+
   const toggleRule = (ruleId: string) => {
     setConfirmedRules((current) =>
       current.includes(ruleId) ? current.filter((id) => id !== ruleId) : [...current, ruleId],
@@ -257,7 +328,13 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
       const created = await onSubmitReception({
         owner: returningVisit ? toReturningOwnerInput(returnLookupBy, returnLookupValue) : toOwnerInput(owner, boxes),
         dogs: dogs.map(dog => toDogInput(dog, boxes.dogBirthDate)),
-        confirmedRules,
+        confirmedRules: storeChecklist ? [] : confirmedRules,
+        ...(storeChecklist ? {
+          fieldConsents: form.consentItems.map((item) => ({
+            consentKey: item.consentKey, termsVersion: item.termsVersion, label: item.label, body: item.body,
+            accepted: acceptedConsents.includes(item.consentKey),
+          })),
+        } : {}),
         ...(returningVisit ? { returningVisit: true } : {}),
       })
       rememberPreReception(tenantId, created)
@@ -280,6 +357,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
     setReducingDogs(false)
     setDraft({ owner: EMPTY_OWNER, dogs: [emptyDog()] })
     setConfirmedRules([])
+    setAcceptedConsents([])
     setStepError(null)
     setSubmitError(null)
   }
@@ -430,11 +508,27 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
                     </select>
                   </label>
                   {addressLines(owner.country, locale).map(({ key, label, autoComplete, maxLength, need }) => (
-                    <label className="rc-field" key={key}>
-                      <span>{label}{need === 'optional' && key !== 'address2' && <small> {t('（ない場合は空欄）', '(leave blank if none)')}</small>}</span>
-                      <input autoComplete={autoComplete} maxLength={maxLength} inputMode={key === 'postalCode' && (owner.country || HOME_COUNTRY) === HOME_COUNTRY ? 'numeric' : undefined}
-                        value={owner[key] ?? ''} onChange={(event) => updateOwner(key, event.target.value)} placeholder={addressPlaceholder(owner.country, key, locale)} />
-                    </label>
+                    <div className="rc-field-group" key={key}>
+                      <label className="rc-field">
+                        <span>{label}{need === 'optional' && key !== 'address2' && <small> {t('（ない場合は空欄）', '(leave blank if none)')}</small>}</span>
+                        <input autoComplete={autoComplete} maxLength={maxLength} inputMode={key === 'postalCode' && (owner.country || HOME_COUNTRY) === HOME_COUNTRY ? 'numeric' : undefined}
+                          value={owner[key] ?? ''} onChange={(event) => updateOwner(key, event.target.value)} placeholder={addressPlaceholder(owner.country, key, locale)} />
+                      </label>
+                      {key === 'postalCode' && onLookupPostalCode && (owner.country || HOME_COUNTRY) === HOME_COUNTRY && (
+                        <small className="rc-field-note" aria-live="polite">{{
+                          '': t('7桁入れると住所を自動で入力します。', 'Enter seven digits to fill in your address.'),
+                          searching: t('住所を調べています…', 'Looking up your address…'),
+                          filled: t('住所を入力しました。番地を続けて入力してください。', 'Address filled in. Add your street number.'),
+                          choose: t('住所の候補から選んでください。', 'Choose your address from the list.'),
+                          missing: t('住所が見つかりません。郵便番号を確かめるか、手入力してください。', 'No address found. Check the code or type your address.'),
+                          error: t('住所を調べられませんでした。手入力してください。', 'We could not look up the address. Please type it in.'),
+                        }[postalStatus]}</small>
+                      )}
+                      {key === 'postalCode' && postalCandidates.length > 1 && (
+                        <ChoiceSelect label={t('住所の候補', 'Address matches')} value="" onChange={value => choosePostalCandidate(Number(value))}
+                          options={postalCandidates.map((match, index) => ({ value: String(index), label: `${match.state}${match.city}${match.address1}` }))} />
+                      )}
+                    </div>
                   ))}
                 </fieldset>
               )}
@@ -493,7 +587,14 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
           {currentStep === 3 && (
             <fieldset className="rc-rules">
               <legend className="sr-only">{t('ご利用前の確認事項', 'Pre-visit checklist')}</legend>
-              {form.rules.map((rule) => (
+              {storeChecklist && form.consentItems.map((item) => (
+                <label key={item.consentKey} className={acceptedConsents.includes(item.consentKey) ? 'is-checked' : ''}>
+                  <input type="checkbox" checked={acceptedConsents.includes(item.consentKey)} onChange={() => toggleConsent(item.consentKey)} />
+                  <span className="rc-check" aria-hidden="true">✓</span>
+                  <span><strong>{item.label}</strong>{item.body && <small>{item.body}</small>}</span>
+                </label>
+              ))}
+              {!storeChecklist && form.rules.map((rule) => (
                 <label key={rule.id} className={confirmedRules.includes(rule.id) ? 'is-checked' : ''}>
                   <input type="checkbox" checked={confirmedRules.includes(rule.id)} onChange={() => toggleRule(rule.id)} />
                   <span className="rc-check" aria-hidden="true">✓</span>
@@ -550,7 +651,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
           </div>
           <div className={allRulesConfirmed ? 'is-filled' : ''}>
             <dt>{t('ご利用前の確認', 'Before you visit')}</dt>
-            <dd>{confirmedRules.length} / {form.rules.length} {t('項目', 'confirmed')}</dd>
+            <dd>{checkedCount} / {checklistSize} {t('項目', 'confirmed')}</dd>
           </div>
         </dl>
       </section>
@@ -573,7 +674,7 @@ function ReceptionHeader({ storeName, locale, onLanguageChange }: {
     <header className="reception-header">
       <div className="reception-identity">
         <p className="reception-context">{t('ドッグラン受付', 'Dog park check-in')}</p>
-        <p className="reception-store">{storeName}</p>
+        {storeName && <p className="reception-store">{storeName}</p>}
       </div>
       <button type="button" className="button button-secondary" lang={locale === 'ja' ? 'en' : 'ja'}
         onClick={() => onLanguageChange(locale === 'ja' ? 'en' : 'ja')}>

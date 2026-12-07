@@ -257,6 +257,8 @@ export interface PreReceptionSummary {
   dogCount: number
   totalAmount: number
   confirmedRules: string[]
+  /** お客さまがスマートフォンで同意した、店の確認事項。 */
+  fieldConsents?: FieldConsentAnswer[]
 }
 
 const configuredPublicAppUrl = import.meta.env.VITE_FIELD_CAFE_PUBLIC_APP_URL?.replace(/\/$/, '')

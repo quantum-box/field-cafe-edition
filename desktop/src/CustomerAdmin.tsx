@@ -352,7 +352,6 @@ export default function CustomerAdmin() {
                     <dt>最終来場</dt>
                     <dd>{detail.lastVisitedAt ? formatDateTime(detail.lastVisitedAt) : '—'}</dd>
                   </div>
-                  <div><dt>Field 顧客ID</dt><dd className="field-id">{detail.customerId}</dd></div>
                 </dl>
 
                 <MembershipSummary key={`${store?.id ?? ''}:${detail.customerId}`} customerId={detail.customerId} />

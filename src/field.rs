@@ -611,21 +611,20 @@ impl FieldClient {
             .await
     }
 
-    /// 店舗の受付項目の設定のうち、お客さま自身が入力するときの分。認証は
-    /// 要らない（Field の公開会員登録の入力画面と同じ定義）。
+    /// 店舗の受付項目の設定のうち、お客さま自身が入力するときの分と、
+    /// お客さまに同意してもらう確認事項。認証は要らない（Field の公開会員登録の
+    /// 入力画面と同じ定義）。
     ///
     /// まだ設定を返さない Field からは空の一覧になり、従来どおりの入力画面に
     /// なる。
-    pub async fn public_reception_fields(
+    pub async fn public_registration_form(
         &self,
         tenant_id: &str,
-    ) -> Result<Vec<PublicReceptionField>, FieldError> {
-        let form: PublicRegistrationForm = self
-            .public_get(&format!(
-                "{PUBLIC_MEMBERSHIP_PATH}/{tenant_id}/registration-form"
-            ))
-            .await?;
-        Ok(form.reception_fields)
+    ) -> Result<PublicRegistrationForm, FieldError> {
+        self.public_get(&format!(
+            "{PUBLIC_MEMBERSHIP_PATH}/{tenant_id}/registration-form"
+        ))
+        .await
     }
 
     async fn public_get<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T, FieldError> {
@@ -789,11 +788,26 @@ pub struct PublicReceptionField {
     pub required_for_self_entry: bool,
 }
 
-#[derive(Debug, Deserialize)]
+/// `GET /v1/public/membership/{tenant_id}/registration-form` の同意項目1つ。
+/// 公開の入力画面には、店が有効にしている項目だけが届く。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PublicRegistrationForm {
+pub struct PublicConsentItem {
+    pub consent_key: String,
+    pub label: String,
+    pub body: Option<String>,
+    pub required: bool,
+    pub terms_version: String,
+}
+
+/// 公開の会員登録フォームのうち、事前受付が使う設定。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicRegistrationForm {
     #[serde(default)]
-    reception_fields: Vec<PublicReceptionField>,
+    pub reception_fields: Vec<PublicReceptionField>,
+    #[serde(default)]
+    pub consent_items: Vec<PublicConsentItem>,
 }
 
 /// `GET /v1/public/storefront/{tenant_id}/profile` のうち、このアプリが読む項目。
@@ -801,6 +815,10 @@ struct PublicRegistrationForm {
 #[serde(rename_all = "camelCase")]
 pub struct StoreProfile {
     pub display_name: String,
+    /// 店舗が1つだけのテナントで、その店舗の名前。公開名を決めていない店でも
+    /// お客さまに店名を見せるため。まだ返さない Field では `None`。
+    #[serde(default)]
+    pub store_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
