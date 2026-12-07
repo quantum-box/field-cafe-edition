@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { currentStore } from './auth/session'
-import { createMenuItem, extractMenuItems, type ExtractedMenuItem } from './api'
+import { createMenuItem, extractMenuItems, HttpApiError, type ExtractedMenuItem } from './api'
 
 import { downscalePhoto } from './photo'
 
@@ -29,6 +29,51 @@ function toRow(candidate: ExtractedMenuItem, key: number): Row {
 }
 
 
+/**
+ * Photo reading is a paid Field feature. Once Field refuses it for lack of
+ * billing, the refusal is remembered per store so the next visit says so
+ * before a photo is chosen, instead of after a read that cannot succeed.
+ */
+const unavailableKey = (storeId: string | undefined) => `field-cafe.menu-photo-unavailable.${storeId ?? ''}`
+
+function rememberedUnavailable(): string | null {
+  try {
+    return localStorage.getItem(unavailableKey(currentStore()?.id))
+  } catch {
+    return null
+  }
+}
+
+function rememberUnavailable(message: string | null) {
+  try {
+    const key = unavailableKey(currentStore()?.id)
+    if (message === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, message)
+  } catch {
+    // Storage may be off (private mode); the message still shows this time.
+  }
+}
+
+const PAYMENT_REQUIRED_FALLBACK = 'このアカウントでは写真の読み取りが使えません。管理者に支払い設定を確認してください。'
+
+/**
+ * Field's own failure text is English and about its internals, so staff see
+ * only what happened and what to do. Messages written by this app's API
+ * (codes not starting with `field_`) are already meant for staff.
+ */
+function readFailureMessage(caught: unknown): string {
+  if (!(caught instanceof HttpApiError)) {
+    return caught instanceof Error && /[ぁ-んァ-ヶ一-龠]/.test(caught.message)
+      ? caught.message
+      : '写真を読み取れませんでした。通信状況を確認して、もう一度お試しください。'
+  }
+  if (caught.status === 402) return caught.code === 'field_payment_required' ? caught.message : PAYMENT_REQUIRED_FALLBACK
+  if (!caught.code?.startsWith('field_')) return caught.message
+  if (caught.status === 403) return '写真からメニューを読み取る権限がありません。管理者に確認してください。'
+  if (caught.status >= 500) return '写真を読み取れませんでした。時間をおいてもう一度お試しください。'
+  return '写真を読み取れませんでした。明るく正面から撮った写真でもう一度お試しください。'
+}
+
 function priceError(row: Row): string | null {
   if (row.price.trim() === '') return '価格を入力してください'
   if (!/^\d+$/.test(row.price.trim())) return '価格は0以上の整数で入力してください'
@@ -48,6 +93,9 @@ export default function MenuPhotoImport({ onRegistered }: { onRegistered: () => 
   const [rows, setRows] = useState<Row[]>([])
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  /** Set when Field refuses photo reading for lack of billing on this store. */
+  const [unavailable, setUnavailable] = useState<string | null>(rememberedUnavailable)
+  const fileInput = useRef<HTMLInputElement>(null)
   /** Row keys never repeat across photos, so a late save cannot mark a row from the next photo. */
   const nextKey = useRef(0)
   /** False once the screen is gone (sign-out or store switch); a running batch stops there. */
@@ -71,7 +119,13 @@ export default function MenuPhotoImport({ onRegistered }: { onRegistered: () => 
       setRows(candidates.map((candidate) => toRow(candidate, nextKey.current++)))
       if (candidates.length === 0) setError('メニューを読み取れませんでした。明るく正面から撮った写真でもう一度お試しください。')
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : '写真を読み取れませんでした')
+      const message = readFailureMessage(caught)
+      if (caught instanceof HttpApiError && caught.status === 402) {
+        rememberUnavailable(message)
+        setUnavailable(message)
+      } else {
+        setError(message)
+      }
     } finally {
       setReading(false)
     }
@@ -139,10 +193,18 @@ export default function MenuPhotoImport({ onRegistered }: { onRegistered: () => 
     <section className="menu-form menu-photo-import" aria-label="写真からメニューを追加">
       <h2>写真からメニューを追加</h2>
       <p className="menu-photo-hint">紙のメニュー表や黒板の写真から、メニュー名・価格・カテゴリ・説明を読み取ります。内容を確認・修正してから登録してください。登録したメニューは非公開になります。</p>
-      <label className="retry-api menu-photo-pick">
+      {unavailable && (
+        <div className="menu-photo-unavailable" role="alert">
+          <p>{unavailable}</p>
+          <button type="button" className="back-button" onClick={() => { rememberUnavailable(null); setUnavailable(null) }}>
+            支払い設定を済ませたので、もう一度試す
+          </button>
+        </div>
+      )}
+      <button type="button" className="retry-api menu-photo-pick" onClick={() => fileInput.current?.click()} disabled={reading || registering || unavailable !== null}>
         {reading ? '読み取り中…' : rows.length ? '別の写真を読み込む' : '写真を選ぶ'}
-        <input type="file" accept="image/jpeg,image/png,image/webp,image/heic" capture="environment" onChange={choose} disabled={reading || registering} hidden />
-      </label>
+      </button>
+      <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/heic" capture="environment" onChange={choose} disabled={reading || registering || unavailable !== null} hidden />
       {error && <p className="step-error" role="alert">{error}</p>}
       {notice && <p className="menu-photo-notice" role="status">{notice}</p>}
       {rows.length > 0 && (

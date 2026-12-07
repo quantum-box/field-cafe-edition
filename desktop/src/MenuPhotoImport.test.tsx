@@ -125,3 +125,37 @@ test('a store switch mid-batch stops the remaining rows from reaching the new st
   expect(await screen.findByRole('alert')).toHaveTextContent('店舗が切り替わった')
   expect(created).toEqual(['A1'])
 })
+
+test('a billing refusal is shown in plain Japanese and blocks the next pick until staff retry', async () => {
+  localStorage.clear()
+  mockApi([[/\/v1\/menu\/extract$/, () =>
+    json({ error: 'field_payment_required', message: 'このアカウントでは写真の読み取りが使えません。管理者に支払い設定を確認してください。' }, 402)]])
+  const { unmount } = render(<MenuPhotoImport onRegistered={() => {}} />)
+  fireEvent.click(screen.getByRole('button', { name: '写真からメニューを追加' }))
+  fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['x'], 'x.jpg', { type: 'image/jpeg' })] } })
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('管理者に支払い設定を確認してください')
+  expect(screen.queryByText(/PaymentRequired|upstream/)).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '写真を選ぶ' })).toBeDisabled()
+
+  // The next visit says so before any photo is chosen.
+  unmount()
+  render(<MenuPhotoImport onRegistered={() => {}} />)
+  fireEvent.click(screen.getByRole('button', { name: '写真からメニューを追加' }))
+  expect(screen.getByRole('alert')).toHaveTextContent('写真の読み取りが使えません')
+  expect(screen.getByRole('button', { name: '写真を選ぶ' })).toBeDisabled()
+
+  fireEvent.click(screen.getByRole('button', { name: '支払い設定を済ませたので、もう一度試す' }))
+  expect(screen.getByRole('button', { name: '写真を選ぶ' })).toBeEnabled()
+  localStorage.clear()
+})
+
+test('raw upstream English is never shown for other read failures', async () => {
+  mockApi([[/\/v1\/menu\/extract$/, () =>
+    json({ error: 'field_unavailable', message: 'document extraction upstream returned status 503' }, 502)]])
+  render(<MenuPhotoImport onRegistered={() => {}} />)
+  fireEvent.click(screen.getByRole('button', { name: '写真からメニューを追加' }))
+  fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['x'], 'x.jpg', { type: 'image/jpeg' })] } })
+  expect(await screen.findByRole('alert')).toHaveTextContent('時間をおいてもう一度お試しください')
+  expect(screen.queryByText(/upstream/)).not.toBeInTheDocument()
+})
