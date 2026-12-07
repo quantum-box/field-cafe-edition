@@ -7,6 +7,7 @@ import { printOrder } from './orderPrinting'
 import { useOrderAlerts } from './useOrderAlerts'
 import OrderCustomerEditor from './OrderCustomerEditor'
 import { useCurrentStore } from './auth/useCurrentStore'
+import { callNumber } from '../../shared/order-number'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
@@ -180,7 +181,9 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
           return (
             <li key={order.orderId} className={`queue-card status-${order.status}`}>
               <header>
-                <strong>{order.orderNumber || '注文番号を取得できません'}</strong>
+                {callNumber(order.orderNumber)
+                  ? <span className="queue-number"><strong aria-label={`お呼び出し番号 ${callNumber(order.orderNumber)}`}>{callNumber(order.orderNumber)}</strong><small>{order.orderNumber}</small></span>
+                  : <strong>{order.orderNumber || '注文番号を取得できません'}</strong>}
                 <span className={`queue-status status-${order.status}`}>
                   {STATUS_LABELS[order.status] ?? order.status}
                 </span>

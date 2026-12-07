@@ -62,6 +62,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             get(stub_selections),
         )
         .route("/v1/storekit/categories", get(stub_categories))
+        .route(
+            "/v1/order/product-categories/{slug}",
+            axum::routing::put(stub_put_category),
+        )
         .route("/v1/storekit/carts", post(stub_create_cart))
         .route("/v1/storekit/carts/{cart_id}/items", post(stub_add_item))
         .route("/v1/storekit/checkout_sessions", post(stub_checkout))
@@ -302,6 +306,26 @@ async fn stub_categories(State(state): State<StubState>, headers: HeaderMap) -> 
         { "id": "cat_food", "name": "フード", "slug": "food", "sort_order": 2 },
         { "id": "cat_drink", "name": "ドリンク", "slug": "drink", "sort_order": 1 }
     ]))
+}
+
+async fn stub_put_category(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/order/product-categories/{slug}"),
+        body.clone(),
+    );
+    (
+        StatusCode::CREATED,
+        Json(
+            json!({ "id": "cat_new", "name": body["name"], "slug": slug, "sort_order": body["sortOrder"] }),
+        ),
+    )
 }
 
 async fn stub_create_cart(
@@ -1222,14 +1246,46 @@ async fn adding_a_menu_item_sends_fields_two_storefront_switches() {
     assert_eq!(status, 201);
     assert_eq!(body["id"], "prod_new");
 
+    // メニュー管理のカテゴリ名を、お客さまの画面が分ける店頭の分類に揃える。
+    let lookup = seen.recv().await.expect("the category lookup");
+    assert_eq!(lookup.path, "/v1/storekit/categories");
     let call = seen.recv().await.expect("the create call");
     assert_eq!(call.path, "/v1/order/products");
+    assert_eq!(call.body["categoryId"], "cat_drink");
     assert_eq!(call.body["status"], "ACTIVE");
     assert_eq!(call.body["publicationStatus"], "PUBLIC");
     assert_eq!(call.body["listPrice"], 480);
     // Field は publishable な形でなければ PUBLIC を受け付けない。
     assert_eq!(call.body["kind"], "PRODUCT");
     assert_eq!(call.body["billingCycle"], "ONCE");
+}
+
+#[tokio::test]
+async fn a_new_menu_category_is_created_on_the_storefront_once() {
+    let (field, mut seen) = start_field_stub().await;
+
+    let (status, _) = call(
+        field,
+        "POST",
+        "/v1/menu/items",
+        Some(json!({ "name": "いちごタルト", "price": 600, "category": " スイーツ ", "published": true })),
+    )
+    .await;
+    assert_eq!(status, 201);
+
+    assert_eq!(
+        seen.recv().await.expect("lookup").path,
+        "/v1/storekit/categories"
+    );
+    let created = seen.recv().await.expect("the category");
+    assert!(created
+        .path
+        .starts_with("/v1/order/product-categories/cafe-menu-"));
+    assert_eq!(created.body["name"], "スイーツ");
+    // 既存の分類（最大 2）の後ろに並ぶ。
+    assert_eq!(created.body["sortOrder"], 3);
+    let item = seen.recv().await.expect("the create call");
+    assert_eq!(item.body["categoryId"], "cat_new");
 }
 
 /// ブラウザから使うコンソール（ADR-0005）は、どの店舗として操作するかを

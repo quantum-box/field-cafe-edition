@@ -126,7 +126,7 @@ a { color: inherit; }
 
 .field-label span { color: var(--muted); font-size: .8rem; font-weight: 500; }
 
-.field-label input { width: min(100%, 420px); min-height: 52px; padding: 12px 14px; border: 1px solid #aebcb7; border-radius: 12px; color: var(--ink); background: #fff; }
+.field-label input, .field-label select { width: min(100%, 420px); min-height: 52px; padding: 12px 14px; border: 1px solid #aebcb7; border-radius: 12px; color: var(--ink); background: #fff; }
 
 .form-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 30px; }
 
@@ -146,11 +146,19 @@ a { color: inherit; }
 
 .complete-mark { display: grid; width: 72px; height: 72px; place-items: center; margin-bottom: 20px; border: 3px solid var(--success); border-radius: 50%; color: var(--success); font-size: 2.4rem; font-weight: 500; }
 
-.complete-card h1, .status-card h1 { max-width: 15ch; }
+/* 「ご注文を受け付けました」を1行に収める。15ch は半角の幅なので、全角では
+   7文字ほどで折れて「た」だけが2行目に落ちていた。 */
+.complete-card h1, .status-card h1 { max-width: 100%; font-size: clamp(1.5rem, 6.4vw, 3rem); letter-spacing: -.02em; word-break: keep-all; text-wrap: balance; }
 
 .order-number-label { margin: 26px 0 0; color: var(--muted); font-size: .8rem; }
 
 .order-number { color: var(--teal); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: clamp(2.8rem, 12vw, 5.5rem); letter-spacing: .08em; line-height: 1.1; }
+
+.order-number-long, .order-number-missing { max-width: 100%; font-size: clamp(1.25rem, 6vw, 2rem); overflow-wrap: anywhere; }
+
+.order-number-missing { font-family: inherit; letter-spacing: 0; }
+
+.order-number-full { margin: 6px 0 0; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
 
 .complete-copy { margin-top: 22px; }
 
@@ -403,7 +411,10 @@ a { color: inherit; }
 .order-page .step-heading { margin-bottom: 8px; gap: 6px; }
 .menu-tools { position: sticky; top: 0; z-index: 3; padding: 4px 0 6px; background: #f4f0e8; }
 .menu-search { display: flex; align-items: center; min-height: 48px; padding: 0 12px; border: 1px solid #a9bdb9; border-radius: 12px; background: white; }
-.menu-search input { min-width: 0; flex: 1; width: 100%; min-height: 48px; border: 0; background: transparent; color: var(--ink); font-size: 1rem; }
+.menu-search input { min-width: 0; flex: 1; width: 100%; min-height: 48px; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 1rem; appearance: none; -webkit-appearance: none; }
+/* 消すボタンは自前の × だけにする。ブラウザの検索欄の枠と × が重なっていた。 */
+.menu-search input::-webkit-search-cancel-button, .menu-search input::-webkit-search-decoration { display: none; -webkit-appearance: none; }
+.menu-search:focus-within { outline: 2px solid var(--teal); outline-offset: 2px; }
 .menu-search button { min-width: 44px; min-height: 44px; border: 0; background: transparent; color: var(--teal); font-size: 1.4rem; }
 .menu-categories { display: flex; gap: 8px; overflow-x: auto; padding: 8px 3px 4px; scrollbar-width: thin; }
 .menu-categories button { flex-shrink: 0; min-height: 44px; padding: 8px 16px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-weight: 650; }

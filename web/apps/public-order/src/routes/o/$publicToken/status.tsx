@@ -4,6 +4,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { createGuestSession, resetPublicSession, getCurrentPublicOrder } from '../../../server/public-order.functions'
 import { formatYen } from '../../../public-order/api-contract'
 import { useOrderProgress } from '../../../public-order/use-order-progress'
+import { OrderNumber } from '../../../public-order/order-number'
 import { Route as PublicOrderRoute } from '../$publicToken'
 
 export const Route = createFileRoute('/o/$publicToken/status')({
@@ -66,8 +67,7 @@ function OrderStatusPage() {
         <section className="status-card" aria-live="polite">
           <p className="eyebrow">Order status</p>
           <h1 id="status-title">注文状況</h1>
-          <p className="order-number-label">注文番号</p>
-          <strong className="order-number">{order.orderNumber || order.orderId.slice(-8).toUpperCase()}</strong>
+          <OrderNumber orderNumber={order.orderNumber || order.orderId.slice(-8).toUpperCase()} />
           <p className="status-pill">{statusLabel(order.status)}</p>
           {order.checkoutUrl && order.paymentStatus !== 'paid' && <a className="button button-primary" href={order.checkoutUrl} rel="noreferrer">オンライン決済に進む</a>}
           <p>{order.paymentStatus === 'paid' ? '支払済み' : order.paymentStatus === 'refunded' ? '返金済み' : '支払い未確認'}</p>

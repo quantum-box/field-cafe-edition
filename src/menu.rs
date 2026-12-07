@@ -290,9 +290,18 @@ pub async fn create_menu_item(
 ) -> Result<(StatusCode, Json<MenuItemResponse>), ApiError> {
     let credentials = resolve_credentials(&state, &headers).await?;
     validate(&input)?;
+    let category_id = match non_blank(input.category.as_deref()) {
+        Some(name) => Some(
+            state
+                .field
+                .ensure_menu_category(credentials.as_field(), name)
+                .await?,
+        ),
+        None => None,
+    };
     let item = state
         .field
-        .create_menu_item(credentials.as_field(), &input)
+        .create_menu_item(credentials.as_field(), &input, category_id.as_deref())
         .await?;
 
     Ok((StatusCode::CREATED, Json(into_menu_item_response(item))))
@@ -436,9 +445,17 @@ pub async fn update_menu_item(
 ) -> Result<Json<MenuItemResponse>, ApiError> {
     let credentials = resolve_credentials(&state, &headers).await?;
     validate(&input)?;
+    // 空にしたときも付け替える。Field は紐づけを外せないので、黙って残すと
+    // お客さまの画面に前のカテゴリのまま出続ける。
+    let category =
+        non_blank(input.category.as_deref()).unwrap_or(crate::field::UNCATEGORISED_MENU_CATEGORY);
+    let category_id = state
+        .field
+        .ensure_menu_category(credentials.as_field(), category)
+        .await?;
     let item = state
         .field
-        .update_menu_item(credentials.as_field(), &item_id, &input)
+        .update_menu_item(credentials.as_field(), &item_id, &input, Some(&category_id))
         .await?;
 
     Ok(Json(into_menu_item_response(item)))
@@ -456,6 +473,10 @@ pub async fn delete_menu_item(
         .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn non_blank(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
 }
 
 fn validate(input: &MenuItemInput) -> Result<(), ApiError> {
