@@ -273,6 +273,8 @@ a { color: inherit; }
 
 .rc-field input:focus, .rc-field select:focus { border-color: var(--teal); outline: 3px solid #efa55c; outline-offset: 2px; }
 
+.rc-field-group { display: grid; gap: 6px; min-width: 0; }
+.rc-field-note { color: var(--muted); font-size: .9375rem; font-weight: 500; }
 .rc-field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
 .rc-input-suffix { display: flex; align-items: center; gap: 8px; color: var(--muted); font-weight: 600; }

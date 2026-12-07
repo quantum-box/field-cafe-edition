@@ -40,8 +40,9 @@ describe('the public reception contract', () => {
     expect(form.boxes.email.shown).toBe(false)
   })
 
-  it('names the store even when the API left it blank', () => {
-    expect(normalizeReceptionForm({ storeName: '  ' }).storeName).toBe('Field Cafe')
+  it('shows no store name rather than the app name when the API left it blank', () => {
+    expect(normalizeReceptionForm({ storeName: '  ' }).storeName).toBe('')
+    expect(normalizeReceptionForm({ storeName: 'わんテラス本店' }).storeName).toBe('わんテラス本店')
   })
 
   it('reads the code and the expiry the phone has to show', () => {

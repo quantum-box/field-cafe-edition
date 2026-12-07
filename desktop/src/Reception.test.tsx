@@ -1056,3 +1056,40 @@ test('shows everything entered on the last step and lets the guest go back to fi
   fireEvent.click(screen.getByRole('button', { name: 'お客さまを変更' }))
   expect(screen.getByLabelText(/お名前 必須/)).toHaveValue('山田 花子')
 })
+
+test('treats the store checklist the guest agreed to on their phone as already agreed', async () => {
+  const consent = { consentKey: 'toys', termsVersion: '1', label: 'おもちゃはほかのワンちゃんに配慮して使います。', body: null, required: true, active: true }
+  let body: { fieldConsents?: { consentKey: string; accepted: boolean }[] } | undefined
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, rules: [], fieldConsentItems: [consent] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913$/, () => json({ ...PRE_RECEPTION, confirmedRules: [], fieldConsents: [{ consentKey: 'toys', termsVersion: '1', label: consent.label, body: null, accepted: true }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913\/confirm$/, (_url, init) => { body = JSON.parse(String(init?.body)); return json({ ...RECEPTION, status: 'accepted' }, 201) }])
+  mockApi(routes)
+  render(<Reception initialCode="482913" />)
+
+  const checkbox = await screen.findByRole('checkbox', { name: /おもちゃ/ })
+  expect(checkbox).toBeChecked()
+  expect(checkbox).toBeDisabled()
+  expect(screen.getByText('お客さま同意済み')).toBeInTheDocument()
+  expect(screen.getByText('すべての項目に、お客さまが事前受付で同意済みです。')).toBeInTheDocument()
+  const confirmButton = screen.getByRole('button', { name: /この内容で受付する/ })
+  await waitFor(() => expect(confirmButton).toBeEnabled())
+  fireEvent.click(confirmButton)
+  await screen.findByText('RCP-0007')
+  expect(body?.fieldConsents).toMatchObject([{ consentKey: 'toys', accepted: true }])
+})
+
+test('keeps the street number the guest typed when the pre-reception is opened', async () => {
+  let lookups = 0
+  const routes = defaultRoutes()
+  routes.unshift([/\/v1\/postal-code-addresses\?postalCode=/, () => { lookups++; return json({ items: [postalResult()] }) }])
+  routes.unshift([/\/v1\/reception-form$/, () => json({ ...RECEPTION_FORM, receptionFields: [...RECEPTION_FORM.receptionFields.filter(field => field.fieldKey !== 'customer_address'), { fieldKey: 'customer_address', label: '住所', enabled: true, required: false }] })])
+  routes.unshift([/\/v1\/pre-receptions\/482913$/, () => json({ ...PRE_RECEPTION, owner: { ...PRE_RECEPTION.owner, address: { country: 'JP', postalCode: '1000001', state: '東京都', city: '千代田区', address1: '千代田1-1' } } })])
+  mockApi(routes)
+  render(<Reception initialCode="482913" />)
+
+  await screen.findByText(/千代田1-1/)
+  await new Promise(resolve => setTimeout(resolve, 600))
+  expect(lookups).toBe(0)
+  expect(screen.getByText(/千代田1-1/)).toBeInTheDocument()
+})

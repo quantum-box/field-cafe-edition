@@ -35,7 +35,7 @@ use sqlx::FromRow;
 use crate::{
     auth::is_tenant_id,
     clock,
-    field::{FieldClient, FieldError, PublicReceptionField},
+    field::{FieldClient, FieldError, PublicConsentItem, PublicReceptionField},
     gateway::{resolve_credentials, ApiError},
     limits::{Limits, LIMITS},
     pricing::{self, Course},
@@ -90,6 +90,9 @@ pub struct PublicReceptionResponse {
     /// 事前受付の画面が尋ねる欄の、その店での設定。空のときは Field が
     /// まだ設定を返さないので、画面は従来どおりの欄を出す。
     pub reception_fields: Vec<GuestReceptionField>,
+    /// 店が Field に登録した確認事項。あれば画面は固定の確認事項の代わりに
+    /// これを出し、回答を `fieldConsents` で返す。
+    pub field_consent_items: Vec<PublicConsentItem>,
 }
 
 /// 事前受付の画面が尋ねる欄の1つ。`required` はお客さま自身が入力する
@@ -154,6 +157,42 @@ fn validate_guest_requirements<'a>(
     Ok(())
 }
 
+/// お客さまの同意が、その店の確認事項で揃っているか。
+///
+/// 店が Field に確認事項を登録していれば、そのすべての必須項目への同意が要り、
+/// 固定の確認事項は預からない。登録がなければ従来どおり固定の確認事項を
+/// すべて求め、Field の確認事項への回答は預からない。
+fn validate_guest_consents(
+    items: &[PublicConsentItem],
+    reception: &mut receptions::ValidReception,
+) -> Result<(), String> {
+    if items.is_empty() {
+        reception.field_consents.clear();
+        reception.confirmed_rules = rules::validate(
+            &reception
+                .confirmed_rules
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect::<Vec<_>>(),
+        )?;
+        return Ok(());
+    }
+    let items: Vec<crate::field::MembershipConsentItem> = items
+        .iter()
+        .map(|item| crate::field::MembershipConsentItem {
+            consent_key: item.consent_key.clone(),
+            label: item.label.clone(),
+            body: item.body.clone(),
+            required: item.required,
+            terms_version: item.terms_version.clone(),
+            active: true,
+        })
+        .collect();
+    receptions::validate_field_consents(&items, &reception.field_consents)?;
+    reception.confirmed_rules.clear();
+    Ok(())
+}
+
 /// `POST /v1/public/reception/{tenant_id}/pre-receptions`。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -205,6 +244,9 @@ pub struct PreReceptionSummary {
     pub dog_count: u8,
     pub total_amount: u32,
     pub confirmed_rules: Vec<String>,
+    /// お客さまがスマートフォンで同意した、店の確認事項。店頭では同意済みとして
+    /// 見せ、同じ確認を繰り返させない。
+    pub field_consents: Vec<receptions::FieldConsentAnswer>,
     pub returning_visit: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reception: Option<ReceptionRequest>,
@@ -242,6 +284,7 @@ struct PreReceptionRow {
     expires_at: NaiveDateTime,
     draft_request: Option<sqlx::types::Json<ReceptionRequest>>,
     returning_visit: bool,
+    field_consents: Option<sqlx::types::Json<Vec<receptions::FieldConsentAnswer>>>,
 }
 
 impl PreReceptionRow {
@@ -276,6 +319,10 @@ impl PreReceptionRow {
             dog_count: self.dog_count,
             total_amount,
             confirmed_rules: serde_json::from_str(&self.confirmed_rules).unwrap_or_default(),
+            field_consents: self
+                .field_consents
+                .map(|consents| consents.0)
+                .unwrap_or_default(),
             returning_visit: self.returning_visit,
             reception: self.draft_request.map(|draft| draft.0),
         }
@@ -312,7 +359,11 @@ impl PreReceptionRow {
             },
             dogs,
             confirmed_rules: serde_json::from_str(&self.confirmed_rules).unwrap_or_default(),
-            field_consents: Vec::new(),
+            field_consents: self
+                .field_consents
+                .take()
+                .map(|consents| consents.0)
+                .unwrap_or_default(),
             plan_id: None,
             confirmed_customer_id: None,
             confirmed_subject_ids: None,
@@ -325,19 +376,29 @@ impl PreReceptionRow {
 
 const PRE_RECEPTION_SELECT: &str = r"SELECT
         id, code, status, owner_name, owner_birth_date, owner_name_kana, owner_phone, owner_email, owner_address,
-        dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at, draft_request, returning_visit
+        dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at, draft_request, returning_visit,
+        field_consents
     FROM pre_receptions";
 
 // ── 公開経路の門番 ──────────────────────────────────────────────────────
 
+/// 事前受付の画面が使う、その店での設定。
+#[derive(Debug, Clone, Default)]
+pub struct GuestSettings {
+    pub fields: Vec<GuestReceptionField>,
+    /// 店が Field に登録した確認事項。あればスマートフォンでもこちらに同意して
+    /// もらい、店頭では同じ確認を繰り返さない。空なら固定の確認事項を使う。
+    pub consent_items: Vec<PublicConsentItem>,
+}
+
 /// 受付項目を Field から読んだ時刻と、その内容。
-type CachedGuestFields = (Instant, Vec<GuestReceptionField>);
+type CachedGuestSettings = (Instant, GuestSettings);
 
 /// 公開経路だけが使う、店舗ごとの状態。屋号と受付項目のキャッシュと、書き込みの予算。
 #[derive(Clone, Default)]
 pub struct PublicReceptionGuard {
     store_names: Arc<Mutex<HashMap<String, (Instant, String)>>>,
-    guest_fields: Arc<Mutex<HashMap<String, CachedGuestFields>>>,
+    guest_settings: Arc<Mutex<HashMap<String, CachedGuestSettings>>>,
     budget: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
 }
 
@@ -377,32 +438,40 @@ impl PublicReceptionGuard {
                 .with_source(anyhow::anyhow!(other)),
             })?;
 
-        let name = profile.display_name.trim().to_owned();
-        let name = if name.is_empty() {
-            "Field Cafe".to_owned()
-        } else {
-            name
-        };
+        // 公開名（屋号）を店が決めていなければ、Field の店舗名を使う。どちらも
+        // なければ空にし、別の名前（アプリ名など）を店名のように見せない。
+        let name = [
+            profile.display_name.as_str(),
+            profile.store_name.as_deref().unwrap_or_default(),
+        ]
+        .into_iter()
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .unwrap_or_default()
+        .to_owned();
         self.remember_store_name(tenant_id, name.clone());
         Ok(name)
     }
 
-    /// 事前受付の画面が尋ねる欄の、その店での設定。
+    /// 事前受付の画面が尋ねる欄と確認事項の、その店での設定。
     ///
     /// 屋号と同じ間隔でキャッシュする。店が設定を変えてから画面に届くまで
     /// 数分かかることがあるが、店頭での確定時には最新の設定で検証し直す。
     /// Field がこの設定を知らない（404）ときは空にし、従来どおりの画面にする。
-    pub async fn guest_fields(
+    pub async fn guest_settings(
         &self,
         field: &FieldClient,
         tenant_id: &str,
-    ) -> Result<Vec<GuestReceptionField>, ApiError> {
-        if let Some(fields) = self.cached_guest_fields(tenant_id) {
-            return Ok(fields);
+    ) -> Result<GuestSettings, ApiError> {
+        if let Some(settings) = self.cached_guest_settings(tenant_id) {
+            return Ok(settings);
         }
-        let fields = match field.public_reception_fields(tenant_id).await {
-            Ok(fields) => guest_fields(&fields),
-            Err(FieldError::NotFound(_)) => Vec::new(),
+        let settings = match field.public_registration_form(tenant_id).await {
+            Ok(form) => GuestSettings {
+                fields: guest_fields(&form.reception_fields),
+                consent_items: form.consent_items,
+            },
+            Err(FieldError::NotFound(_)) => GuestSettings::default(),
             Err(other) => {
                 return Err(ApiError::bad_gateway(
                     "受付項目を取得できませんでした。しばらくしてからもう一度お試しください。",
@@ -410,8 +479,8 @@ impl PublicReceptionGuard {
                 .with_source(anyhow::anyhow!(other)))
             }
         };
-        let Ok(mut cache) = self.guest_fields.lock() else {
-            return Ok(fields);
+        let Ok(mut cache) = self.guest_settings.lock() else {
+            return Ok(settings);
         };
         if cache.len() >= MAX_CACHED_STORES {
             cache.retain(|_, (recorded_at, _)| recorded_at.elapsed() < STORE_NAME_TTL);
@@ -419,14 +488,14 @@ impl PublicReceptionGuard {
                 cache.clear();
             }
         }
-        cache.insert(tenant_id.to_owned(), (Instant::now(), fields.clone()));
-        Ok(fields)
+        cache.insert(tenant_id.to_owned(), (Instant::now(), settings.clone()));
+        Ok(settings)
     }
 
-    fn cached_guest_fields(&self, tenant_id: &str) -> Option<Vec<GuestReceptionField>> {
-        let cache = self.guest_fields.lock().ok()?;
-        let (recorded_at, fields) = cache.get(tenant_id)?;
-        (recorded_at.elapsed() < STORE_NAME_TTL).then(|| fields.clone())
+    fn cached_guest_settings(&self, tenant_id: &str) -> Option<GuestSettings> {
+        let cache = self.guest_settings.lock().ok()?;
+        let (recorded_at, settings) = cache.get(tenant_id)?;
+        (recorded_at.elapsed() < STORE_NAME_TTL).then(|| settings.clone())
     }
 
     fn cached_store_name(&self, tenant_id: &str) -> Option<String> {
@@ -484,9 +553,9 @@ pub async fn public_reception(
         .public_reception
         .store_name(&state.field, &tenant_id)
         .await?;
-    let reception_fields = state
+    let settings = state
         .public_reception
-        .guest_fields(&state.field, &tenant_id)
+        .guest_settings(&state.field, &tenant_id)
         .await?;
 
     Ok(Json(PublicReceptionResponse {
@@ -494,7 +563,8 @@ pub async fn public_reception(
         courses: pricing::courses_at(state.config.now()),
         rules: &rules::RULES,
         limits: LIMITS,
-        reception_fields,
+        reception_fields: settings.fields,
+        field_consent_items: settings.consent_items,
     }))
 }
 
@@ -548,10 +618,14 @@ pub async fn create_pre_reception(
         .public_reception
         .store_name(&state.field, &tenant_id)
         .await?;
-    let guest_fields = state
+    let GuestSettings {
+        fields: guest_fields,
+        consent_items,
+    } = state
         .public_reception
-        .guest_fields(&state.field, &tenant_id)
+        .guest_settings(&state.field, &tenant_id)
         .await?;
+    validate_guest_consents(&consent_items, &mut reception).map_err(ApiError::invalid_reception)?;
     let enabled = |key| {
         guest_fields
             .iter()
@@ -678,8 +752,9 @@ async fn insert_pending(
         let inserted = sqlx::query(
             r"INSERT INTO pre_receptions
                 (tenant_id, code, status, owner_name, owner_birth_date, owner_name_kana, owner_phone, owner_email, owner_address,
-                 dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at, draft_request, returning_visit)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 dogs, confirmed_rules, dog_count, total_amount, created_at, expires_at, draft_request, returning_visit,
+                 field_consents)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(tenant_id)
         .bind(&code)
@@ -698,6 +773,10 @@ async fn insert_pending(
         .bind(expires_at)
         .bind(draft.map(sqlx::types::Json))
         .bind(returning_visit)
+        .bind(
+            (!reception.field_consents.is_empty())
+                .then_some(sqlx::types::Json(&reception.field_consents)),
+        )
         .execute(&state.pool)
         .await;
 
@@ -1328,6 +1407,62 @@ mod tests {
         // スタッフ入力だけの必須は、お客さまには求めない。
         let staff_only = guest_fields(&[public_field("customer_address", true, false)]);
         assert!(validate_guest_requirements(&staff_only, &reception).is_ok());
+    }
+
+    fn store_consent(key: &str) -> PublicConsentItem {
+        PublicConsentItem {
+            consent_key: key.to_owned(),
+            label: format!("{key}の確認"),
+            body: None,
+            required: true,
+            terms_version: "1".to_owned(),
+        }
+    }
+
+    fn guest_reception(rules: &[&str], consents: serde_json::Value) -> receptions::ValidReception {
+        let request = serde_json::from_value(serde_json::json!({
+            "owner": {"name": "架空 花子", "phone": "090-0000-0000"},
+            "dogs": [{"name":"モカ","breed":"柴犬","ageYears":3,"sex":"female"}],
+            "confirmedRules": rules,
+            "fieldConsents": consents,
+        }))
+        .unwrap();
+        receptions::validate_public(request, clock::now()).unwrap()
+    }
+
+    #[test]
+    fn a_store_with_its_own_checklist_takes_the_guests_answers_to_it() {
+        let items = [store_consent("vaccination"), store_consent("toys")];
+        let answer = |key: &str| {
+            serde_json::json!({
+                "consentKey": key, "termsVersion": "1", "label": format!("{key}の確認"), "body": null, "accepted": true,
+            })
+        };
+
+        let mut agreed = guest_reception(
+            &[],
+            serde_json::json!([answer("vaccination"), answer("toys")]),
+        );
+        validate_guest_consents(&items, &mut agreed).expect("every item agreed");
+        assert_eq!(agreed.field_consents.len(), 2);
+        assert!(agreed.confirmed_rules.is_empty());
+
+        let mut partial = guest_reception(&[], serde_json::json!([answer("vaccination")]));
+        let error = validate_guest_consents(&items, &mut partial).unwrap_err();
+        assert!(error.contains("toysの確認"), "{error}");
+    }
+
+    #[test]
+    fn a_store_without_its_own_checklist_still_needs_the_four_fixed_items() {
+        let mut none = guest_reception(&[], serde_json::json!([]));
+        assert!(validate_guest_consents(&[], &mut none).is_err());
+
+        let mut all = guest_reception(
+            &["vaccination", "health", "supervision", "manners"],
+            serde_json::json!([]),
+        );
+        validate_guest_consents(&[], &mut all).expect("fixed items agreed");
+        assert_eq!(all.confirmed_rules.len(), 4);
     }
 
     #[test]

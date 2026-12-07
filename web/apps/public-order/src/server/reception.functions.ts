@@ -16,6 +16,7 @@ import {
   normalizePreReception,
   normalizeReceptionForm,
   type DogInput,
+  type FieldConsentAnswer,
   type OwnerAddressInput,
   type OwnerInput,
   type PreReception,
@@ -23,6 +24,8 @@ import {
   type ReceptionForm,
 } from '../reception/contract'
 import { isTenantId } from '../reception/form'
+import { japanesePostalCode, readZipcloud } from '../reception/postal-lookup'
+import type { PostalAddressMatch } from '../../../../../shared/postal-address'
 import { validBirthDate } from '../../../../../shared/reception-prefill'
 import { PublicOrderApiError, requestJson, trimOrigin } from './upstream'
 
@@ -159,13 +162,28 @@ function validateSubmission(data: PreReceptionInput & { tenantId: string }): Pre
   const confirmedRules = Array.isArray(data.confirmedRules)
     ? data.confirmedRules.filter((rule): rule is string => typeof rule === 'string').slice(0, MAX_RULES)
     : []
+  const fieldConsents = validateFieldConsents(data.fieldConsents)
   return {
     tenantId,
     owner: validateOwner(data.owner),
     dogs: validateDogs(data.dogs),
     confirmedRules,
+    ...(fieldConsents.length ? { fieldConsents } : {}),
     ...(data.returningVisit === true ? { returningVisit: true } : {}),
   }
+}
+
+/** The store's own checklist answers, passed on only in the shape the API takes. */
+function validateFieldConsents(value: unknown): FieldConsentAnswer[] {
+  if (!Array.isArray(value)) return []
+  return value.slice(0, MAX_RULES).flatMap((entry): FieldConsentAnswer[] => {
+    if (entry === null || typeof entry !== 'object') return []
+    const answer = entry as Record<string, unknown>
+    if (typeof answer.consentKey !== 'string' || typeof answer.termsVersion !== 'string' || typeof answer.label !== 'string') return []
+    const body = typeof answer.body === 'string' ? answer.body : null
+    if ([answer.consentKey, answer.termsVersion, answer.label, body ?? ''].some(text => text.length > 4000)) return []
+    return [{ consentKey: answer.consentKey, termsVersion: answer.termsVersion, label: answer.label, body, accepted: answer.accepted === true }]
+  })
 }
 
 /** The store's name and the reception form, or a not-found for a URL that names no store. */
@@ -201,5 +219,33 @@ export const submitPreReception = createServerFn({ method: 'POST' })
       )
     } catch (error) {
       exposeError(error)
+    }
+  })
+
+const ZIPCLOUD_SEARCH = 'https://zipcloud.ibsnet.co.jp/api/search'
+
+function requirePostalCode(data: { postalCode: string }): { postalCode: string } {
+  const postalCode = japanesePostalCode(typeof data?.postalCode === 'string' ? data.postalCode : '')
+  if (!postalCode) throw new Error('郵便番号は数字7桁で入力してください。')
+  return { postalCode }
+}
+
+/**
+ * 郵便番号から住所の候補を引く。店頭端末が Field 経由で使うのと同じ zipcloud を、
+ * お客さまのスマートフォンからはこの Worker が代わりに引く（公開データなので認証は要らない）。
+ * 見つからない・引けないときは空にして、お客さまには手入力してもらう。
+ */
+export const lookupReceptionPostalCode = createServerFn({ method: 'GET' })
+  .validator(requirePostalCode)
+  .handler(async ({ data }): Promise<PostalAddressMatch[]> => {
+    setResponseHeader('Cache-Control', 'public, max-age=86400')
+    try {
+      const body = await requestJson(`${ZIPCLOUD_SEARCH}?zipcode=${data.postalCode}`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(5000),
+      })
+      return readZipcloud(body)
+    } catch {
+      throw new Error('住所を取得できませんでした。手入力してください。')
     }
   })

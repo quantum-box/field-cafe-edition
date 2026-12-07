@@ -50,6 +50,27 @@ export interface Rule {
   detail: string
 }
 
+/**
+ * One item of the store's own checklist in Field. When the store has one, the
+ * phone asks for it instead of the fixed rules, so staff need not ask again.
+ */
+export interface ConsentItem {
+  consentKey: string
+  label: string
+  body: string | null
+  required: boolean
+  termsVersion: string
+}
+
+/** The exact wording the guest saw, and whether they agreed. */
+export interface FieldConsentAnswer {
+  consentKey: string
+  termsVersion: string
+  label: string
+  body: string | null
+  accepted: boolean
+}
+
 export interface Range {
   min: number
   max: number
@@ -86,6 +107,8 @@ export interface ReceptionForm {
   storeName: string
   courses: Course[]
   rules: Rule[]
+  /** The store's own checklist; empty when the fixed rules apply. */
+  consentItems: ConsentItem[]
   limits: Limits
   boxes: GuestBoxes
 }
@@ -124,6 +147,7 @@ export interface PreReceptionInput {
   owner: OwnerInput
   dogs: DogInput[]
   confirmedRules: string[]
+  fieldConsents?: FieldConsentAnswer[]
   returningVisit?: boolean
 }
 
@@ -215,12 +239,26 @@ export function normalizeReceptionForm(value: unknown): ReceptionForm {
     })
     .filter((rule) => rule.id !== '' && rule.title !== '')
 
+  const consentItems = arrayValue(object.fieldConsentItems)
+    .map((entry) => {
+      const item = objectValue(entry)
+      return {
+        consentKey: stringValue(item.consentKey),
+        label: stringValue(item.label),
+        body: nullableString(item.body),
+        required: item.required === true,
+        termsVersion: stringValue(item.termsVersion),
+      }
+    })
+    .filter((item) => item.consentKey !== '' && item.label !== '' && item.termsVersion !== '')
+
   const limits = objectValue(object.limits)
 
   return {
-    storeName: nullableString(object.storeName) ?? 'Field Cafe',
+    storeName: nullableString(object.storeName)?.trim() ?? '',
     courses,
     rules,
+    consentItems,
     limits: {
       dogAgeYears: rangeValue(limits.dogAgeYears, { min: 0, max: 30 }),
       phoneDigits: rangeValue(limits.phoneDigits, { min: 10, max: 11 }),
@@ -234,7 +272,7 @@ export function normalizePreReception(value: unknown): PreReception {
   const object = objectValue(value)
   return {
     code: stringValue(object.code),
-    storeName: nullableString(object.storeName) ?? 'Field Cafe',
+    storeName: nullableString(object.storeName)?.trim() ?? '',
     ownerName: stringValue(object.ownerName),
     dogCount: Math.max(0, integerValue(object.dogCount, 0)),
     totalAmount: Math.max(0, integerValue(object.totalAmount, 0)),

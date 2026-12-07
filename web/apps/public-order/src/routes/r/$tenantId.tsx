@@ -2,11 +2,13 @@ import { createFileRoute } from '@tanstack/react-router'
 import { createClientOnlyFn } from '@tanstack/react-start'
 
 import { ReceptionFlow } from '../../reception/ReceptionFlow'
-import { bootstrapReception, submitPreReception } from '../../server/reception.functions'
+import { bootstrapReception, lookupReceptionPostalCode, submitPreReception } from '../../server/reception.functions'
 
 const scanCertificate = createClientOnlyFn(async (file: File) =>
   (await import('../../reception/read-certificate-photo')).readCertificatePhoto(file),
 )
+
+const lookupPostalCode = (postalCode: string) => lookupReceptionPostalCode({ data: { postalCode } })
 
 /**
  * `/r/{tenant_id}` — the dog run reception a guest opens on their own phone.
@@ -25,5 +27,6 @@ function ReceptionPage() {
   const form = Route.useLoaderData()
   return <ReceptionFlow tenantId={tenantId} form={form}
     onScanCertificate={scanCertificate}
+    onLookupPostalCode={lookupPostalCode}
     onSubmitReception={(input) => submitPreReception({ data: { tenantId, ...input } })} />
 }

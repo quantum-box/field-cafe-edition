@@ -72,8 +72,8 @@ test('shows the contact details, dogs and visit history of the selected customer
   expect(await screen.findByText('hanako@example.com')).toBeInTheDocument()
   expect(screen.getByText('5歳 / メス')).toBeInTheDocument()
   expect(screen.getByText('RCP-0007')).toBeInTheDocument()
-  // どの Field 顧客を見ているかが分かるようにしておく。
-  expect(screen.getByText('cus_7')).toBeInTheDocument()
+  // Field の内部の番号は、店の人が使わないので出さない。
+  expect(screen.queryByText('cus_7')).not.toBeInTheDocument()
 })
 
 test('passes the search term to the API', async () => {
