@@ -159,3 +159,34 @@ test('keeps online payment pending orders distinct from completed orders', async
   expect(screen.getByText('支払いの確認待ち')).toBeInTheDocument()
   expect(screen.queryByText('対応済み')).not.toBeInTheDocument()
 })
+
+test('the kitchen lists the categories given in menu admin and shows only that station', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input)
+    if (/\/v1\/menu$/.test(url)) {
+      // Field の商品にカテゴリが無く、メニュー管理にだけカテゴリ名がある。
+      return json({ categories: [], items: [
+        { id: 'pd_latte', name: 'カフェラテ', description: null, price: 560, categoryId: null },
+        { id: 'pd_toast', name: 'トースト', description: null, price: 420, categoryId: null },
+      ] })
+    }
+    if (/\/v1\/menu\/items/.test(url)) {
+      return json({ items: [
+        { id: 'm1', name: 'カフェラテ', description: null, price: 560, category: 'ドリンク', published: true, orderable: true, storefrontProductId: 'pd_latte' },
+        { id: 'm2', name: 'トースト', description: null, price: 420, category: 'フード', published: true, orderable: true, storefrontProductId: 'pd_toast' },
+      ] })
+    }
+    return json({ orders: [order({ items: [
+      { productId: 'pd_latte', name: 'カフェラテ', quantity: 1, amount: 560 },
+      { productId: 'pd_toast', name: 'トースト', quantity: 1, amount: 420 },
+    ] })] })
+  })
+  render(<OrderQueue kitchen />)
+
+  const select = await screen.findByLabelText('担当カテゴリ')
+  await screen.findByRole('option', { name: 'ドリンク' })
+  expect(screen.getByRole('option', { name: 'フード' })).toBeInTheDocument()
+  fireEvent.change(select, { target: { value: 'admin:ドリンク' } })
+  expect(await screen.findByText('カフェラテ')).toBeInTheDocument()
+  await waitFor(() => expect(screen.queryByText('トースト')).not.toBeInTheDocument())
+})

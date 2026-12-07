@@ -234,6 +234,9 @@ impl FieldClient {
         if let Some(coupon_code) = input.coupon_code {
             body["coupon_code"] = json!(coupon_code);
         }
+        if let Some(store_id) = input.store_id {
+            body["store_id"] = json!(store_id);
+        }
         if !input.guest_counts.is_empty() {
             body["guest_counts"] = json!(input
                 .guest_counts
@@ -1033,6 +1036,8 @@ pub struct CheckoutInput<'a> {
     pub table_number: Option<&'a str>,
     /// 飲食割引券の Field クーポン。スタッフ経路でだけ送る。
     pub coupon_code: Option<&'a str>,
+    /// 注文が属する店舗（`sto_…`）。スタッフが選んだ店舗を送る。
+    pub store_id: Option<&'a str>,
     /// 客層（性別×年齢層ごとの人数）。空なら送らない。
     pub guest_counts: &'a [crate::orders::GuestCount],
 }
@@ -1159,6 +1164,10 @@ pub struct Order {
     #[serde(default)]
     pub table_number: Option<String>,
     pub sales_channel_detail: Option<String>,
+    /// 注文が属する店舗（`sto_…`）。卓QRの注文と、店舗を選んだスタッフの注文に入る。
+    /// 古い Field 応答にはない。
+    #[serde(default)]
+    pub store_id: Option<String>,
     pub total_nanodollar: i64,
     /// クーポン値引き額。古い Field 応答にはない。
     #[serde(default)]

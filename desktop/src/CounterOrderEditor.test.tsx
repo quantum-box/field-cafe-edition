@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import CounterOrderEditor from './CounterOrderEditor'
-import { commandCounterOrder, getCounterOrder } from './api'
-vi.mock('./api', async importOriginal => ({...await importOriginal<typeof import('./api')>(),getCounterOrder:vi.fn(),commandCounterOrder:vi.fn()}))
+import { commandCounterOrder, getCounterOrder, listPhysicalOrderStores } from './api'
+vi.mock('./api', async importOriginal => ({...await importOriginal<typeof import('./api')>(),getCounterOrder:vi.fn(),commandCounterOrder:vi.fn(),listPhysicalOrderStores:vi.fn()}))
+beforeEach(()=>{vi.mocked(listPhysicalOrderStores).mockResolvedValue([{id:'sto_main',name:'わんテラス本店'}])})
 afterEach(()=>{cleanup();vi.resetAllMocks();sessionStorage.clear()})
 it('retries an uncertain payment with the same request key and body',async()=>{
  const order={storeId:'store',version:3,total:500_000_000,refunded:0,paymentStatus:'unpaid',paymentMethod:'in_store',status:'placed',items:[{itemId:'line',productId:'coffee',name:'Coffee',quantity:1,unitPrice:500_000_000}]}
@@ -10,7 +11,7 @@ it('retries an uncertain payment with the same request key and body',async()=>{
  vi.mocked(commandCounterOrder).mockRejectedValueOnce(new Error('connection lost')).mockResolvedValueOnce({...order,version:4,paymentStatus:'paid',change:100_000_000})
  const view = render(<CounterOrderEditor id="order" onChanged={vi.fn()} onClose={vi.fn()}/>)
  await screen.findByText(/合計 500円/)
- fireEvent.change(screen.getByLabelText('操作理由'),{target:{value:'店頭で現金受領'}})
+ fireEvent.change(screen.getByLabelText('操作理由（入金・返金の記録では必須）'),{target:{value:'店頭で現金受領'}})
  fireEvent.change(screen.getByLabelText('受取額／返金額（円）'),{target:{value:'600'}})
  fireEvent.click(screen.getByRole('button',{name:'入金を記録'}))
  await screen.findByText('connection lost')
@@ -39,4 +40,11 @@ it('removes a mistaken line without asking for a reason',async()=>{
  expect(body.items).toEqual([{itemId:'a',quantity:2},{itemId:'b',quantity:0}])
  expect(body.reason).not.toBe('')
  expect(body.expectedVersion).toBe(3)
+})
+it('shows the store by name and says up front that payments need a reason',async()=>{
+ vi.mocked(getCounterOrder).mockResolvedValue({storeId:'sto_main',version:1,total:500_000_000,refunded:0,paymentStatus:'unpaid',paymentMethod:'in_store',status:'placed',items:[]})
+ render(<CounterOrderEditor id="order" onChanged={vi.fn()} onClose={vi.fn()}/>)
+ expect(await screen.findByText(/店舗: わんテラス本店/)).toBeInTheDocument()
+ expect(screen.queryByText(/sto_main/)).not.toBeInTheDocument()
+ expect(screen.getByLabelText('操作理由（入金・返金の記録では必須）')).toHaveAccessibleDescription(/入金と返金を記録するときは必ず入力/)
 })

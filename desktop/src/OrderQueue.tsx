@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { advanceOrder, fetchMenu, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
+import { advanceOrder, fetchMenu, fetchMenuItems, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
+import { categoryNamesByProduct, groupByCategory, type MenuGroup } from './menuGroups'
 import { isClosed, mergeOrderChanges, nextCursor, type QueueScope } from './queuePolling'
 import TableVisitControl from './TableVisitControl'
 import CounterOrderEditor from './CounterOrderEditor'
@@ -56,7 +57,9 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   const store = useCurrentStore()
   const alerts = useOrderAlerts(store?.id, orders, loaded)
   const [category, setCategory] = useState('')
-  const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof fetchMenu>> | null>(null)
+  // 注文入力と同じまとめ方で担当カテゴリを並べる。Field の商品にカテゴリが
+  // 無いときは、メニュー管理で付けたカテゴリ名でまとめる。
+  const [categories, setCategories] = useState<MenuGroup[]>([])
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000)
@@ -64,10 +67,18 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   }, [])
   useEffect(() => {
     const controller = new AbortController()
-    if (kitchen) void fetchMenu(controller.signal).then(setCatalog).catch(() => {})
+    if (kitchen) {
+      void Promise.all([
+        fetchMenu(controller.signal),
+        fetchMenuItems(controller.signal).catch(() => []),
+      ]).then(([menu, admin]) => {
+        if (!controller.signal.aborted) setCategories(groupByCategory(menu, categoryNamesByProduct(admin)))
+      }).catch(() => {})
+    }
     return () => controller.abort()
   }, [kitchen, store?.id])
-  const productIds = category ? new Set(catalog?.items.filter(item => item.categoryId === category).map(item => item.id)) : null
+  const selectedCategory = categories.find(group => group.id === category)
+  const productIds = selectedCategory ? new Set(selectedCategory.items.map(item => item.id)) : null
   const displayed = orders.filter(order => !kitchen || ['placed', 'confirmed', 'preparing', 'ready'].includes(order.status)).filter(order => !productIds || order.items.some(item => productIds.has(item.productId)))
 
   const loadAll = useCallback(
@@ -141,7 +152,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
 
       {!kitchen && <TableVisitControl />}
       <p role="status" aria-live="polite">{alerts.message}</p>
-      {kitchen && <label>担当カテゴリ<select value={category} onChange={event => setCategory(event.target.value)}><option value="">すべて</option>{catalog?.categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
+      {kitchen && <label>担当カテゴリ<select value={category} onChange={event => setCategory(event.target.value)}><option value="">すべて</option>{categories.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}
       {kitchen && <p>操作は注文全体に反映されます。担当分だけが完成した場合は、他の担当の完成を確認してから「できあがり」を押してください。</p>}
       <div className="queue-toolbar">
       <button type="button" aria-pressed={alerts.enabled} onClick={() => void alerts.toggle()}>{alerts.enabled ? '通知音をオフ' : '通知音をオン'}</button>

@@ -100,6 +100,9 @@ pub struct PlaceOrderRequest {
     /// 来店区分: はじめてのお客さまか、来たことのあるお客さまか。省略は「入力なし」。
     #[serde(default)]
     pub visit_type: Option<VisitType>,
+    /// 注文を受けた店舗（`sto_…`）。スタッフの注文でだけ受け取る。省略は「店舗未指定」。
+    #[serde(default)]
+    pub store_id: Option<String>,
 }
 
 /// スタッフが注文のときに聞いて入れる来店区分。
@@ -233,6 +236,9 @@ pub struct OrderResponse {
     pub table_number: Option<String>,
     pub customer_name: Option<String>,
     pub customer_id: Option<String>,
+    /// 注文が属する店舗（`sto_…`）。会計・締めで店舗ごとに分けるのに使う。
+    #[serde(default)]
+    pub store_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub customer_link_status: Option<String>,
     /// Whole yen.
@@ -296,6 +302,32 @@ pub async fn place_order(
         ));
     }
     let field = credentials.as_field();
+    let store_id = match request.store_id.as_deref().map(str::trim) {
+        Some(id) if !id.is_empty() => {
+            if request.channel != OrderChannel::Staff {
+                return Err(ApiError::bad_request(
+                    "店舗の指定はスタッフの注文でだけできます。",
+                ));
+            }
+            // Field は店舗IDをそのまま保存するので、この事業者の店舗かをここで確かめる。
+            let stores: Vec<crate::table_qr::PhysicalStore> = state
+                .field
+                .request(
+                    reqwest::Method::GET,
+                    crate::table_qr::PHYSICAL_STORES,
+                    field,
+                    None,
+                )
+                .await?;
+            if !stores.iter().any(|store| store.id == id) {
+                return Err(ApiError::bad_request(
+                    "選んだ店舗を確認できません。店舗を選び直してください。",
+                ));
+            }
+            Some(id)
+        }
+        _ => None,
+    };
     let selected_customer = if let Some(reception_id) = request.confirmed_reception_id {
         let row: Option<(String, String)> = sqlx::query_as("SELECT field_customer_id, customer_name FROM receptions WHERE tenant_id = ? AND id = ? AND field_usage_request IS NULL")
             .bind(credentials.tenant_id()).bind(reception_id).fetch_optional(&state.pool).await?;
@@ -387,6 +419,7 @@ pub async fn place_order(
                 },
                 coupon_code: voucher_hold.as_ref().map(|(_, _, coupon)| *coupon),
                 guest_counts: &request.guest_counts,
+                store_id,
             },
         )
         .await;
@@ -690,6 +723,7 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
         table_number,
         customer_name: order.customer_name,
         customer_id: order.customer_id,
+        store_id: order.store_id.filter(|id| !id.trim().is_empty()),
         customer_link_status: None,
         total_amount: yen_from_nanodollar(order.total_nanodollar),
         discount_amount: yen_from_nanodollar(order.discount_nanodollar),
@@ -730,6 +764,7 @@ mod tests {
             items,
             guest_counts: Vec::new(),
             visit_type: None,
+            store_id: None,
         }
     }
 
@@ -870,6 +905,7 @@ mod tests {
             order_entry_mode: order_entry_mode.map(str::to_owned),
             table_number: table_number.map(str::to_owned),
             sales_channel_detail: sales_channel_detail.map(str::to_owned),
+            store_id: None,
             total_nanodollar: 600_000_000,
             created_at: "2026-08-29T00:00:00+00:00".to_owned(),
             updated_at: None,

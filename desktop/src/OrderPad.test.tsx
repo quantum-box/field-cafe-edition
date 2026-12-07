@@ -78,6 +78,7 @@ function mockPad(extra: Parameters<typeof mockApi>[0] = []) {
     [/\/v1\/menu\/products\/.*\/availability$/, () => json({ soldOut: false })],
     [/\/v1\/menu\/selections\//, () => json(NO_CHOICES)],
     [/\/v1\/menu$/, () => json(MENU)],
+    [/\/v1\/order-stores$/, () => json([])],
   ])
 }
 
@@ -341,6 +342,42 @@ test('staff can choose takeaway without sending a table', async () => {
   const body = JSON.parse(String(request?.body))
   expect(body.fulfillmentMethod).toBe('pickup')
   expect(body.tableNumber).toBeUndefined()
+})
+
+test('a staff order is placed for the store chosen on this device, and the done screen reads 注文番号', async () => {
+  const fetchMock = mockPad([
+    [/\/v1\/orders$/, () => json(PLACED, 201)],
+    [/\/v1\/order-stores$/, () => json([{ id: 'sto_main', name: 'わんテラス本店' }, { id: 'sto_annex', name: 'わんテラス別館' }])],
+  ])
+  await renderPad('staff')
+  fireEvent.change(await screen.findByLabelText('注文する店舗'), { target: { value: 'sto_annex' } })
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
+  await screen.findByText('1点')
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('SK-1234567890abcdef')
+  expect(screen.getByText('注文番号')).toBeInTheDocument()
+  expect(screen.queryByText('Order number')).not.toBeInTheDocument()
+  const [, request] = fetchMock.mock.calls.find(([url]) => /\/v1\/orders$/.test(String(url))) ?? []
+  expect(JSON.parse(String(request?.body)).storeId).toBe('sto_annex')
+})
+
+test('a staff order goes to the only store without asking', async () => {
+  const fetchMock = mockPad([
+    [/\/v1\/orders$/, () => json(PLACED, 201)],
+    [/\/v1\/order-stores$/, () => json([{ id: 'sto_main', name: 'わんテラス本店' }])],
+  ])
+  await renderPad('staff')
+  expect(await screen.findByText('注文する店舗: わんテラス本店')).toBeInTheDocument()
+  await toMenu()
+  fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
+  await toConfirm()
+  await screen.findByText('1点')
+  fireEvent.click(screen.getByRole('button', { name: /この内容で注文する/ }))
+  await screen.findByText('SK-1234567890abcdef')
+  const [, request] = fetchMock.mock.calls.find(([url]) => /\/v1\/orders$/.test(String(url))) ?? []
+  expect(JSON.parse(String(request?.body)).storeId).toBe('sto_main')
 })
 
 test('keeps the selection when the order cannot be sent', async () => {
