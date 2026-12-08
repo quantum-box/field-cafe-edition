@@ -97,6 +97,39 @@ test('uses the stages the store chose', async () => {
   expect(JSON.parse(String(advance?.[1]?.body))).toEqual({ fromStageId: 'cooking' })
 })
 
+test('splits an order into the groups the store made', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input)
+    if (url.includes('/v1/order-board')) {
+      return json({ revision: 1, stages: [], groups: [
+        { id: 'drink', label: 'ドリンク', categories: ['コーヒー'] },
+        { id: 'food', label: 'フード', categories: ['ケーキ'] },
+      ] })
+    }
+    if (url.endsWith('/v1/menu')) {
+      return json({ categories: [{ id: 'c1', name: 'コーヒー' }, { id: 'c2', name: 'ケーキ' }], items: [
+        { id: 'pd_latte', name: 'カフェラテ', categoryId: 'c1', price: 560, description: null },
+        { id: 'pd_cake', name: 'チーズケーキ', categoryId: 'c2', price: 450, description: null },
+      ] })
+    }
+    if (url.includes('/v1/menu/items')) return json({ items: [] })
+    return json({ orders: [order({ items: [
+      { productId: 'pd_cake', name: 'チーズケーキ', quantity: 1, amount: 450 },
+      { productId: 'pd_latte', name: 'カフェラテ', quantity: 1, amount: 560 },
+      { productId: 'pd_gift', name: 'ギフト券', quantity: 1, amount: 1000 },
+    ] })] })
+  })
+  render(<OrderQueue />)
+
+  const headings = await screen.findAllByRole('heading', { level: 3 })
+  await waitFor(() => expect(screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['ドリンク', 'フード', 'その他']))
+  expect(headings.length).toBeGreaterThan(0)
+  const [drink, food, other] = screen.getAllByRole('heading', { level: 3 }).map(h => h.parentElement!)
+  expect(drink).toHaveTextContent('カフェラテ')
+  expect(food).toHaveTextContent('チーズケーキ')
+  expect(other).toHaveTextContent('ギフト券')
+})
+
 test('drops a finished order out of the working queue', async () => {
   const fetchMock = vi
     .spyOn(globalThis, 'fetch')

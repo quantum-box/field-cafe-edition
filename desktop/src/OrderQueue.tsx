@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { advanceBoardStage, advanceOrder, fetchMenu, fetchMenuItems, fetchOrderBoard, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
-import { DEFAULT_BOARD_STAGES, boardStep, type BoardStage } from './boardStages'
+import { DEFAULT_BOARD_STAGES, boardStep, groupOrderItems, type BoardStage, type ItemGroup } from './boardStages'
 import { categoryNamesByProduct, groupByCategory, type MenuGroup } from './menuGroups'
 import { isClosed, mergeOrderChanges, nextCursor, type QueueScope } from './queuePolling'
 import TableVisitControl from './TableVisitControl'
@@ -51,9 +51,12 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
     const timer = setInterval(() => setNow(Date.now()), 30_000)
     return () => clearInterval(timer)
   }, [])
+  // 品目のまとめ（例: ドリンク・フード）。空なら品目を分けずに出す。
+  const [itemGroups, setItemGroups] = useState<ItemGroup[]>([])
+  const wantsCategories = kitchen || itemGroups.length > 0
   useEffect(() => {
     const controller = new AbortController()
-    if (kitchen) {
+    if (wantsCategories) {
       void Promise.all([
         fetchMenu(controller.signal),
         fetchMenuItems(controller.signal).catch(() => []),
@@ -62,7 +65,9 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
       }).catch(() => {})
     }
     return () => controller.abort()
-  }, [kitchen, store?.id])
+  }, [wantsCategories, store?.id])
+  const categoryByProduct: Record<string, string> = {}
+  for (const group of categories) for (const item of group.items) categoryByProduct[item.id] = group.name
   const selectedCategory = categories.find(group => group.id === category)
   const productIds = selectedCategory ? new Set(selectedCategory.items.map(item => item.id)) : null
   const displayed = orders.filter(order => !kitchen || ['placed', 'confirmed', 'preparing', 'ready'].includes(order.status)).filter(order => !productIds || order.items.some(item => productIds.has(item.productId)))
@@ -116,7 +121,9 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   const [stages, setStages] = useState<BoardStage[]>(DEFAULT_BOARD_STAGES)
   const loadStages = useCallback((signal?: AbortSignal) => {
     fetchOrderBoard(signal).then(settings => {
-      if (!signal?.aborted) setStages(settings.stages)
+      if (signal?.aborted) return
+      setStages(settings.stages)
+      setItemGroups(settings.groups)
     }).catch(() => {})
   }, [])
   useEffect(() => {
@@ -221,8 +228,11 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
               {customerOrder?.orderId === order.orderId && <OrderCustomerEditor key={`${store?.id ?? ''}:${order.orderId}`} orderId={order.orderId} orderNumber={order.orderNumber || order.orderId} onClose={() => setCustomerOrder(null)} onChanged={() => void loadAll()} />}
               {!kitchen && <button onClick={() => setCounterOrder(order)}>会計・数量変更</button>}
               {counterOrder?.orderId === order.orderId && <CounterOrderEditor key={order.orderId} id={order.orderId} onClose={() => setCounterOrder(null)} onChanged={() => void loadAll()} />}
+              {groupOrderItems(order.items.filter(item => !productIds || productIds.has(item.productId)), itemGroups, categoryByProduct).map(section => (
+              <div key={section.label ?? ''} className="queue-item-group">
+              {section.label && <h3 className="queue-item-group-label">{section.label}</h3>}
               <ul className="queue-items">
-                {order.items.filter(item => !productIds || productIds.has(item.productId)).map((item, index) => {
+                {section.items.map((item, index) => {
                   const choices = [item.variantName, ...(item.options ?? [])].filter(Boolean).join(' / ')
                   return (
                     <li key={`${item.productId}-${index}`}>
@@ -236,6 +246,8 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
                   )
                 })}
               </ul>
+              </div>
+              ))}
               <footer>
                 {next ? (
                   <button

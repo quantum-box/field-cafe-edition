@@ -7,7 +7,7 @@
 //! - 注文ボード：進行中の注文を 5 秒ごとに読み直し、ボタン 1 つで次の段階へ進める
 //!   （desktop の OrderQueue と同じ。開きっぱなしで使う）。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -1455,31 +1455,90 @@ fn order_heading(order: &Value) -> String {
     }
 }
 
-fn order_lines(order: &Value) -> String {
-    order["items"]
+/// 品目 1 つの行。メモがあれば次の行に続ける。
+fn item_line(item: &Value) -> String {
+    let mut line = item["name"].as_str().unwrap_or("商品").to_owned();
+    if let Some(variant) = item["variantName"].as_str() {
+        line.push_str(&format!("（{variant}）"));
+    }
+    let options: Vec<&str> = item["options"]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|item| {
-            let mut line = item["name"].as_str().unwrap_or("商品").to_owned();
-            if let Some(variant) = item["variantName"].as_str() {
-                line.push_str(&format!("（{variant}）"));
-            }
-            let options: Vec<&str> = item["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            if !options.is_empty() {
-                line.push_str(&format!(" + {}", options.join("・")));
-            }
-            line.push_str(&format!(" × {}", item["quantity"].as_u64().unwrap_or(1)));
-            if let Some(note) = item["note"].as_str().filter(|n| !n.is_empty()) {
-                line.push_str(&format!("\n　📝 {note}"));
-            }
-            line
+        .filter_map(Value::as_str)
+        .collect();
+    if !options.is_empty() {
+        line.push_str(&format!(" + {}", options.join("・")));
+    }
+    line.push_str(&format!(" × {}", item["quantity"].as_u64().unwrap_or(1)));
+    if let Some(note) = item["note"].as_str().filter(|n| !n.is_empty()) {
+        line.push_str(&format!("\n　📝 {note}"));
+    }
+    line
+}
+
+fn order_items(order: &Value) -> impl Iterator<Item = &Value> {
+    order["items"].as_array().into_iter().flatten()
+}
+
+fn order_lines(order: &Value) -> String {
+    order_items(order).map(item_line).collect::<Vec<_>>().join("\n")
+}
+
+/// 店が作った品目のまとめ（例: ドリンク・フード）。割り当てたカテゴリの品目を
+/// この見出しの下に出す。
+#[derive(Clone, Debug, PartialEq)]
+struct ItemGroup {
+    label: String,
+    categories: Vec<String>,
+}
+
+/// `GET /v1/order-board` のまとめを読む。無ければ空（分けずに出す）。
+fn item_groups(settings: &Value) -> Vec<ItemGroup> {
+    settings["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|group| {
+            Some(ItemGroup {
+                label: group["label"].as_str()?.to_owned(),
+                categories: group["categories"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+            })
         })
+        .collect()
+}
+
+/// 商品 ID ごとのカテゴリ名。
+fn product_categories(menu: &[MenuEntry]) -> HashMap<String, String> {
+    menu.iter().map(|entry| (entry.id.clone(), entry.category.clone())).collect()
+}
+
+/// 品目をまとめの見出しごとに分けた文章。まとめが無ければ分けずに並べる。
+/// どのまとめにも入らない品目は最後に「その他」として出す。品目の無いまとめは出さない。
+fn grouped_order_lines(order: &Value, groups: &[ItemGroup], categories: &HashMap<String, String>) -> String {
+    if groups.is_empty() {
+        return order_lines(order);
+    }
+    let group_of = |item: &Value| {
+        let category = item["productId"].as_str().and_then(|id| categories.get(id))?;
+        groups.iter().position(|group| group.categories.iter().any(|name| name == category))
+    };
+    let mut sections: Vec<Vec<String>> = vec![Vec::new(); groups.len() + 1];
+    for item in order_items(order) {
+        let index = group_of(item).unwrap_or(groups.len());
+        sections[index].push(format!("　{}", item_line(item)));
+    }
+    let labels = groups.iter().map(|group| group.label.as_str()).chain(std::iter::once(UNCATEGORISED));
+    labels
+        .zip(sections)
+        .filter(|(_, lines)| !lines.is_empty())
+        .map(|(label, lines)| format!("■ {label}\n{}", lines.join("\n")))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1614,6 +1673,9 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
 
     // 店の段階。読み終えるまでは、これまでの段階で出す。
     let stages = signal(default_board_stages());
+    // 品目のまとめと、商品ごとのカテゴリ名。まとめが無い店は分けずに出す。
+    let groups = signal(Vec::<ItemGroup>::new());
+    let categories = signal(HashMap::<String, String>::new());
     // 注文を進める送信の持ち主（この画面）。カードの中で始めると、5 秒ごとの読み直しで
     // 更新時刻が変わってカードが作り直されたとき、送信の処理まで一緒に捨てられて
     // 「送信中…」が消えなくなる。画面を閉じるまでは続ける。
@@ -1679,8 +1741,41 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
             return;
         };
         spawn_local(async move {
-            if let Ok(settings) = authed(token, move |access| api::fetch_order_board(access, &current)).await {
-                stages.set(board_stages(&settings));
+            let for_board = current.clone();
+            let Ok(settings) = authed(token, move |access| api::fetch_order_board(access, &for_board)).await else {
+                return;
+            };
+            stages.set(board_stages(&settings));
+            let found = item_groups(&settings);
+            let wants_categories = !found.is_empty();
+            groups.set(found);
+            if !wants_categories {
+                return;
+            }
+            // 品目のカテゴリはメニューから引く。前に読んだメニューがあれば先にそれを使う。
+            let cached_admin = match cache::get(&current, MENU_ITEMS_PATH) {
+                Some(Value::Array(admin)) => admin,
+                _ => Vec::new(),
+            };
+            if let Some(body) = cache::get(&current, MENU_PATH) {
+                categories.set(product_categories(&with_categories(parse_menu(&body), &cached_admin)));
+            }
+            let loaded = authed(token, move |access| {
+                let body = api::fetch_menu(access, &current)?;
+                cache::put(&current, MENU_PATH, &body);
+                let parsed = parse_menu(&body);
+                let admin = if parsed.iter().any(|entry| entry.category.is_empty()) {
+                    let admin = api::fetch_list(access, &current, MENU_ITEMS_PATH, "items")?;
+                    cache::put(&current, MENU_ITEMS_PATH, &Value::Array(admin.clone()));
+                    admin
+                } else {
+                    Vec::new()
+                };
+                Ok(with_categories(parsed, &admin))
+            })
+            .await;
+            if let Ok(menu) = loaded {
+                categories.set(product_categories(&menu));
             }
         });
     };
@@ -1928,7 +2023,10 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                             let heading = order_heading(&order);
                             let heading_for_edit = signal(heading.clone());
                             let amendable = can_amend(&order);
-                            let lines = order_lines(&order);
+                            let order_for_lines = order.clone();
+                            let lines = computed(move || {
+                                groups.with(|groups| categories.with(|categories| grouped_order_lines(&order_for_lines, groups, categories)))
+                            });
                             let status = order["status"].as_str().unwrap_or_default().to_owned();
                             let time_and_total = format!(
                                 "{} · {}",
@@ -2411,6 +2509,32 @@ mod tests {
         // カテゴリ名でも引ける。
         assert_eq!(ids(&filter_menu(&menu, "でざーと", None)), ["4"]);
         assert!(filter_menu(&menu, "紅茶", None).is_empty());
+    }
+
+    #[test]
+    fn 品目を店のまとめごとに分けて出す() {
+        let order = json!({ "items": [
+            { "productId": "p_cake", "name": "チーズケーキ", "quantity": 1 },
+            { "productId": "p_latte", "name": "カフェラテ", "quantity": 2, "note": "氷少なめ" },
+            { "productId": "p_new", "name": "新商品", "quantity": 1 },
+        ]});
+        let settings = json!({ "groups": [
+            { "id": "drink", "label": "ドリンク", "categories": ["コーヒー"] },
+            { "id": "food", "label": "フード", "categories": ["ケーキ"] },
+            { "id": "empty", "label": "物販", "categories": ["グッズ"] },
+        ]});
+        let categories: HashMap<String, String> = [
+            ("p_cake".to_owned(), "ケーキ".to_owned()),
+            ("p_latte".to_owned(), "コーヒー".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            grouped_order_lines(&order, &item_groups(&settings), &categories),
+            "■ ドリンク\n　カフェラテ × 2\n　📝 氷少なめ\n■ フード\n　チーズケーキ × 1\n■ その他\n　新商品 × 1",
+        );
+        // まとめの無い店は、これまでどおり分けずに並べる。
+        assert_eq!(grouped_order_lines(&order, &[], &categories), order_lines(&order));
     }
 
     #[test]
