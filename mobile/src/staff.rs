@@ -1350,6 +1350,15 @@ fn next_step(status: &str) -> Option<(&'static str, &'static str, u32)> {
     }
 }
 
+/// `owner` の下で仕事を始める。始めた場所（注文カードなど）が作り直されて
+/// 捨てられても、`owner` が残っている間は最後まで動く。
+fn spawn_owned_by(owner: Option<whisker::Owner>, task: impl std::future::Future<Output = ()> + 'static) {
+    match owner {
+        Some(owner) => owner.with(|| spawn_local(task)),
+        None => spawn_local(task),
+    }
+}
+
 fn order_key(order: &Value) -> String {
     format!(
         "{}:{}",
@@ -1526,6 +1535,11 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
     // 同じ本文（同じ requestKey）で送り直す。
     let edit_pending = signal(None::<Value>);
 
+    // 注文を進める送信の持ち主（この画面）。カードの中で始めると、5 秒ごとの読み直しで
+    // 更新時刻が変わってカードが作り直されたとき、送信の処理まで一緒に捨てられて
+    // 「送信中…」が消えなくなる。画面を閉じるまでは続ける。
+    let owner = whisker::Owner::current();
+
     // 画面を閉じたら読み直しをやめる。
     let alive = Arc::new(AtomicBool::new(true));
     {
@@ -1601,7 +1615,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
             return;
         }
         busy.set(Some(order_id.clone()));
-        spawn_local(async move {
+        let run = async move {
             let id = order_id.clone();
             let for_cache = current.clone();
             let result =
@@ -1631,7 +1645,8 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                 Ok(_) => reload(),
                 Err(message) => error.set(message),
             }
-        });
+        };
+        spawn_owned_by(owner, run);
     };
 
     let open_edit = move |order_id: String, heading: String| {
@@ -2082,6 +2097,52 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
 
 #[cfg(test)]
 mod tests {
+
+    /// 1 回目は待ち、2 回目で終わる（返事を待っている送信の代わり）。
+    struct Later(bool);
+    impl std::future::Future for Later {
+        type Output = ();
+        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+            if self.0 {
+                return std::task::Poll::Ready(());
+            }
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    }
+
+    #[test]
+    fn 注文カードが作り直されても送信は最後まで終わる() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let runtime =
+            whisker::runtime::RuntimeContext::new(whisker::runtime::RuntimeWakeHandle::new(|| {}));
+        runtime.enter(|| {
+            let screen = whisker::Owner::new(None);
+            let card = whisker::Owner::new(Some(screen));
+            let finished = Rc::new(Cell::new(false));
+            let lost = Rc::new(Cell::new(false));
+            let (f, l) = (finished.clone(), lost.clone());
+            card.with(|| {
+                spawn_owned_by(Some(screen), async move {
+                    Later(false).await;
+                    f.set(true);
+                });
+                // カードの下で始めた仕事は、カードと一緒に捨てられる（直す前の動き）。
+                spawn_local(async move {
+                    Later(false).await;
+                    l.set(true);
+                });
+            });
+            // 5 秒ごとの読み直しで、更新時刻の変わった注文のカードが作り直される。
+            card.dispose();
+            whisker::runtime::tasks::run_until_stalled();
+            assert!(finished.get());
+            assert!(!lost.get());
+            screen.dispose();
+        });
+    }
     use super::*;
 
     fn entry(id: &str, name: &str, category: &str) -> MenuEntry {
