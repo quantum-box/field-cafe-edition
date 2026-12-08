@@ -11,10 +11,25 @@ export interface BoardStage {
   status: BoardStatus
 }
 
+/**
+ * 注文の品目のまとめ（例: ドリンク・フード）。割り当てたメニューのカテゴリの品目を、
+ * この名前の見出しの下に出す。どのまとめにも入らない品目は最後に「その他」。
+ */
+export interface ItemGroup {
+  id: string
+  label: string
+  categories: string[]
+}
+
 export interface BoardSettings {
   stages: BoardStage[]
+  /** 空なら品目を分けずに出す。 */
+  groups: ItemGroup[]
   revision: number
 }
+
+/** どのまとめにも入らない品目の見出し。 */
+export const OTHER_ITEMS_LABEL = 'その他'
 
 /** 状態の進む順。 */
 export const BOARD_STATUSES: { value: BoardStatus; label: string }[] = [
@@ -41,8 +56,17 @@ export function boardSettingsFrom(body: unknown): BoardSettings {
         return [{ id, label, status: status as BoardStatus }]
       })
     : []
+  const groups = Array.isArray(source.groups)
+    ? source.groups.flatMap(group => {
+        if (!group || typeof group !== 'object') return []
+        const { id, label, categories } = group as Record<string, unknown>
+        if (typeof id !== 'string' || typeof label !== 'string' || !Array.isArray(categories)) return []
+        return [{ id, label, categories: categories.filter((name): name is string => typeof name === 'string') }]
+      })
+    : []
   return {
     stages: stages.length >= 2 ? stages : DEFAULT_BOARD_STAGES,
+    groups,
     revision: typeof source.revision === 'number' ? source.revision : 0,
   }
 }
@@ -84,5 +108,42 @@ export function newStageId(stages: readonly BoardStage[]): string {
   for (let n = 1; ; n += 1) {
     const id = `stage-${n}`
     if (!stages.some(stage => stage.id === id)) return id
+  }
+}
+
+/**
+ * 品目をまとめごとに分ける。まとめが無ければ見出し無しの 1 つ。品目の無いまとめは
+ * 出さず、どのまとめにも入らない品目は最後に「その他」へ。
+ */
+export function groupOrderItems<T extends { productId: string }>(
+  items: readonly T[],
+  groups: readonly ItemGroup[],
+  categoryByProduct: Readonly<Record<string, string>>,
+): { label: string | null; items: T[] }[] {
+  if (groups.length === 0) return [{ label: null, items: [...items] }]
+  const sections = [...groups.map(group => ({ label: group.label, items: [] as T[] })), { label: OTHER_ITEMS_LABEL, items: [] as T[] }]
+  for (const item of items) {
+    const category = categoryByProduct[item.productId]
+    const index = category === undefined ? -1 : groups.findIndex(group => group.categories.includes(category))
+    sections[index < 0 ? groups.length : index].items.push(item)
+  }
+  return sections.filter(section => section.items.length > 0)
+}
+
+/** 保存できないまとめの理由。保存できれば null。Field の検査と同じ決まり。 */
+export function itemGroupsProblem(groups: readonly ItemGroup[]): string | null {
+  if (groups.length > 10) return 'まとめは 10 個までにしてください。'
+  for (const group of groups) {
+    const label = group.label.trim()
+    if (!label || [...label].length > 20) return 'まとめの名前は 1〜20 文字で入れてください。'
+  }
+  return null
+}
+
+/** 新しいまとめの ID。店の中で重ならない英小文字と数字。 */
+export function newGroupId(groups: readonly ItemGroup[]): string {
+  for (let n = 1; ; n += 1) {
+    const id = `group-${n}`
+    if (!groups.some(group => group.id === id)) return id
   }
 }

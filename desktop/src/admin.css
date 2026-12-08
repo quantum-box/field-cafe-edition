@@ -1136,3 +1136,12 @@
 .board-stage-row label { display: grid; gap: 4px; }
 .board-stage-number { min-width: 1.5em; font-weight: 700; align-self: center; }
 .board-stage-problem { color: #b45309; }
+.board-group-section { margin: 20px 0 12px; display: grid; gap: 8px; }
+.board-group-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+.board-group-row { display: grid; gap: 8px; padding: 12px; border: 1px solid #e5e7eb; border-radius: 10px; }
+.board-group-head { display: flex; align-items: end; gap: 8px; }
+.board-group-head label { display: grid; gap: 4px; }
+.board-group-categories { display: flex; flex-wrap: wrap; gap: 8px 16px; border: 0; padding: 0; margin: 0; }
+.board-group-category { display: inline-flex; align-items: center; gap: 4px; }
+.board-group-category small { color: #6b7280; }
+.queue-item-group-label { margin: 8px 0 2px; font-size: 0.85rem; color: #374151; }

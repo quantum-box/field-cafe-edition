@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { DEFAULT_BOARD_STAGES, boardSettingsFrom, boardStagesProblem, boardStep, newStageId, type BoardStage } from './boardStages'
+import { DEFAULT_BOARD_STAGES, boardSettingsFrom, boardStagesProblem, boardStep, groupOrderItems, itemGroupsProblem, newStageId, type BoardStage } from './boardStages'
 
 const cafe: BoardStage[] = [
   { id: 'new', label: '受付', status: 'placed' },
@@ -24,7 +24,7 @@ test('finds the stage from the record, else from the status', () => {
 test('falls back to the old board when the settings cannot be read', () => {
   expect(boardSettingsFrom({ orders: [] }).stages).toEqual(DEFAULT_BOARD_STAGES)
   expect(boardSettingsFrom({ stages: [{ id: 'x', label: 'X', status: 'shipped' }] }).stages).toEqual(DEFAULT_BOARD_STAGES)
-  expect(boardSettingsFrom({ stages: cafe, revision: 3 })).toEqual({ stages: cafe, revision: 3 })
+  expect(boardSettingsFrom({ stages: cafe, revision: 3 })).toEqual({ stages: cafe, groups: [], revision: 3 })
 })
 
 test('explains a stage list Field would refuse', () => {
@@ -35,4 +35,24 @@ test('explains a stage list Field would refuse', () => {
   expect(boardStagesProblem([cafe[0], { ...cafe[1], status: 'ready' }, { ...cafe[2], status: 'confirmed' }, cafe[3]])).toContain('戻らない')
   expect(boardStagesProblem([cafe[0], { ...cafe[1], label: ' ' }, cafe[3]])).toContain('名前')
   expect(newStageId([{ id: 'stage-1', label: 'a', status: 'placed' }])).toBe('stage-2')
+})
+
+test('splits items into the store groups, with the rest under その他', () => {
+  const groups = [
+    { id: 'drink', label: 'ドリンク', categories: ['コーヒー'] },
+    { id: 'food', label: 'フード', categories: ['ケーキ'] },
+    { id: 'goods', label: '物販', categories: ['グッズ'] },
+  ]
+  const items = [{ productId: 'cake' }, { productId: 'latte' }, { productId: 'unknown' }]
+  const byProduct = { cake: 'ケーキ', latte: 'コーヒー' }
+  expect(groupOrderItems(items, groups, byProduct)).toEqual([
+    { label: 'ドリンク', items: [{ productId: 'latte' }] },
+    { label: 'フード', items: [{ productId: 'cake' }] },
+    { label: 'その他', items: [{ productId: 'unknown' }] },
+  ])
+  expect(groupOrderItems(items, [], byProduct)).toEqual([{ label: null, items }])
+  expect(itemGroupsProblem([{ id: 'a', label: ' ', categories: [] }])).not.toBeNull()
+  expect(itemGroupsProblem(groups)).toBeNull()
+  expect(boardSettingsFrom({ stages: cafe, groups: [{ id: 'drink', label: 'ドリンク', categories: ['コーヒー', 1] }] }).groups)
+    .toEqual([{ id: 'drink', label: 'ドリンク', categories: ['コーヒー'] }])
 })

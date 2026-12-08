@@ -1,5 +1,5 @@
 import { accessToken, currentStore, signOut, type Store } from './auth/session'
-import { boardSettingsFrom, type BoardSettings, type BoardStage } from './boardStages'
+import { boardSettingsFrom, type BoardSettings, type BoardStage, type ItemGroup } from './boardStages'
 
 export interface HealthResponse {
   status: string
@@ -793,8 +793,8 @@ export function fetchOrderBoard(signal?: AbortSignal): Promise<BoardSettings> {
   return request<unknown>('/v1/order-board', { signal }).then(boardSettingsFrom)
 }
 
-export function saveOrderBoard(stages: BoardStage[], expectedRevision: number): Promise<BoardSettings> {
-  return request<unknown>('/v1/order-board', { method: 'PUT', body: JSON.stringify({ stages, expectedRevision }) }).then(boardSettingsFrom)
+export function saveOrderBoard(stages: BoardStage[], expectedRevision: number, groups?: ItemGroup[]): Promise<BoardSettings> {
+  return request<unknown>('/v1/order-board', { method: 'PUT', body: JSON.stringify({ stages, groups, expectedRevision }) }).then(boardSettingsFrom)
 }
 
 /**

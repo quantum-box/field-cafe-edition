@@ -1,13 +1,20 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { fetchOrderBoard, saveOrderBoard } from './api'
-import { BOARD_STATUSES, boardStagesProblem, newStageId, type BoardStage, type BoardStatus } from './boardStages'
+import { fetchMenu, fetchMenuItems, fetchOrderBoard, saveOrderBoard } from './api'
+import { BOARD_STATUSES, boardStagesProblem, itemGroupsProblem, newGroupId, newStageId, type BoardStage, type BoardStatus, type ItemGroup } from './boardStages'
+import { categoryNamesByProduct, groupByCategory } from './menuGroups'
 
 /**
  * 注文ボードの段階を店ごとに決める。名前と数は自由で、段階ごとに Field の注文の
  * どの状態にあたるかを選ぶ（会計・売上は状態を見るので、これまでどおり動く）。
+ *
+ * 注文の品目の「まとめ」（例: ドリンク・フード）もここで決める。まとめにメニューの
+ * カテゴリを割り当てると、注文ボードのカードで品目がまとめごとの見出しに分かれる。
  */
 export default function OrderBoardStages() {
   const [stages, setStages] = useState<BoardStage[]>([])
+  const [groups, setGroups] = useState<ItemGroup[]>([])
+  // メニューのカテゴリ名（注文入力と同じ並び）。
+  const [menuCategories, setMenuCategories] = useState<string[]>([])
   const [revision, setRevision] = useState(0)
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -18,11 +25,18 @@ export default function OrderBoardStages() {
     const controller = new AbortController()
     fetchOrderBoard(controller.signal).then(settings => {
       setStages(settings.stages)
+      setGroups(settings.groups)
       setRevision(settings.revision)
       setLoaded(true)
     }).catch(cause => {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '段階を読み込めませんでした。')
     })
+    void Promise.all([
+      fetchMenu(controller.signal),
+      fetchMenuItems(controller.signal).catch(() => []),
+    ]).then(([menu, admin]) => {
+      if (!controller.signal.aborted) setMenuCategories(groupByCategory(menu, categoryNamesByProduct(admin)).map(group => group.name))
+    }).catch(() => {})
     return () => controller.abort()
   }, [])
 
@@ -51,7 +65,29 @@ export default function OrderBoardStages() {
       return [...current.slice(0, at), { id: newStageId(current), label: '', status: current[at - 1].status }, ...current.slice(at)]
     })
   }
-  const problem = boardStagesProblem(stages)
+  const changeGroup = (index: number, patch: Partial<ItemGroup>) => {
+    setMessage(null)
+    setGroups(current => current.map((group, at) => at === index ? { ...group, ...patch } : group))
+  }
+  // カテゴリは 1 つのまとめにだけ入る。ほかのまとめに入っていたら、そこから外して移す。
+  const toggleCategory = (index: number, name: string, on: boolean) => {
+    setMessage(null)
+    setGroups(current => current.map((group, at) => {
+      const rest = group.categories.filter(category => category !== name)
+      return { ...group, categories: at === index && on ? [...rest, name] : rest }
+    }))
+  }
+  const removeGroup = (index: number) => {
+    setMessage(null)
+    setGroups(current => current.filter((_, at) => at !== index))
+  }
+  const addGroup = () => {
+    setMessage(null)
+    setGroups(current => [...current, { id: newGroupId(current), label: '', categories: [] }])
+  }
+  // 割り当て済みでもメニューから消えたカテゴリは、外せるように並べておく。
+  const categoryChoices = [...menuCategories, ...groups.flatMap(group => group.categories).filter(name => !menuCategories.includes(name))]
+  const problem = boardStagesProblem(stages) ?? itemGroupsProblem(groups)
 
   const save = async (event: FormEvent) => {
     event.preventDefault()
@@ -63,10 +99,15 @@ export default function OrderBoardStages() {
     }
     setBusy(true)
     try {
-      const saved = await saveOrderBoard(stages.map(stage => ({ ...stage, label: stage.label.trim() })), revision)
+      const saved = await saveOrderBoard(
+        stages.map(stage => ({ ...stage, label: stage.label.trim() })),
+        revision,
+        groups.map(group => ({ ...group, label: group.label.trim() })),
+      )
       setStages(saved.stages)
+      setGroups(saved.groups)
       setRevision(saved.revision)
-      setMessage('段階を保存しました。注文状況・厨房モニター・スタッフアプリに反映されます。')
+      setMessage('保存しました。注文状況・厨房モニター・スタッフアプリに反映されます。')
     } catch (cause) {
       setError(cause instanceof Error ? `${cause.message} ほかの端末で変えた場合は、画面を開き直してください。` : '段階を保存できませんでした。')
     } finally {
@@ -109,8 +150,43 @@ export default function OrderBoardStages() {
             ))}
           </ol>
           <button type="button" disabled={stages.length >= 10} onClick={add}>段階を足す</button>
+          <section className="board-group-section">
+            <h2>品目のまとめ</h2>
+            <p>「ドリンク」「フード」のようなまとめを作り、メニューのカテゴリを割り当てます。注文ボードのカードで、品目がまとめごとの見出しに分かれます。どのまとめにも入らない品目は「その他」に出ます。まとめが無ければ分けずに出します。</p>
+            {groups.length === 0 && <p className="board-group-empty">まだまとめはありません。</p>}
+            <ol className="board-group-list">
+              {groups.map((group, index) => (
+                <li key={group.id} className="board-group-row">
+                  <div className="board-group-head">
+                    <label>
+                      名前
+                      <input aria-label={`まとめ ${index + 1} の名前`} value={group.label} maxLength={20} placeholder="例: ドリンク"
+                        onChange={event => changeGroup(index, { label: event.target.value })} />
+                    </label>
+                    <button type="button" onClick={() => removeGroup(index)} aria-label={`まとめ ${index + 1} を消す`}>消す</button>
+                  </div>
+                  <fieldset className="board-group-categories">
+                    <legend>入れるカテゴリ</legend>
+                    {categoryChoices.length === 0 && <p>メニューのカテゴリを読み込めていません。</p>}
+                    {categoryChoices.map(name => {
+                      const owner = groups.find(other => other.id !== group.id && other.categories.includes(name))
+                      return (
+                        <label key={name} className="board-group-category">
+                          <input type="checkbox" checked={group.categories.includes(name)}
+                            onChange={event => toggleCategory(index, name, event.target.checked)} />
+                          {name}
+                          {owner && <small>（{owner.label.trim() || '名前の無いまとめ'}に入っています）</small>}
+                        </label>
+                      )
+                    })}
+                  </fieldset>
+                </li>
+              ))}
+            </ol>
+            <button type="button" disabled={groups.length >= 10} onClick={addGroup}>まとめを足す</button>
+          </section>
           {problem && <p className="board-stage-problem">{problem}</p>}
-          <button type="submit" className="primary-button" disabled={busy || problem !== null}>{busy ? '保存中…' : '段階を保存'}</button>
+          <button type="submit" className="primary-button" disabled={busy || problem !== null}>{busy ? '保存中…' : '保存する'}</button>
         </form>
       )}
       {error && <p role="alert">{error}</p>}
