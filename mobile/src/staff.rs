@@ -1339,14 +1339,91 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
 
 // ------------------------------------------------------------------ 注文ボード
 
-/// 次へ進める操作（transition, ボタンの文字, 色）。
-fn next_step(status: &str) -> Option<(&'static str, &'static str, u32)> {
+/// 注文ボードの段階。名前と並びは店ごとに Field で決め、それぞれが注文の状態の
+/// どれかにあたる（同じ状態の段階を並べたり、使わない状態を飛ばしたりできる）。
+#[derive(Clone, Debug, PartialEq)]
+struct BoardStage {
+    id: String,
+    label: String,
+    status: String,
+}
+
+/// 状態の進む順。注文ボードに出ない状態は None。
+fn status_rank(status: &str) -> Option<u8> {
     match status {
-        "placed" => Some(("confirm", "注文を確認", RED)),
-        "confirmed" => Some(("prepare", "準備をはじめる", ORANGE)),
-        "preparing" => Some(("ready", "できあがり", TINT)),
-        "ready" => Some(("pickup", "お渡し完了", GREEN)),
+        "placed" => Some(0),
+        "confirmed" => Some(1),
+        "preparing" => Some(2),
+        "ready" => Some(3),
+        "picked_up" => Some(4),
         _ => None,
+    }
+}
+
+/// これまでの注文ボードと同じ段階。段階を読めないうちはこれを使う。
+fn default_board_stages() -> Vec<BoardStage> {
+    [
+        ("placed", "受付済み", "placed"),
+        ("confirmed", "確認済み", "confirmed"),
+        ("preparing", "準備中", "preparing"),
+        ("ready", "できあがり", "ready"),
+        ("picked_up", "お渡し済み", "picked_up"),
+    ]
+    .into_iter()
+    .map(|(id, label, status)| BoardStage { id: id.to_owned(), label: label.to_owned(), status: status.to_owned() })
+    .collect()
+}
+
+/// GET /v1/order-board の応答から段階を読む。形が崩れていれば決まりの段階。
+fn board_stages(settings: &Value) -> Vec<BoardStage> {
+    let stages: Option<Vec<BoardStage>> = settings["stages"].as_array().map(|list| {
+        list.iter()
+            .filter_map(|stage| {
+                let status = stage["status"].as_str()?;
+                status_rank(status)?;
+                Some(BoardStage {
+                    id: stage["id"].as_str()?.to_owned(),
+                    label: stage["label"].as_str()?.to_owned(),
+                    status: status.to_owned(),
+                })
+            })
+            .collect()
+    });
+    match stages {
+        Some(stages) if stages.len() >= 2 => stages,
+        _ => default_board_stages(),
+    }
+}
+
+/// 注文が今いる段階の位置（Field の `current_index` と同じ決め方）。記録した段階が
+/// 今の状態にあたればそれ、そうでなければ今の状態にあたる最初の段階、それも無ければ
+/// その手前の最後の段階。注文ボードに出ない状態なら None。
+fn board_index(stages: &[BoardStage], order: &Value) -> Option<usize> {
+    let status = order["status"].as_str()?;
+    let rank = status_rank(status)?;
+    let recorded = order["boardStageId"].as_str();
+    if let Some(index) = recorded.and_then(|id| stages.iter().position(|s| s.id == id && s.status == status)) {
+        return Some(index);
+    }
+    if let Some(index) = stages.iter().position(|s| s.status == status) {
+        return Some(index);
+    }
+    Some(stages.iter().rposition(|s| status_rank(&s.status).is_some_and(|r| r < rank)).unwrap_or(0))
+}
+
+/// 今の段階と次の段階。最後の段階にいれば次は None。
+fn board_step<'a>(stages: &'a [BoardStage], order: &Value) -> Option<(&'a BoardStage, Option<&'a BoardStage>)> {
+    let index = board_index(stages, order)?;
+    Some((&stages[index], stages.get(index + 1)))
+}
+
+/// 段階の色。今の状態で決める（受付は赤、準備中は青、できあがりは緑）。
+fn stage_color(status: &str) -> u32 {
+    match status {
+        "placed" => RED,
+        "confirmed" => ORANGE,
+        "ready" => GREEN,
+        _ => TINT,
     }
 }
 
@@ -1535,6 +1612,8 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
     // 同じ本文（同じ requestKey）で送り直す。
     let edit_pending = signal(None::<Value>);
 
+    // 店の段階。読み終えるまでは、これまでの段階で出す。
+    let stages = signal(default_board_stages());
     // 注文を進める送信の持ち主（この画面）。カードの中で始めると、5 秒ごとの読み直しで
     // 更新時刻が変わってカードが作り直されたとき、送信の処理まで一緒に捨てられて
     // 「送信中…」が消えなくなる。画面を閉じるまでは続ける。
@@ -1594,6 +1673,18 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         }
     }
     reload();
+    // 店の段階を読む。読めなければこれまでの段階のまま出す（注文は進められる）。
+    let load_stages = move || {
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        spawn_local(async move {
+            if let Ok(settings) = authed(token, move |access| api::fetch_order_board(access, &current)).await {
+                stages.set(board_stages(&settings));
+            }
+        });
+    };
+    load_stages();
     {
         let alive = alive.clone();
         spawn_local(async move {
@@ -1607,7 +1698,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         });
     }
 
-    let advance = move |order_id: String, transition: &'static str| {
+    let advance = move |order_id: String, from_stage_id: String| {
         let Some(current) = tenant.get_untracked() else {
             return;
         };
@@ -1619,7 +1710,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
             let id = order_id.clone();
             let for_cache = current.clone();
             let result =
-                authed(token, move |access| api::advance_order(access, &current, &id, transition)).await;
+                authed(token, move |access| api::advance_board_stage(access, &current, &id, &from_stage_id)).await;
             busy.set(None);
             match result {
                 Ok(order) if order.is_object() => {
@@ -1643,7 +1734,12 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                     });
                 }
                 Ok(_) => reload(),
-                Err(message) => error.set(message),
+                Err(message) => {
+                    // 段階の設定が変わった・ほかの端末が進めたなどで断られた。読み直す。
+                    error.set(message);
+                    load_stages();
+                    reload();
+                }
             }
         };
         spawn_owned_by(owner, run);
@@ -1813,20 +1909,36 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                         children: move |order: ReadSignal<Value>| {
                             let order = order.get_untracked();
                             let id = order["orderId"].as_str().unwrap_or_default().to_owned();
-                            let status = order["status"].as_str().unwrap_or_default().to_owned();
-                            let step = next_step(&status);
-                            let has_step = step.is_some();
-                            let (transition, label, color) = step.unwrap_or(("", "", TINT));
+                            // 段階は店の設定を読み終えると変わるので、設定に合わせて出し直す。
+                            let for_step = order.clone();
+                            let step = computed(move || {
+                                let stages = stages.get();
+                                board_step(&stages, &for_step).map(|(current, next)| {
+                                    (
+                                        current.id.clone(),
+                                        current.label.clone(),
+                                        stage_color(&current.status),
+                                        next.map(|n| format!("「{}」にする", n.label)),
+                                    )
+                                })
+                            });
+                            let has_step = computed(move || step.get().is_some_and(|(_, _, _, next)| next.is_some()));
+                            let color = computed(move || step.get().map_or(TINT, |(_, _, color, _)| color));
+                            let label = computed(move || step.get().and_then(|(_, _, _, next)| next).unwrap_or_default());
                             let heading = order_heading(&order);
                             let heading_for_edit = signal(heading.clone());
                             let amendable = can_amend(&order);
                             let lines = order_lines(&order);
-                            let meta = format!(
-                                "{} · {} · {}",
-                                features::status_label(&status),
+                            let status = order["status"].as_str().unwrap_or_default().to_owned();
+                            let time_and_total = format!(
+                                "{} · {}",
                                 placed_time(&order),
                                 yen(order["totalAmount"].as_i64().unwrap_or_default()),
                             );
+                            let meta = computed(move || {
+                                let stage = step.get().map(|(_, label, _, _)| label).unwrap_or_else(|| features::status_label(&status));
+                                format!("{stage} · {time_and_total}")
+                            });
                             let id_for_busy = id.clone();
                             let id = signal(id);
                             let working = computed(move || busy.get().as_deref() == Some(id_for_busy.as_str()));
@@ -1840,7 +1952,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                                         border_radius: px(14),
                                         background_color: cell_color(),
                                     )
-                                    .border(Border::new().width(px(2)).color(hex(color)).style(BorderStyle::Solid)),
+                                    .border(Border::new().width(px(2)).color(hex(color.get_untracked())).style(BorderStyle::Solid)),
                                 ) {
                                     Text(
                                         value: heading,
@@ -1854,13 +1966,17 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                                         value: lines,
                                         style: css!(color: hex(LABEL), font_size: px(17)),
                                     )
-                                    Show(when: move || has_step) {
+                                    Show(when: move || has_step.get()) {
                                         View(
-                                            style: computed(move || button_style(color, !working.get())),
-                                            on_tap: move |_| advance(id.get_untracked(), transition),
+                                            style: computed(move || button_style(color.get(), !working.get())),
+                                            on_tap: move |_| {
+                                                if let Some((from, _, _, _)) = step.get_untracked() {
+                                                    advance(id.get_untracked(), from);
+                                                }
+                                            },
                                         ) {
                                             Text(
-                                                value: computed(move || if working.get() { "送信中…".to_owned() } else { label.to_owned() }),
+                                                value: computed(move || if working.get() { "送信中…".to_owned() } else { label.get() }),
                                                 style: button_text_style(),
                                             )
                                         }
@@ -2097,6 +2213,35 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
 
 #[cfg(test)]
 mod tests {
+
+    fn cafe_stages() -> Vec<BoardStage> {
+        board_stages(&json!({ "stages": [
+            { "id": "new", "label": "受付", "status": "placed" },
+            { "id": "cooking", "label": "調理中", "status": "preparing" },
+            { "id": "plating", "label": "盛り付け", "status": "preparing" },
+            { "id": "served", "label": "提供済み", "status": "picked_up" },
+        ]}))
+    }
+
+    #[test]
+    fn 店で決めた段階で次の段階を出す() {
+        let stages = cafe_stages();
+        let next = |order: Value| board_step(&stages, &order).and_then(|(_, next)| next).map(|n| n.id.clone());
+        assert_eq!(next(json!({ "status": "placed" })).as_deref(), Some("cooking"));
+        assert_eq!(next(json!({ "status": "preparing" })).as_deref(), Some("plating"));
+        assert_eq!(next(json!({ "status": "preparing", "boardStageId": "plating" })).as_deref(), Some("served"));
+        // 記録した段階と状態が合わない（ほかの画面で進めた）なら状態に従う。
+        assert_eq!(next(json!({ "status": "preparing", "boardStageId": "new" })).as_deref(), Some("plating"));
+        // 飛ばす状態（できあがり）にいる注文は、その手前の段階に置く。
+        assert_eq!(next(json!({ "status": "ready" })).as_deref(), Some("served"));
+        assert!(board_step(&stages, &json!({ "status": "cancelled" })).is_none());
+    }
+
+    #[test]
+    fn 段階を読めなければこれまでの段階で出す() {
+        assert_eq!(board_stages(&json!({})), default_board_stages());
+        assert_eq!(board_stages(&json!({ "stages": [{ "id": "x", "label": "X", "status": "shipped" }] })), default_board_stages());
+    }
 
     /// 1 回目は待ち、2 回目で終わる（返事を待っている送信の代わり）。
     struct Later(bool);

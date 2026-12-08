@@ -18,6 +18,7 @@ const SUMMARIES: Record<View, string> = {
   home: '',
   'reception-review': '事前受付を確定し、Cafeで受付したお客さまの証明書を確認します。',
   kitchen: '担当カテゴリごとに調理状況と経過時間を確認します。',
+  'board-stages': '注文が進む段階の名前と数を、店に合わせて決めます。',
   cashier: '店頭会計・返金と営業日の締めを行います。',
   'staff-order': 'スタッフが、口頭で受けたご注文を入力します。',
   queue: 'お客さまの注文とスタッフ入力の注文が、同じ列に並びます。',

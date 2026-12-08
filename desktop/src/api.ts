@@ -1,4 +1,5 @@
 import { accessToken, currentStore, signOut, type Store } from './auth/session'
+import { boardSettingsFrom, type BoardSettings, type BoardStage } from './boardStages'
 
 export interface HealthResponse {
   status: string
@@ -625,6 +626,8 @@ export interface Order {
   /** When Field last touched it; the queue polls for anything newer. */
   updatedAt: string
   items: OrderItem[]
+  /** 注文ボードで最後に進めた段階。無ければ状態から決める（`boardStages.ts`）。 */
+  boardStageId?: string | null
 }
 
 /** A size or kind of one product. `priceDelta` is whole yen on the list price. */
@@ -783,6 +786,23 @@ export function fetchMenuItemSelections(itemId: string, signal?: AbortSignal): P
     }
     return groups
   })
+}
+
+/** 店の注文ボードの段階。 */
+export function fetchOrderBoard(signal?: AbortSignal): Promise<BoardSettings> {
+  return request<unknown>('/v1/order-board', { signal }).then(boardSettingsFrom)
+}
+
+export function saveOrderBoard(stages: BoardStage[], expectedRevision: number): Promise<BoardSettings> {
+  return request<unknown>('/v1/order-board', { method: 'PUT', body: JSON.stringify({ stages, expectedRevision }) }).then(boardSettingsFrom)
+}
+
+/**
+ * 注文を次の段階へ進める。`fromStageId` は画面に出ていた段階で、ほかの端末が
+ * 先に進めていたら、進めずに今の注文を返す。
+ */
+export function advanceBoardStage(orderId: string, fromStageId: string): Promise<Order> {
+  return request<Order>(`/v1/orders/${encodeURIComponent(orderId)}/board-advance`, { method: 'POST', body: JSON.stringify({ fromStageId }) })
 }
 
 export function advanceOrder(orderId: string, transition: OrderTransition): Promise<Order> {
