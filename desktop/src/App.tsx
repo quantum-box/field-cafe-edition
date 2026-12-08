@@ -5,6 +5,7 @@ import Home from './Home'
 import MenuAdmin from './MenuAdmin'
 import OrderPad from './OrderPad'
 import OrderQueue from './OrderQueue'
+import OrderBoardStages from './OrderBoardStages'
 import Cashier from './Cashier'
 import TableQrAdmin from './TableQrAdmin'
 import Reception from './Reception'
@@ -145,7 +146,7 @@ export default function App() {
           >
             <HomeIcon size={18} aria-hidden="true" />
           </a>
-          {navGroup('注文', ['staff-order', 'queue', 'kitchen'])}
+          {navGroup('注文', ['staff-order', 'queue', 'kitchen', 'board-stages'])}
           {staffTab('cashier')}
           {staffTab('menu')}
           {staffTab('table-qrs')}
@@ -188,6 +189,7 @@ export default function App() {
         {view === 'staff-order' && <OrderPad channel="staff" />}
         {view === 'queue' && <OrderQueue key={store?.id} />}
         {view === 'kitchen' && <OrderQueue key={store?.id} kitchen />}
+        {view === 'board-stages' && <OrderBoardStages key={store?.id} />}
         {view === 'cashier' && <Cashier key={store?.id} />}
         {view === 'table-qrs' && <TableQrAdmin />}
         {view === 'menu' && <MenuAdmin />}

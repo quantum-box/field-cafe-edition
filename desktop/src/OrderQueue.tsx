@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { advanceOrder, fetchMenu, fetchMenuItems, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
+import { advanceBoardStage, advanceOrder, fetchMenu, fetchMenuItems, fetchOrderBoard, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
+import { DEFAULT_BOARD_STAGES, boardStep, type BoardStage } from './boardStages'
 import { categoryNamesByProduct, groupByCategory, type MenuGroup } from './menuGroups'
 import { isClosed, mergeOrderChanges, nextCursor, type QueueScope } from './queuePolling'
 import TableVisitControl from './TableVisitControl'
@@ -12,27 +13,11 @@ import { callNumber } from '../../shared/order-number'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
-/** How Field spells the pickup lifecycle, and what a cafe calls each step. */
+/** 注文ボードの段階にあたらない状態の呼び方。段階は店ごとに決める（`boardStages.ts`）。 */
 const STATUS_LABELS: Record<string, string> = {
   pending: '支払い待ち',
-  placed: '受付済み',
-  confirmed: '確認済み',
-  preparing: '準備中',
-  ready: 'お渡しできます',
   picked_up: 'お渡し済み',
   cancelled: '取消',
-}
-
-/**
- * The one action that moves an order forward from where it is now. Field
- * refuses transitions it does not allow, so the queue offers only the next
- * step rather than the whole lifecycle.
- */
-const NEXT_STEP: Record<string, { transition: OrderTransition; label: string }> = {
-  placed: { transition: 'confirm', label: '注文を確認' },
-  confirmed: { transition: 'prepare', label: '準備をはじめる' },
-  preparing: { transition: 'ready', label: 'できあがり' },
-  ready: { transition: 'pickup', label: 'お渡し完了' },
 }
 
 /**
@@ -127,15 +112,35 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
     }
   }, [loadAll, loadChanges])
 
-  const advance = async (order: Order, transition: OrderTransition) => {
+  // 店の段階。読めないうちは、これまでの段階で出す。
+  const [stages, setStages] = useState<BoardStage[]>(DEFAULT_BOARD_STAGES)
+  const loadStages = useCallback((signal?: AbortSignal) => {
+    fetchOrderBoard(signal).then(settings => {
+      if (!signal?.aborted) setStages(settings.stages)
+    }).catch(() => {})
+  }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    loadStages(controller.signal)
+    return () => controller.abort()
+  }, [loadStages, store?.id])
+
+  const advance = async (order: Order, transition: OrderTransition | { fromStageId: string }) => {
     setBusyId(order.orderId)
     setError(null)
     try {
-      const updated = await advanceOrder(order.orderId, transition)
+      const updated = typeof transition === 'string'
+        ? await advanceOrder(order.orderId, transition)
+        : await advanceBoardStage(order.orderId, transition.fromStageId)
       cursor.current = nextCursor([updated], cursor.current)
       setOrders((current) => mergeOrderChanges(current, [updated], scope))
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : '注文を更新できませんでした')
+      // 段階の設定が変わった・ほかの端末が進めたなどで断られた。読み直す。
+      if (typeof transition !== 'string') {
+        loadStages()
+        void loadAll()
+      }
     } finally {
       setBusyId(null)
     }
@@ -188,7 +193,8 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
 
       <ul className="queue-list">
         {displayed.map((order) => {
-          const next = NEXT_STEP[order.status]
+          const step = boardStep(stages, order)
+          const next = step?.next ?? null
           return (
             <li key={order.orderId} className={`queue-card status-${order.status}`}>
               <header>
@@ -196,7 +202,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
                   ? <span className="queue-number"><strong aria-label={`お呼び出し番号 ${callNumber(order.orderNumber)}`}>{callNumber(order.orderNumber)}</strong><small>{order.orderNumber}</small></span>
                   : <strong>{order.orderNumber || '注文番号を取得できません'}</strong>}
                 <span className={`queue-status status-${order.status}`}>
-                  {STATUS_LABELS[order.status] ?? order.status}
+                  {step?.current.label ?? STATUS_LABELS[order.status] ?? order.status}
                 </span>
               </header>
               <p className="queue-meta">
@@ -236,9 +242,9 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
                     type="button"
                     className="primary-button"
                     disabled={busyId === order.orderId}
-                    onClick={() => void advance(order, next.transition)}
+                    onClick={() => step && void advance(order, { fromStageId: step.current.id })}
                   >
-                    {next.label}
+                    「{next.label}」にする
                   </button>
                 ) : (
                   <span className="queue-closed">{isClosed(order.status) ? '対応済み' : '支払いの確認待ち'}</span>

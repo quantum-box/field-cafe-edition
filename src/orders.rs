@@ -254,6 +254,9 @@ pub struct OrderResponse {
     /// these back as `updatedAfter`.
     pub updated_at: String,
     pub items: Vec<OrderItemResponse>,
+    /// 注文ボードで最後に進めた段階（Field の記録）。無ければ状態から決める。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_stage_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -545,13 +548,13 @@ pub async fn list_orders(
 
     // A delta read must carry closed orders so the caller can drop them.
     let include_closed = updated_after.is_some() || query.scope.as_deref() == Some("all");
-    Ok(Json(OrderListResponse {
-        orders: orders
-            .into_iter()
-            .filter(|order| include_closed || !is_closed(&order.status))
-            .map(into_order_response)
-            .collect(),
-    }))
+    let mut orders: Vec<OrderResponse> = orders
+        .into_iter()
+        .filter(|order| include_closed || !is_closed(&order.status))
+        .map(into_order_response)
+        .collect();
+    crate::order_board::attach_positions(&state, credentials.as_field(), &mut orders).await;
+    Ok(Json(OrderListResponse { orders }))
 }
 
 pub async fn get_order(
@@ -643,7 +646,7 @@ fn validate_cursor(cursor: &str) -> Result<(), ApiError> {
     }
 }
 
-fn is_closed(status: &str) -> bool {
+pub(crate) fn is_closed(status: &str) -> bool {
     CLOSED_STATUSES.contains(&status)
 }
 
@@ -744,6 +747,7 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
                 note: item.note.filter(|note| !note.trim().is_empty()),
             })
             .collect(),
+        board_stage_id: None,
     }
 }
 

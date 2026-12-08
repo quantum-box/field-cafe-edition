@@ -1129,3 +1129,10 @@
 @media print {
   body:has(.qr-print-sheet) .admin-shell .table-qr-admin > .qr-workspace { display: block !important; }
 }
+
+/* 注文ボードの段階の設定 */
+.board-stage-list { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 8px; }
+.board-stage-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.board-stage-row label { display: grid; gap: 4px; }
+.board-stage-number { min-width: 1.5em; font-weight: 700; align-self: center; }
+.board-stage-problem { color: #b45309; }

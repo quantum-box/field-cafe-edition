@@ -60,16 +60,41 @@ test('offers only the next step of the Field lifecycle', async () => {
     .mockResolvedValue(json({ orders: [order({ status: 'preparing' })] }))
   render(<OrderQueue />)
 
-  const advance = await screen.findByRole('button', { name: 'できあがり' })
-  expect(screen.queryByRole('button', { name: 'お渡し完了' })).not.toBeInTheDocument()
+  const advance = await screen.findByRole('button', { name: '「できあがり」にする' })
+  expect(screen.queryByRole('button', { name: '「お渡し済み」にする' })).not.toBeInTheDocument()
 
   fetchMock.mockResolvedValueOnce(json(order({ status: 'ready' })))
   fireEvent.click(advance)
 
-  expect(await screen.findByRole('button', { name: 'お渡し完了' })).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: '「お渡し済み」にする' })).toBeInTheDocument()
   const [url, request] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
-  expect(String(url)).toContain('/v1/orders/co_01k9zzabcdef/ready')
+  expect(String(url)).toContain('/v1/orders/co_01k9zzabcdef/board-advance')
   expect(request?.method).toBe('POST')
+  expect(JSON.parse(String(request?.body))).toEqual({ fromStageId: 'preparing' })
+})
+
+test('uses the stages the store chose', async () => {
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    if (String(input).includes('/v1/order-board')) {
+      return json({ revision: 1, stages: [
+        { id: 'new', label: '受付', status: 'placed' },
+        { id: 'cooking', label: '調理中', status: 'preparing' },
+        { id: 'plating', label: '盛り付け', status: 'preparing' },
+        { id: 'served', label: '提供済み', status: 'picked_up' },
+      ] })
+    }
+    if (String(input).includes('/board-advance')) {
+      return json(order({ status: 'preparing', boardStageId: 'plating' }))
+    }
+    return json({ orders: [order({ status: 'preparing', boardStageId: 'cooking' })] })
+  })
+  render(<OrderQueue />)
+
+  fireEvent.click(await screen.findByRole('button', { name: '「盛り付け」にする' }))
+  expect(await screen.findByRole('button', { name: '「提供済み」にする' })).toBeInTheDocument()
+  expect(screen.getByText('盛り付け')).toBeInTheDocument()
+  const advance = fetchMock.mock.calls.find(([url]) => String(url).includes('/board-advance'))
+  expect(JSON.parse(String(advance?.[1]?.body))).toEqual({ fromStageId: 'cooking' })
 })
 
 test('drops a finished order out of the working queue', async () => {
@@ -78,7 +103,7 @@ test('drops a finished order out of the working queue', async () => {
     .mockResolvedValue(json({ orders: [order({ status: 'ready' })] }))
   render(<OrderQueue />)
 
-  const handOver = await screen.findByRole('button', { name: 'お渡し完了' })
+  const handOver = await screen.findByRole('button', { name: '「お渡し済み」にする' })
   fetchMock.mockResolvedValueOnce(json(order({ status: 'picked_up' })))
   fireEvent.click(handOver)
 
@@ -126,16 +151,19 @@ test('reads the choices and the note on each line, and names a kiosk order', asy
 test('after the first read, asks only for what changed since the latest update', async () => {
   vi.useFakeTimers()
   try {
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(json({ orders: [order({ updatedAt: '2026-08-25T01:00:00Z' })] }))
-      .mockResolvedValueOnce(json({ orders: [order({ status: 'picked_up', updatedAt: '2026-08-25T01:05:00Z' })] }))
+    const replies = [
+      json({ orders: [order({ updatedAt: '2026-08-25T01:00:00Z' })] }),
+      json({ orders: [order({ status: 'picked_up', updatedAt: '2026-08-25T01:05:00Z' })] }),
+    ]
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input =>
+      String(input).includes('/v1/order-board') ? json({}) : (replies.shift() ?? json({ orders: [] })))
+    const orderReads = () => fetchMock.mock.calls.filter(([url]) => String(url).includes('/v1/orders'))
     render(<OrderQueue />)
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(orderReads()).toHaveLength(1))
 
     await vi.advanceTimersByTimeAsync(5_000)
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
-    const [url] = fetchMock.mock.calls[1]
+    await vi.waitFor(() => expect(orderReads()).toHaveLength(2))
+    const [url] = orderReads()[1]
     expect(decodeURIComponent(String(url))).toContain('/v1/orders?updatedAfter=2026-08-25T01:00:00Z')
     // The order finished in the meantime, so it leaves the working queue.
     await vi.waitFor(() => expect(screen.queryByText('SK-1234567890abcdef')).not.toBeInTheDocument())

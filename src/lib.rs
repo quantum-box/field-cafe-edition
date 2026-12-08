@@ -28,6 +28,7 @@ pub mod limits;
 pub mod member_number_reception;
 pub mod menu;
 pub mod order_appearance;
+pub mod order_board;
 pub mod order_customers;
 pub mod orders;
 pub mod postal_address;
@@ -234,6 +235,14 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route(
             "/v1/orders/{order_id}/counter-refund",
             post(counter::refund),
+        )
+        .route(
+            "/v1/order-board",
+            get(order_board::get_settings).put(order_board::put_settings),
+        )
+        .route(
+            "/v1/orders/{order_id}/board-advance",
+            post(order_board::advance),
         )
         .route("/v1/orders", get(orders::list_orders))
         .route("/v1/orders", post(orders::place_order))

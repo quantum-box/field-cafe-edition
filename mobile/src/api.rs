@@ -284,6 +284,25 @@ pub fn advance_order(token: &str, tenant: &Tenant, order_id: &str, transition: &
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// 店の注文ボードの段階（GET /v1/order-board）。
+pub fn fetch_order_board(token: &str, tenant: &Tenant) -> Result<Value, String> {
+    cafe_request("GET", "/v1/order-board", token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// 注文を次の段階へ進める（POST /v1/orders/{id}/board-advance）。`from_stage_id` は
+/// 画面に出ていた段階。ほかの端末が先に進めていたら、進めずに今の注文を返す。
+pub fn advance_board_stage(token: &str, tenant: &Tenant, order_id: &str, from_stage_id: &str) -> Result<Value, String> {
+    cafe_request("POST", &format!("/v1/orders/{order_id}/board-advance"), token, Some(&tenant.id))
+        .send_json(json!({ "fromStageId": from_stage_id }))
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 /// 注文の明細を、訂正に使う形で読む（desktop の CounterOrderEditor と同じ
 /// GET /v1/orders/{id}/counter）。明細の `itemId` と、同時編集を見分ける `version` が入る。
 pub fn fetch_counter_order(token: &str, tenant: &Tenant, order_id: &str) -> Result<Value, String> {

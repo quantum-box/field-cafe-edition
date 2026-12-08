@@ -1,0 +1,180 @@
+//! 注文ボードの段階。店ごとの段階の名前と並びは Field にあり、ここはスタッフの
+//! Bearer で読み書きを中継する。
+//!
+//! Field がまだ段階を扱えない間（古い Field）は、これまでの決まりの段階を返し、
+//! 注文の段階は状態から決める。
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, Method},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+use crate::{
+    field::{FieldCredentials, FieldError, Order},
+    gateway::{resolve_credentials, ApiError, AppState},
+    orders::{into_order_response, OrderResponse},
+};
+
+const SETTINGS_PATH: &str = "/v1/storekit/order-board";
+const POSITIONS_PATH: &str = "/v1/storekit/order-board/positions";
+
+/// Field が段階を扱えないときの段階。これまでの注文ボードと同じ並び。
+fn default_settings() -> Value {
+    json!({
+        "stages": [
+            { "id": "placed", "label": "受付済み", "status": "placed" },
+            { "id": "confirmed", "label": "確認済み", "status": "confirmed" },
+            { "id": "preparing", "label": "準備中", "status": "preparing" },
+            { "id": "ready", "label": "できあがり", "status": "ready" },
+            { "id": "picked_up", "label": "お渡し済み", "status": "picked_up" },
+        ],
+        "revision": 0,
+    })
+}
+
+pub async fn get_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    match state
+        .field
+        .request::<Value>(Method::GET, SETTINGS_PATH, credentials.as_field(), None)
+        .await
+    {
+        Ok(settings) => Ok(Json(settings)),
+        Err(FieldError::NotFound(_)) => Ok(Json(default_settings())),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub async fn put_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    Ok(Json(
+        state
+            .field
+            .request(
+                Method::PUT,
+                SETTINGS_PATH,
+                credentials.as_field(),
+                Some(body),
+            )
+            .await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdvanceRequest {
+    pub from_stage_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FieldAdvance {
+    order: Order,
+    stage_id: String,
+}
+
+/// Field の注文 ID の形（`co_` で始まる英数字）。パスや問い合わせに入れても崩れない。
+fn is_order_id(id: &str) -> bool {
+    id.starts_with("co_")
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+pub async fn advance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(order_id): Path<String>,
+    Json(input): Json<AdvanceRequest>,
+) -> Result<Json<OrderResponse>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    if !is_order_id(&order_id) {
+        return Err(ApiError::bad_request("注文を確認できません。"));
+    }
+    let path = format!("/v1/storekit/orders/{order_id}/board-advance");
+    let result: FieldAdvance = state
+        .field
+        .request(
+            Method::POST,
+            &path,
+            credentials.as_field(),
+            Some(json!({ "fromStageId": input.from_stage_id })),
+        )
+        .await?;
+    let mut order = into_order_response(result.order);
+    order.board_stage_id = Some(result.stage_id);
+    Ok(Json(order))
+}
+
+#[derive(Debug, Deserialize)]
+struct FieldPositions {
+    positions: BTreeMap<String, String>,
+}
+
+/// 注文ごとに、Field に記録した段階を付ける。読めなくても注文ボードは止めない
+/// （段階は状態から決まる）。
+pub(crate) async fn attach_positions(
+    state: &AppState,
+    credentials: FieldCredentials<'_>,
+    orders: &mut [OrderResponse],
+) {
+    let ids: Vec<&str> = orders
+        .iter()
+        .filter(|order| !crate::orders::is_closed(&order.status))
+        .map(|order| order.order_id.as_str())
+        .filter(|id| is_order_id(id))
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let path = format!("{POSITIONS_PATH}?orderIds={}", ids.join(","));
+    let Ok(found) = state
+        .field
+        .request::<FieldPositions>(Method::GET, &path, credentials, None)
+        .await
+    else {
+        return;
+    };
+    for order in orders.iter_mut() {
+        order.board_stage_id = found.positions.get(&order.order_id).cloned();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_field_order_ids_go_into_the_path() {
+        assert!(is_order_id("co_01JXYZ"));
+        assert!(!is_order_id("co_1/../x"));
+        assert!(!is_order_id("co_1,co_2"));
+        assert!(!is_order_id("ord_1"));
+    }
+
+    #[test]
+    fn default_settings_match_the_old_board() {
+        let settings = default_settings();
+        let ids: Vec<&str> = settings["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stage| stage["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            ["placed", "confirmed", "preparing", "ready", "picked_up"]
+        );
+    }
+}
