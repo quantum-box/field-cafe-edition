@@ -1248,6 +1248,9 @@ pub struct Order {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct OrderItem {
+    /// 注文の品目の ID（`oi_…`）。品目ごとの「出した」に使う。
+    #[serde(default)]
+    pub id: String,
     pub product_id: String,
     pub product_name: String,
     pub quantity: u32,

@@ -251,3 +251,24 @@ test('the kitchen lists the categories given in menu admin and shows only that s
   expect(await screen.findByText('カフェラテ')).toBeInTheDocument()
   await waitFor(() => expect(screen.queryByText('トースト')).not.toBeInTheDocument())
 })
+
+test('marks one item as served and shows it on the card', async () => {
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    if (String(input).includes('/board-served')) {
+      return json({ servedItemIds: ['oi_latte'] })
+    }
+    return json({ orders: [order({ status: 'preparing', items: [
+      { itemId: 'oi_latte', productId: 'pd_latte', name: 'カフェラテ', quantity: 1, amount: 560 },
+      { itemId: 'oi_cake', productId: 'pd_cake', name: 'チーズケーキ', quantity: 1, amount: 480 },
+    ] })] })
+  })
+  render(<OrderQueue />)
+
+  fireEvent.click(await screen.findByRole('button', { name: 'カフェラテを出した' }))
+  const undo = await screen.findByRole('button', { name: 'カフェラテを出していないに戻す' })
+  expect(undo).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: 'チーズケーキを出した' })).toHaveAttribute('aria-pressed', 'false')
+  const served = fetchMock.mock.calls.find(([url]) => String(url).includes('/board-served'))
+  expect(String(served?.[0])).toContain('/v1/orders/co_01k9zzabcdef/board-served')
+  expect(JSON.parse(String(served?.[1]?.body))).toEqual({ itemId: 'oi_latte', served: true })
+})

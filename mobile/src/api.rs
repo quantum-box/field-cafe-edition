@@ -303,6 +303,16 @@ pub fn advance_board_stage(token: &str, tenant: &Tenant, order_id: &str, from_st
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// 注文の品目 1 つを「出した」にする、または取り消す（POST /v1/orders/{id}/board-served）。
+/// 今の「出した」品目を `servedItemIds` で返す。
+pub fn mark_item_served(token: &str, tenant: &Tenant, order_id: &str, item_id: &str, served: bool) -> Result<Value, String> {
+    cafe_request("POST", &format!("/v1/orders/{order_id}/board-served"), token, Some(&tenant.id))
+        .send_json(json!({ "itemId": item_id, "served": served }))
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 /// 注文の明細を、訂正に使う形で読む（desktop の CounterOrderEditor と同じ
 /// GET /v1/orders/{id}/counter）。明細の `itemId` と、同時編集を見分ける `version` が入る。
 pub fn fetch_counter_order(token: &str, tenant: &Tenant, order_id: &str) -> Result<Value, String> {

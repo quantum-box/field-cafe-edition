@@ -1437,10 +1437,12 @@ fn spawn_owned_by(owner: Option<whisker::Owner>, task: impl std::future::Future<
 }
 
 fn order_key(order: &Value) -> String {
+    // 「出した」を付けるとすぐ出し直すよう、出した品目も鍵に入れる。
     format!(
-        "{}:{}",
+        "{}:{}:{}",
         order["orderId"].as_str().unwrap_or_default(),
-        order["updatedAt"].as_str().unwrap_or_default()
+        order["updatedAt"].as_str().unwrap_or_default(),
+        served_item_ids(order).join(",")
     )
 }
 
@@ -1481,6 +1483,7 @@ fn order_items(order: &Value) -> impl Iterator<Item = &Value> {
     order["items"].as_array().into_iter().flatten()
 }
 
+#[cfg(test)]
 fn order_lines(order: &Value) -> String {
     order_items(order).map(item_line).collect::<Vec<_>>().join("\n")
 }
@@ -1519,28 +1522,65 @@ fn product_categories(menu: &[MenuEntry]) -> HashMap<String, String> {
     menu.iter().map(|entry| (entry.id.clone(), entry.category.clone())).collect()
 }
 
-/// 品目をまとめの見出しごとに分けた文章。まとめが無ければ分けずに並べる。
+/// カードの 1 行。まとめの見出しか、品目。品目の行を押すと「出した」を切り替える。
+#[derive(Clone, Debug, PartialEq)]
+struct CardRow {
+    key: String,
+    text: String,
+    /// 品目の ID。見出しの行と、ID を返さない古いサーバーの品目は None。
+    item_id: Option<String>,
+    served: bool,
+}
+
+/// 注文で「出した」にした品目の ID。
+fn served_item_ids(order: &Value) -> Vec<&str> {
+    order["servedItemIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+}
+
+/// 品目をまとめの見出しごとに分けた行。まとめが無ければ分けずに並べる。
 /// どのまとめにも入らない品目は最後に「その他」として出す。品目の無いまとめは出さない。
-fn grouped_order_lines(order: &Value, groups: &[ItemGroup], categories: &HashMap<String, String>) -> String {
+fn card_rows(order: &Value, groups: &[ItemGroup], categories: &HashMap<String, String>) -> Vec<CardRow> {
+    let served = served_item_ids(order);
+    let row = |index: usize, item: &Value, indent: &str| {
+        let item_id = item["itemId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+        CardRow {
+            key: format!("item-{index}"),
+            text: format!("{indent}{}", item_line(item)),
+            served: item_id.as_deref().is_some_and(|id| served.contains(&id)),
+            item_id,
+        }
+    };
     if groups.is_empty() {
-        return order_lines(order);
+        return order_items(order).enumerate().map(|(index, item)| row(index, item, "")).collect();
     }
     let group_of = |item: &Value| {
         let category = item["productId"].as_str().and_then(|id| categories.get(id))?;
         groups.iter().position(|group| group.categories.iter().any(|name| name == category))
     };
-    let mut sections: Vec<Vec<String>> = vec![Vec::new(); groups.len() + 1];
-    for item in order_items(order) {
-        let index = group_of(item).unwrap_or(groups.len());
-        sections[index].push(format!("　{}", item_line(item)));
+    let mut sections: Vec<Vec<CardRow>> = vec![Vec::new(); groups.len() + 1];
+    for (index, item) in order_items(order).enumerate() {
+        sections[group_of(item).unwrap_or(groups.len())].push(row(index, item, "　"));
     }
     let labels = groups.iter().map(|group| group.label.as_str()).chain(std::iter::once(UNCATEGORISED));
     labels
         .zip(sections)
-        .filter(|(_, lines)| !lines.is_empty())
-        .map(|(label, lines)| format!("■ {label}\n{}", lines.join("\n")))
-        .collect::<Vec<_>>()
-        .join("\n")
+        .enumerate()
+        .filter(|(_, (_, rows))| !rows.is_empty())
+        .flat_map(|(index, (label, rows))| {
+            std::iter::once(CardRow {
+                key: format!("group-{index}"),
+                text: format!("■ {label}"),
+                item_id: None,
+                served: false,
+            })
+            .chain(rows)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+fn grouped_order_lines(order: &Value, groups: &[ItemGroup], categories: &HashMap<String, String>) -> String {
+    card_rows(order, groups, categories).into_iter().map(|row| row.text).collect::<Vec<_>>().join("\n")
 }
 
 fn placed_time(order: &Value) -> String {
@@ -1840,6 +1880,43 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         spawn_owned_by(owner, run);
     };
 
+    // 品目 1 つの「出した」を切り替える。
+    let serving = signal(None::<String>);
+    let toggle_served = move |order_id: String, item_id: String, served: bool| {
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        if serving.get_untracked().is_some() {
+            return;
+        }
+        serving.set(Some(item_id.clone()));
+        let run = async move {
+            let for_cache = current.clone();
+            let id = order_id.clone();
+            let result =
+                authed(token, move |access| api::mark_item_served(access, &current, &id, &item_id, served)).await;
+            serving.set(None);
+            match result {
+                Ok(body) if body["servedItemIds"].is_array() => {
+                    orders.update(|list| {
+                        if let Some(order) = list.iter_mut().find(|o| o["orderId"].as_str() == Some(order_id.as_str())) {
+                            order["servedItemIds"] = body["servedItemIds"].clone();
+                        }
+                    });
+                    orders.with_untracked(|list| {
+                        cache::put(&for_cache, OPEN_ORDERS_PATH, &Value::Array(list.clone()));
+                    });
+                }
+                Ok(_) => reload(),
+                Err(message) => {
+                    error.set(message);
+                    reload();
+                }
+            }
+        };
+        spawn_owned_by(owner, run);
+    };
+
     let open_edit = move |order_id: String, heading: String| {
         let Some(current) = tenant.get_untracked() else {
             return;
@@ -2024,9 +2101,13 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                             let heading_for_edit = signal(heading.clone());
                             let amendable = can_amend(&order);
                             let order_for_lines = order.clone();
-                            let lines = computed(move || {
-                                groups.with(|groups| categories.with(|categories| grouped_order_lines(&order_for_lines, groups, categories)))
+                            let rows = computed(move || {
+                                groups.with(|groups| categories.with(|categories| card_rows(&order_for_lines, groups, categories)))
                             });
+                            let can_serve = !matches!(
+                                order["status"].as_str(),
+                                Some("picked_up" | "cancelled" | "completed")
+                            );
                             let status = order["status"].as_str().unwrap_or_default().to_owned();
                             let time_and_total = format!(
                                 "{} · {}",
@@ -2060,9 +2141,63 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                                         value: meta,
                                         style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)),
                                     )
-                                    Text(
-                                        value: lines,
-                                        style: css!(color: hex(LABEL), font_size: px(17)),
+                                    ForEach(
+                                        each: move || rows.get(),
+                                        key: |row: &CardRow| row.key.clone(),
+                                        children: move |row: ReadSignal<CardRow>| {
+                                            let row = row.get_untracked();
+                                            let served = row.served;
+                                            let item_id = row.item_id.clone().filter(|_| can_serve);
+                                            let tappable = item_id.is_some();
+                                            let item_for_busy = item_id.clone().unwrap_or_default();
+                                            let item_id = signal(item_id);
+                                            let sending = computed(move || {
+                                                tappable && serving.get().as_deref() == Some(item_for_busy.as_str())
+                                            });
+                                            render! {
+                                                View(
+                                                    style: css!(
+                                                        display: Display::Flex,
+                                                        flex_direction: FlexDirection::Row,
+                                                        align_items: AlignItems::Center,
+                                                        gap: px(8),
+                                                    ),
+                                                    on_tap: move |_| {
+                                                        if let Some(item) = item_id.get_untracked() {
+                                                            toggle_served(id.get_untracked(), item, !served);
+                                                        }
+                                                    },
+                                                ) {
+                                                    Text(
+                                                        value: row.text,
+                                                        style: css!(
+                                                            color: hex(if served { SECONDARY_LABEL } else { LABEL }),
+                                                            font_size: px(17),
+                                                            flex_grow: 1.0,
+                                                            flex_shrink: 1.0,
+                                                        ),
+                                                    )
+                                                    Show(when: move || tappable) {
+                                                        Text(
+                                                            value: computed(move || {
+                                                                if sending.get() {
+                                                                    "…".to_owned()
+                                                                } else if served {
+                                                                    "✓ 出した".to_owned()
+                                                                } else {
+                                                                    "出した".to_owned()
+                                                                }
+                                                            }),
+                                                            style: css!(
+                                                                color: hex(if served { GREEN } else { SECONDARY_LABEL }),
+                                                                font_size: px(14),
+                                                                font_weight: FontWeight::Numeric(600),
+                                                            ),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        },
                                     )
                                     Show(when: move || has_step.get()) {
                                         View(
@@ -2535,6 +2670,23 @@ mod tests {
         );
         // まとめの無い店は、これまでどおり分けずに並べる。
         assert_eq!(grouped_order_lines(&order, &[], &categories), order_lines(&order));
+    }
+
+    #[test]
+    fn 出した品目に印を付ける() {
+        let order = json!({
+            "servedItemIds": ["oi_latte"],
+            "items": [
+                { "itemId": "oi_latte", "productId": "p_latte", "name": "カフェラテ", "quantity": 1 },
+                { "itemId": "oi_cake", "productId": "p_cake", "name": "チーズケーキ", "quantity": 1 },
+                { "productId": "p_old", "name": "古い品目", "quantity": 1 },
+            ],
+        });
+        let rows = card_rows(&order, &[], &HashMap::new());
+        let served: Vec<(Option<&str>, bool)> = rows.iter().map(|row| (row.item_id.as_deref(), row.served)).collect();
+        assert_eq!(served, [(Some("oi_latte"), true), (Some("oi_cake"), false), (None, false)]);
+        // 出した品目が変わると、カードを出し直す。
+        assert_ne!(order_key(&order), order_key(&json!({ "items": [] })));
     }
 
     #[test]

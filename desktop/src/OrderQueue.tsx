@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { advanceBoardStage, advanceOrder, fetchMenu, fetchMenuItems, fetchOrderBoard, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
+import { advanceBoardStage, advanceOrder, markItemServed, fetchMenu, fetchMenuItems, fetchOrderBoard, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
 import { DEFAULT_BOARD_STAGES, boardStep, groupOrderItems, type BoardStage, type ItemGroup } from './boardStages'
 import { categoryNamesByProduct, groupByCategory, type MenuGroup } from './menuGroups'
 import { isClosed, mergeOrderChanges, nextCursor, type QueueScope } from './queuePolling'
@@ -32,6 +32,7 @@ const POLL_INTERVAL_MS = 5_000
 
 export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   const [orders, setOrders] = useState<Order[]>([])
+  const [servingItem, setServingItem] = useState<string | null>(null)
   const [scope, setScope] = useState<QueueScope>('open')
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -153,6 +154,19 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
     }
   }
 
+  const toggleServed = async (order: Order, itemId: string, served: boolean) => {
+    setServingItem(itemId)
+    setError(null)
+    try {
+      const result = await markItemServed(order.orderId, itemId, served)
+      setOrders((current) => current.map((o) => (o.orderId === order.orderId ? { ...o, servedItemIds: result.servedItemIds } : o)))
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '「出した」を記録できませんでした')
+    } finally {
+      setServingItem(null)
+    }
+  }
+
   return (
     <div className={`order-queue ${kitchen ? 'kitchen-queue' : ''}`}>
       <section className="page-intro">
@@ -234,14 +248,27 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
               <ul className="queue-items">
                 {section.items.map((item, index) => {
                   const choices = [item.variantName, ...(item.options ?? [])].filter(Boolean).join(' / ')
+                  const served = !!item.itemId && (order.servedItemIds ?? []).includes(item.itemId)
                   return (
-                    <li key={`${item.productId}-${index}`}>
+                    <li key={`${item.productId}-${index}`} className={served ? 'is-served' : undefined}>
                       <span>
                         {item.name}
                         {choices && <small className="queue-line-choices">{choices}</small>}
                         {item.note && <small className="queue-line-note">備考: {item.note}</small>}
                       </span>
                       <span>× {item.quantity} · {formatYen(item.amount)}</span>
+                      {item.itemId && !isClosed(order.status) && (
+                        <button
+                          type="button"
+                          className="queue-serve"
+                          aria-pressed={served}
+                          aria-label={`${item.name}を${served ? '出していないに戻す' : '出した'}`}
+                          disabled={servingItem === item.itemId}
+                          onClick={() => item.itemId && void toggleServed(order, item.itemId, !served)}
+                        >
+                          {served ? '✓ 出した' : '出した'}
+                        </button>
+                      )}
                     </li>
                   )
                 })}

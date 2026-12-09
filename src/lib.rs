@@ -244,6 +244,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             "/v1/orders/{order_id}/board-advance",
             post(order_board::advance),
         )
+        .route(
+            "/v1/orders/{order_id}/board-served",
+            post(order_board::serve),
+        )
         .route("/v1/orders", get(orders::list_orders))
         .route("/v1/orders", post(orders::place_order))
         .route("/v1/orders/{order_id}", get(orders::get_order))

@@ -593,6 +593,8 @@ export interface GuestCount {
 }
 
 export interface OrderItem {
+  /** 注文の品目の ID。「出した」を付けるときに送る。古いサーバーでは空。 */
+  itemId?: string
   productId: string
   name: string
   quantity: number
@@ -628,6 +630,8 @@ export interface Order {
   items: OrderItem[]
   /** 注文ボードで最後に進めた段階。無ければ状態から決める（`boardStages.ts`）。 */
   boardStageId?: string | null
+  /** 注文ボードで「出した」にした品目の ID。 */
+  servedItemIds?: string[]
 }
 
 /** A size or kind of one product. `priceDelta` is whole yen on the list price. */
@@ -803,6 +807,11 @@ export function saveOrderBoard(stages: BoardStage[], expectedRevision: number, g
  */
 export function advanceBoardStage(orderId: string, fromStageId: string): Promise<Order> {
   return request<Order>(`/v1/orders/${encodeURIComponent(orderId)}/board-advance`, { method: 'POST', body: JSON.stringify({ fromStageId }) })
+}
+
+/** 注文の品目 1 つを「出した」にする、または取り消す。今の「出した」品目を返す。 */
+export function markItemServed(orderId: string, itemId: string, served: boolean): Promise<{ servedItemIds: string[] }> {
+  return request<{ servedItemIds: string[] }>(`/v1/orders/${encodeURIComponent(orderId)}/board-served`, { method: 'POST', body: JSON.stringify({ itemId, served }) })
 }
 
 export function advanceOrder(orderId: string, transition: OrderTransition): Promise<Order> {

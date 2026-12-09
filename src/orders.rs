@@ -257,11 +257,17 @@ pub struct OrderResponse {
     /// 注文ボードで最後に進めた段階（Field の記録）。無ければ状態から決める。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_stage_id: Option<String>,
+    /// 注文ボードで「出した」にした品目の ID（Field の記録）。
+    #[serde(default)]
+    pub served_item_ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrderItemResponse {
+    /// 注文の品目の ID。「出した」を付けるときに送る。
+    #[serde(default)]
+    pub item_id: String,
     pub product_id: String,
     pub name: String,
     pub quantity: u32,
@@ -738,6 +744,7 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
             .items
             .into_iter()
             .map(|item| OrderItemResponse {
+                item_id: item.id,
                 product_id: item.product_id,
                 name: item.product_name,
                 quantity: item.quantity,
@@ -748,6 +755,7 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
             })
             .collect(),
         board_stage_id: None,
+        served_item_ids: Vec::new(),
     }
 }
 
@@ -999,6 +1007,7 @@ mod tests {
         let mut order = field_order(Some("qr"), None, None);
         order.updated_at = Some("2026-08-29T00:05:00+00:00".to_owned());
         order.items = vec![OrderItem {
+            id: "oi_latte".to_owned(),
             product_id: "pd_latte".to_owned(),
             product_name: "カフェラテ".to_owned(),
             quantity: 1,
