@@ -1726,6 +1726,8 @@ pub struct Board {
     categories: RwSignal<HashMap<String, String>>,
     /// iPad で右に詳細を出している注文の ID。
     selected: RwSignal<Option<String>>,
+    /// 今日の件数・客数・金額。読めないとき（古い Field など）は None で、出さない。
+    today: RwSignal<Option<DayTotals>>,
     /// 送信の持ち主（ホーム）。カードの中で始めると、5 秒ごとの読み直しで更新時刻が
     /// 変わってカードが作り直されたとき、送信の処理まで一緒に捨てられて
     /// 「送信中…」が消えなくなる。
@@ -1756,6 +1758,7 @@ impl Board {
             groups: signal(Vec::new()),
             categories: signal(HashMap::new()),
             selected: signal(None),
+            today: signal(None),
             owner: whisker::Owner::current(),
         }
     }
@@ -1802,10 +1805,31 @@ impl Board {
                     if orders.with_untracked(|shown| *shown != list) {
                         cache::put(&for_cache, OPEN_ORDERS_PATH, &Value::Array(list.clone()));
                         orders.set(list);
+                        self.load_today();
                     }
                     updated.set(now_jst());
                 }
                 Err(message) => error.set(message),
+            }
+        });
+    }
+
+    /// 今日の集計を読む。読めなければ前の数字のまま出す。
+    fn load_today(self) {
+        let Board { token, tenant, today, owner, .. } = self;
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        let tenant_id = current.id.clone();
+        spawn_owned_by(owner, async move {
+            let date = today_jst();
+            let result = authed(token, move |access| api::fetch_day(access, &current, &date)).await;
+            // 待っている間に店を切り替えたら、前の店の数字は出さない。
+            if tenant.with_untracked(|now| now.as_ref().map(|t| &t.id) != Some(&tenant_id)) {
+                return;
+            }
+            if let Ok(day) = result {
+                today.set(day_totals(&day));
             }
         });
     }
@@ -2119,13 +2143,20 @@ pub fn board_sync(board: Board) -> Element {
     }
     board.reload();
     board.load_stages();
+    board.load_today();
     spawn_local(async move {
+        let mut polls = 0_u32;
         loop {
             let _ = run_blocking(|| std::thread::sleep(POLL_INTERVAL)).await;
             if !alive.load(Ordering::Relaxed) {
                 break;
             }
             board.reload();
+            // 集計は注文が変わるたびに読む。日付が変わったときのために、1 分ごとにも読む。
+            polls += 1;
+            if polls % 12 == 0 {
+                board.load_today();
+            }
         }
     });
     let chime = board.chime;
@@ -2211,19 +2242,88 @@ fn check_box_style(checked: bool, size: f32, sending: bool) -> Css {
         justify_content: JustifyContent::Center,
         align_items: AlignItems::Center,
         flex_shrink: 0.0,
-        background_color: if checked { hex(GREEN) } else { cell_color() },
+        background_color: if checked { hex(SECONDARY_LABEL) } else { cell_color() },
         opacity: if sending { 0.4 } else { 1.0 },
     )
     .border(
         Border::new()
             .width(px(if size > 20.0 { 2.0 } else { 1.0 }))
-            .color(hex(if checked { GREEN } else { SECONDARY_LABEL }))
+            .color(hex(SECONDARY_LABEL))
             .style(BorderStyle::Solid),
     )
 }
 
 /// 出した品目の文字の薄さ。文字の色では分けない：Whisker は同じ文字・同じ大きさの
 /// 描画を使い回すので、ほかの注文の同じ商品まで、出していないのに灰色になる。
+/// 今日の件数・客数・金額。iPad の左の一覧の下に出す。
+#[component]
+fn today_totals(board: Board) -> Element {
+    let cells = move || {
+        board
+            .today
+            .get()
+            .map(|t| {
+                vec![
+                    ("注文", format!("{}件", t.orders)),
+                    ("客数", guests_text(t.guests)),
+                    ("金額", yen(t.yen)),
+                ]
+            })
+            .unwrap_or_default()
+    };
+    render! {
+        View(
+            style: css!(
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                gap: px(4),
+                padding: (px(10), px(16), px(20), px(16)),
+                flex_shrink: 0.0,
+                background_color: cell_color(),
+            ),
+        ) {
+            Text(value: "今日", style: css!(color: hex(SECONDARY_LABEL), font_size: px(12)))
+            View(
+                style: css!(
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::SpaceBetween,
+                ),
+            ) {
+                ForEach(
+                    each: cells,
+                    key: |cell: &(&'static str, String)| format!("{}{}", cell.0, cell.1),
+                    children: |cell: ReadSignal<(&'static str, String)>| {
+                        let (label, value) = cell.get_untracked();
+                        render! {
+                            View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column)) {
+                                Text(value: label, style: css!(color: hex(SECONDARY_LABEL), font_size: px(12)))
+                                Text(
+                                    value: value,
+                                    max_lines: 1u32,
+                                    style: css!(color: hex(LABEL), font_size: px(18), font_weight: FontWeight::Numeric(600)),
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+/// 注文の品目を全部出し終えたか。
+fn all_served(order: &Value) -> bool {
+    let served = served_item_ids(order);
+    let mut items = order_items(order).peekable();
+    items.peek().is_some() && items.all(|item| item["itemId"].as_str().is_some_and(|id| served.contains(&id)))
+}
+
+/// 注文カードの地の色。全部出し終えた注文はグレーにし、残りが目に入るようにする。
+fn card_color(done: bool) -> Color {
+    if done { hex(DISABLED) } else { cell_color() }
+}
+
 fn served_opacity(served: bool) -> f32 {
     if served { 0.45 } else { 1.0 }
 }
@@ -2322,6 +2422,7 @@ pub fn order_board(board: Board) -> Element {
                             let heading = order_heading(&order);
                             let for_color = order.clone();
                             let for_meta = order.clone();
+                            let done = all_served(&order);
                             let time_and_total = time_and_total(&order);
                             render! {
                                 View(
@@ -2332,12 +2433,12 @@ pub fn order_board(board: Board) -> Element {
                                             gap: px(8),
                                             padding: px(14),
                                             border_radius: px(14),
-                                            background_color: cell_color(),
+                                            background_color: card_color(done),
                                         )
                                         .border(
                                             Border::new()
                                                 .width(px(2))
-                                                .color(hex(board.stage_color(&for_color)))
+                                                .color(hex(if done { SEPARATOR } else { board.stage_color(&for_color) }))
                                                 .style(BorderStyle::Solid),
                                         )
                                     }),
@@ -2364,8 +2465,49 @@ pub fn order_board(board: Board) -> Element {
     }
 }
 
+/// 今日（日本時間）の日付。`YYYY-MM-DD`。
+fn today_jst() -> String {
+    chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).unwrap())
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+/// 今日受けた注文の集計。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DayTotals {
+    orders: i64,
+    guests: i64,
+    yen: i64,
+}
+
+/// GET /v1/counter/day の応答から読む。古い Field は件数を返さないので None。
+fn day_totals(day: &Value) -> Option<DayTotals> {
+    Some(DayTotals {
+        orders: day["orderCount"].as_i64()?,
+        guests: day["guestCount"].as_i64()?,
+        // Field の金額は 1 円 = 1,000,000。
+        yen: day["orderTotal"].as_i64()? / 1_000_000,
+    })
+}
+
+/// 客数の表示。人数を入れた注文が 1 つも無い日は「0名」ではなく「–」。
+fn guests_text(guests: i64) -> String {
+    if guests == 0 { "–".to_owned() } else { format!("{guests}名") }
+}
+
+/// 注文の客数。「 · 3名」の形。入れていない注文では空。
+fn guests_suffix(order: &Value) -> String {
+    order["guestCount"].as_u64().map(|n| format!(" · {n}名")).unwrap_or_default()
+}
+
 fn time_and_total(order: &Value) -> String {
-    format!("{} · {}", placed_time(order), yen(order["totalAmount"].as_i64().unwrap_or_default()))
+    format!(
+        "{} · {}{}",
+        placed_time(order),
+        yen(order["totalAmount"].as_i64().unwrap_or_default()),
+        guests_suffix(order),
+    )
 }
 
 /// 左の一覧に並べる順：新しい注文が上。
@@ -2460,11 +2602,13 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                             let id = signal(id);
                             let badge = order_badge(&order);
                             let meta = format!(
-                                "#{} · {}",
+                                "#{} · {}{}",
                                 order["orderNumber"].as_str().unwrap_or_default(),
                                 placed_time(&order),
+                                guests_suffix(&order),
                             );
                             let (lines, rest) = rail_lines(&order);
+                            let done = all_served(&order);
                             let lines: Vec<(usize, String, bool)> =
                                 lines.into_iter().enumerate().map(|(i, (text, served))| (i, text, served)).collect();
                             let for_label = order.clone();
@@ -2478,7 +2622,7 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                                             gap: px(6),
                                             padding: px(12),
                                             border_radius: px(12),
-                                            background_color: cell_color(),
+                                            background_color: card_color(done),
                                         )
                                         .border(
                                             Border::new()
@@ -2570,6 +2714,9 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                     )
                 }
             }
+            Show(when: move || board.today.with(Option::is_some)) {
+                TodayTotals(board: board)
+            }
         }
     }
 }
@@ -2578,13 +2725,14 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
 #[component]
 fn order_stage(board: Board, order: Value, font: f32) -> Element {
     let for_color = order.clone();
+    let done = all_served(&order);
     let order = order.clone();
     render! {
         Text(
             value: computed(move || board.stage_label(&order)),
             max_lines: 1u32,
             style: computed(move || css!(
-                color: hex(board.stage_color(&for_color)),
+                color: hex(if done { SECONDARY_LABEL } else { board.stage_color(&for_color) }),
                 font_size: px(font),
                 font_weight: FontWeight::Numeric(600),
             )),
@@ -3150,6 +3298,31 @@ mod tests {
         assert!(!lines[1].1);
         let (lines, rest) = rail_lines(&order(7));
         assert_eq!((lines.len(), rest), (4, 3));
+    }
+
+    #[test]
+    fn todays_totals_need_the_new_field() {
+        let day = json!({ "orderCount": 42, "guestCount": 88, "orderTotal": 61_200_000_000_i64 });
+        assert_eq!(day_totals(&day), Some(DayTotals { orders: 42, guests: 88, yen: 61_200 }));
+        assert_eq!(day_totals(&json!({ "netTotal": 0, "paymentCount": 0 })), None);
+        assert_eq!(guests_text(88), "88名");
+        assert_eq!(guests_text(0), "–");
+        assert_eq!(guests_suffix(&json!({ "guestCount": 3 })), " · 3名");
+        assert_eq!(guests_suffix(&json!({})), "");
+    }
+
+    #[test]
+    fn an_order_is_done_only_when_every_item_is_served() {
+        let order = |served: Value| {
+            json!({
+                "items": [{ "itemId": "oi_a", "name": "ラテ" }, { "itemId": "oi_b", "name": "ケーキ" }],
+                "servedItemIds": served,
+            })
+        };
+        assert!(all_served(&order(json!(["oi_a", "oi_b"]))));
+        assert!(!all_served(&order(json!(["oi_a"]))));
+        assert!(!all_served(&order(Value::Null)));
+        assert!(!all_served(&json!({ "items": [], "servedItemIds": [] })));
     }
 
     #[test]
