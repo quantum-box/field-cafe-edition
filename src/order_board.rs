@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, Method},
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -119,8 +119,58 @@ pub async fn advance(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServeRequest {
+    pub item_id: String,
+    pub served: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServeResponse {
+    pub served_item_ids: Vec<String>,
+}
+
+/// Field の品目 ID の形（`oi_` で始まる英数字）。
+fn is_item_id(id: &str) -> bool {
+    id.starts_with("oi_")
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+/// 注文の品目 1 つを「出した」にする、または取り消す。
+pub async fn serve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(order_id): Path<String>,
+    Json(input): Json<ServeRequest>,
+) -> Result<Json<ServeResponse>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    if !is_order_id(&order_id) || !is_item_id(&input.item_id) {
+        return Err(ApiError::bad_request("注文を確認できません。"));
+    }
+    let path = format!("/v1/storekit/orders/{order_id}/board-served");
+    Ok(Json(
+        state
+            .field
+            .request(
+                Method::POST,
+                &path,
+                credentials.as_field(),
+                Some(json!({ "itemId": input.item_id, "served": input.served })),
+            )
+            .await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
 struct FieldPositions {
     positions: BTreeMap<String, String>,
+    /// 古い Field は返さない。
+    #[serde(default)]
+    served: BTreeMap<String, Vec<String>>,
 }
 
 /// 注文ごとに、Field に記録した段階を付ける。読めなくても注文ボードは止めない
@@ -149,6 +199,11 @@ pub(crate) async fn attach_positions(
     };
     for order in orders.iter_mut() {
         order.board_stage_id = found.positions.get(&order.order_id).cloned();
+        order.served_item_ids = found
+            .served
+            .get(&order.order_id)
+            .cloned()
+            .unwrap_or_default();
     }
 }
 
@@ -162,6 +217,21 @@ mod tests {
         assert!(!is_order_id("co_1/../x"));
         assert!(!is_order_id("co_1,co_2"));
         assert!(!is_order_id("ord_1"));
+        assert!(is_item_id("oi_01JXYZ"));
+        assert!(!is_item_id("oi_1/../x"));
+        assert!(!is_item_id("co_1"));
+    }
+
+    #[test]
+    fn positions_from_an_old_field_have_no_served_items() {
+        let old: FieldPositions =
+            serde_json::from_value(json!({ "positions": { "co_1": "cooking" } })).unwrap();
+        assert!(old.served.is_empty());
+        let new: FieldPositions = serde_json::from_value(json!({
+            "positions": {}, "served": { "co_1": ["oi_1"] }
+        }))
+        .unwrap();
+        assert_eq!(new.served["co_1"], ["oi_1"]);
     }
 
     #[test]

@@ -1968,3 +1968,8 @@ button { border-radius: 0; }
 }
 .menu-product-image { width: 88px; height: 88px; flex-shrink: 0; object-fit: cover; border-radius: 6px; }
 @media (max-width: 480px) { .menu-product-image { width: 64px; height: 64px; } }
+
+/* 品目ごとの「出した」。出した品目は薄くして、残りが目に入るようにする。 */
+.queue-items > li.is-served > span { opacity: 0.45; text-decoration: line-through; }
+.queue-serve { padding: 4px 10px; border: 1px solid rgb(18 48 71 / 35%); border-radius: 999px; background: transparent; font-size: 0.8rem; white-space: nowrap; }
+.queue-serve[aria-pressed="true"] { background: #1f7a4d; border-color: #1f7a4d; color: #fff; }
