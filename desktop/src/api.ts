@@ -743,8 +743,12 @@ export async function putProductAvailability(productId: string, soldOut: boolean
   }))
 }
 
-export function fetchMenu(signal?: AbortSignal): Promise<Menu> {
-  return request<Menu>('/v1/menu', { signal })
+/**
+ * 注文画面のメニュー。`staff` は、お客さまのメニューに公開していない商品
+ * （ドッグランの利用コースなど）も返す。その商品の id は商品マスタのもの（`prod_…`）。
+ */
+export function fetchMenu(signal?: AbortSignal, scope?: 'staff'): Promise<Menu> {
+  return request<Menu>(scope ? `/v1/menu?scope=${scope}` : '/v1/menu', { signal })
 }
 
 export function placeOrder(input: PlaceOrderInput): Promise<Order> {

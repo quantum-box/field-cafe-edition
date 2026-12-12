@@ -65,6 +65,11 @@ interface OrderPadProps {
  * wording and the table field differ, which keeps prices and rules from
  * drifting between the two ways an order can arrive.
  */
+/** 売切れの印は公開している商品にだけ付く。公開していない商品（`prod_…`）は聞かない。 */
+async function availabilityOf(productId: string): Promise<{ soldOut: boolean }> {
+  return productId.startsWith('prod_') ? { soldOut: false } : getProductAvailability(productId)
+}
+
 export default function OrderPad({ channel }: OrderPadProps) {
   const [menu, setMenu] = useState<Menu | null>(null)
   const [menuError, setMenuError] = useState<string | null>(null)
@@ -174,11 +179,11 @@ export default function OrderPad({ channel }: OrderPadProps) {
     const version = ++menuVersion.current
     setMenuError(null)
     try {
-      const next = await fetchMenu(signal)
+      const next = await fetchMenu(signal, channel === 'staff' ? 'staff' : undefined)
       const states: { id: string; soldOut: boolean }[] = []
       for (let start = 0; start < next.items.length; start += 8) {
         const batch = next.items.slice(start, start + 8)
-        states.push(...await Promise.all(batch.map(async item => ({ id: item.id, ...(await getProductAvailability(item.id)) }))))
+        states.push(...await Promise.all(batch.map(async item => ({ id: item.id, ...(await availabilityOf(item.id)) }))))
         if (signal?.aborted || version !== menuVersion.current) return
       }
       if (signal?.aborted || version !== menuVersion.current) return
@@ -220,7 +225,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
       setMenu(null)
       setMenuError(error instanceof Error ? error.message : 'メニューを取得できませんでした')
     }
-  }, [])
+  }, [channel])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -314,7 +319,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     if (soldOutIds.has(item.id)) return
     setLoadingChoices(item.id)
     try {
-      const availability = await getProductAvailability(item.id)
+      const availability = await availabilityOf(item.id)
       if (availability.soldOut) {
         setSoldOutIds(current => new Set(current).add(item.id))
         setSubmitError(`${item.name}は売切れになりました。`)
@@ -351,7 +356,7 @@ export default function OrderPad({ channel }: OrderPadProps) {
     setSubmitError(null)
     try {
       try {
-        const checks = await Promise.all([...new Set(lines.map(line => line.line.productId))].map(getProductAvailability))
+        const checks = await Promise.all([...new Set(lines.map(line => line.line.productId))].map(availabilityOf))
         if (checks.some(item => item.soldOut)) {
           setSubmitError('売切れになった商品があります。メニューを更新して注文内容を確認してください。')
           await loadMenu()

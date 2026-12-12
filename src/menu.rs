@@ -9,7 +9,7 @@
 use std::future::Future;
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
@@ -47,6 +47,10 @@ pub struct MenuEntryResponse {
     /// screens show it as 在庫切れ and do not let it be added.
     pub orderable: bool,
     pub image_urls: Vec<String>,
+    /// メニューに公開していない商品の、注文の品目に残る ID（`pd_…`）。`id` は
+    /// 一度も売っていなくても変わらない商品マスタの ID なので、別に渡す。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storefront_product_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -182,12 +186,78 @@ pub struct SelectionOptionResponse {
     pub price_delta: i64,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct MenuQuery {
+    /// `staff` なら、お客さまのメニューに公開していない商品も入れる。
+    pub scope: Option<String>,
+}
+
 pub async fn get_menu(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<MenuQuery>,
 ) -> Result<Json<MenuResponse>, ApiError> {
     let credentials = resolve_credentials(&state, &headers).await?;
-    get_menu_with_credentials(&state, credentials).await
+    if query.scope.as_deref() != Some("staff") {
+        return get_menu_with_credentials(&state, credentials).await;
+    }
+    // ドッグランの利用コースのように、お客さまのメニューには出さずスタッフだけが
+    // 売る商品がある。読めなくても公開中の商品は売れるようにする。
+    let unlisted = match state.field.list_menu_items(credentials.as_field()).await {
+        Ok(items) => items,
+        Err(error) => {
+            tracing::warn!(%error, "could not read unpublished items for the staff menu");
+            Vec::new()
+        }
+    };
+    let Json(mut menu) = get_menu_with_credentials(&state, credentials).await?;
+    add_unlisted_items(&mut menu, unlisted);
+    Ok(Json(menu))
+}
+
+/// 販売中（`ACTIVE`）でメニューに公開していない商品を、スタッフのメニューに足す。
+/// 下書きの商品は足さない。
+fn add_unlisted_items(menu: &mut MenuResponse, items: Vec<MenuItem>) {
+    for item in items {
+        if !item.status.eq_ignore_ascii_case("ACTIVE")
+            || item.publication_status.eq_ignore_ascii_case("PUBLIC")
+        {
+            continue;
+        }
+        // カート用の ID は初めて売るときに付く。途中で ID が変わると、入力中の注文と
+        // 合わなくなるので、いつも商品マスタの ID を渡し、注文のときに直す。
+        let category_id = non_blank(item.category.as_deref()).and_then(|name| {
+            menu.categories
+                .iter()
+                .find(|category| category.name == name)
+                .map(|category| category.id.clone())
+        });
+        menu.items.push(MenuEntryResponse {
+            id: item.id,
+            storefront_product_id: item.storefront_product_id,
+            name: item.name,
+            description: item.description,
+            price: item.list_price,
+            category_id,
+            orderable: true,
+            image_urls: displayable_image_urls(item.image_urls),
+        });
+    }
+}
+
+/// 商品マスタの ID（`prod_…`）なら、カート用の ID（`pd_…`）に直す。
+pub(crate) async fn cart_product_id(
+    state: &AppState,
+    credentials: crate::field::FieldCredentials<'_>,
+    product_id: &str,
+) -> Result<String, ApiError> {
+    if !product_id.starts_with("prod_") {
+        return Ok(product_id.to_owned());
+    }
+    Ok(state
+        .field
+        .prepare_counter_product(credentials, product_id)
+        .await?)
 }
 
 /// Shared menu conversion for both the authenticated staff/legacy surface and
@@ -236,6 +306,7 @@ pub async fn get_menu_with_credentials(
                 price: product.list_price,
                 category_id: product.category_id,
                 image_urls: displayable_image_urls(product.image_ids),
+                storefront_product_id: None,
             })
             .collect(),
     }))
@@ -248,6 +319,7 @@ pub async fn get_product_selections(
     Path(product_id): Path<String>,
 ) -> Result<Json<SelectionsResponse>, ApiError> {
     let credentials = resolve_credentials(&state, &headers).await?;
+    let product_id = cart_product_id(&state, credentials.as_field(), &product_id).await?;
     let selections = state
         .field
         .get_product_selections(credentials.as_field(), &product_id)
@@ -609,6 +681,43 @@ async fn futures_join<A, B>(a: impl Future<Output = A>, b: impl Future<Output = 
 mod tests {
     use super::*;
     use crate::field::{OptionGroupInput, OptionInput, SelectionGroup, SelectionOption};
+
+    #[test]
+    fn the_staff_menu_adds_active_items_that_are_not_published() {
+        let item =
+            |id: &str, status: &str, publication: &str, storefront: Option<&str>| -> MenuItem {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "name": id, "listPrice": 1600, "status": status,
+                    "publicationStatus": publication, "storefrontProductId": storefront,
+                    "category": "ドッグラン",
+                }))
+                .unwrap()
+            };
+        let mut menu = MenuResponse {
+            categories: vec![MenuCategoryResponse {
+                id: "cat_run".to_owned(),
+                name: "ドッグラン".to_owned(),
+            }],
+            items: Vec::new(),
+        };
+        add_unlisted_items(
+            &mut menu,
+            vec![
+                item("prod_public", "ACTIVE", "PUBLIC", Some("pd_public")),
+                item("prod_day", "ACTIVE", "PRIVATE", None),
+                item("prod_evening", "ACTIVE", "PRIVATE", Some("pd_evening")),
+                item("prod_draft", "DRAFT", "PRIVATE", None),
+            ],
+        );
+        let ids: Vec<&str> = menu.items.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(ids, ["prod_day", "prod_evening"]);
+        assert_eq!(
+            menu.items[1].storefront_product_id.as_deref(),
+            Some("pd_evening")
+        );
+        assert_eq!(menu.items[0].category_id.as_deref(), Some("cat_run"));
+        assert!(menu.items[0].orderable);
+    }
 
     fn storefront(name: &str) -> StorefrontProduct {
         StorefrontProduct {

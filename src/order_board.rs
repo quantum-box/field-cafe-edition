@@ -21,6 +21,9 @@ use crate::{
 const SETTINGS_PATH: &str = "/v1/storekit/order-board";
 const POSITIONS_PATH: &str = "/v1/storekit/order-board/positions";
 
+/// 一度に段階を読む注文の数。Field の上限（200 件）と URL の長さに収める。
+const POSITIONS_PER_READ: usize = 100;
+
 /// Field が段階を扱えないときの段階。これまでの注文ボードと同じ並び。
 fn default_settings() -> Value {
     json!({
@@ -85,7 +88,7 @@ struct FieldAdvance {
 }
 
 /// Field の注文 ID の形（`co_` で始まる英数字）。パスや問い合わせに入れても崩れない。
-fn is_order_id(id: &str) -> bool {
+pub(crate) fn is_order_id(id: &str) -> bool {
     id.starts_with("co_")
         && id.len() <= 64
         && id
@@ -183,31 +186,33 @@ pub(crate) async fn attach_positions(
     credentials: FieldCredentials<'_>,
     orders: &mut [OrderResponse],
 ) {
-    let ids: Vec<&str> = orders
-        .iter()
-        .filter(|order| !crate::orders::is_closed(&order.status))
-        .map(|order| order.order_id.as_str())
-        .filter(|id| is_order_id(id))
-        .collect();
-    if ids.is_empty() {
-        return;
-    }
-    let path = format!("{POSITIONS_PATH}?orderIds={}", ids.join(","));
-    let Ok(found) = state
-        .field
-        .request::<FieldPositions>(Method::GET, &path, credentials, None)
-        .await
-    else {
-        return;
-    };
-    for order in orders.iter_mut() {
-        order.board_stage_id = found.positions.get(&order.order_id).cloned();
-        order.served_item_ids = found
-            .served
-            .get(&order.order_id)
-            .cloned()
-            .unwrap_or_default();
-        order.guest_count = found.guests.get(&order.order_id).copied();
+    // お渡し済みの注文にも、出した品目と客数を付ける（今日の一覧に残るため）。
+    for orders in orders.chunks_mut(POSITIONS_PER_READ) {
+        let ids: Vec<&str> = orders
+            .iter()
+            .map(|order| order.order_id.as_str())
+            .filter(|id| is_order_id(id))
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let path = format!("{POSITIONS_PATH}?orderIds={}", ids.join(","));
+        let Ok(found) = state
+            .field
+            .request::<FieldPositions>(Method::GET, &path, credentials, None)
+            .await
+        else {
+            return;
+        };
+        for order in orders.iter_mut() {
+            order.board_stage_id = found.positions.get(&order.order_id).cloned();
+            order.served_item_ids = found
+                .served
+                .get(&order.order_id)
+                .cloned()
+                .unwrap_or_default();
+            order.guest_count = found.guests.get(&order.order_id).copied();
+        }
     }
 }
 

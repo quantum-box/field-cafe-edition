@@ -670,6 +670,8 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
     let insets = safe_area_insets();
     // 進行中の注文。iPad では左の一覧と右の詳細が同じものを見るので、ホームが持つ。
     let board = staff::Board::new(token, tenant);
+    // 入力中の注文。ほかの画面へ移っても消えないよう、ホームが持つ。
+    let pad = staff::Pad::new(token, tenant);
     // 画面の大きさ。iPad の回転や画面分割で変わる。
     let size = signal((0.0_f64, 0.0_f64));
     let plate = ElementHandle::new();
@@ -882,7 +884,7 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
                             AgentScreen(token: token, tenant: tenant, chat: chat)
                         }
                         Show(when: move || page.get() == Page::Pad) {
-                            staff::OrderPad(token: token, tenant: tenant)
+                            staff::OrderPad(pad: pad)
                         }
                         Show(when: move || page.get() == Page::Board && !split.get()) {
                             staff::OrderBoard(board: board)
@@ -1426,7 +1428,6 @@ fn tab_for_page(area: usize, page: Page) -> usize {
 #[component]
 fn tab_bar(area: RwSignal<usize>, page: RwSignal<Page>, left: Signal<f32>) -> Element {
     let insets = safe_area_insets();
-    let bottom = insets.get_untracked().bottom as f32;
     let items = computed(move || tab_labels(area.get()));
     let icons = computed(move || {
         let a = area.get();
@@ -1451,7 +1452,9 @@ fn tab_bar(area: RwSignal<usize>, page: RwSignal<Page>, left: Signal<f32>) -> El
                 left: px(left.get()),
                 right: px(0),
                 bottom: px(0),
-                height: px(49.0 + bottom),
+                // 画面の下の余白は、起動した直後はまだ 0 で、あとから届く。届いたら高さも直す
+                // （1 回だけ読むと、バーが潰れてアイコンと文字が切れる）。
+                height: px(49.0 + insets.get().bottom as f32),
             )
             .z_index(10)),
         )

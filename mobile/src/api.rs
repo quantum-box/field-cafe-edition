@@ -209,9 +209,10 @@ pub fn list_tenants(token: &str) -> Result<Vec<Tenant>, String> {
     Ok(stores)
 }
 
-/// 店頭で売っているメニュー（desktop の注文画面と同じ GET /v1/menu）。
+/// スタッフが売れるメニュー（GET /v1/menu?scope=staff）。お客さまのメニューに公開していない
+/// 商品も入る。
 pub fn fetch_menu(token: &str, tenant: &Tenant) -> Result<Value, String> {
-    cafe_request("GET", "/v1/menu", token, Some(&tenant.id))
+    cafe_request("GET", "/v1/menu?scope=staff", token, Some(&tenant.id))
         .call()
         .map_err(describe_error)?
         .into_json()
@@ -253,9 +254,9 @@ pub fn delete_menu_item(token: &str, tenant: &Tenant, item_id: &str) -> Result<(
     Ok(())
 }
 
-/// 進行中の注文（GET /v1/orders、scope は既定の open）。
-pub fn fetch_open_orders(token: &str, tenant: &Tenant) -> Result<Vec<Value>, String> {
-    let mut body: Value = cafe_request("GET", "/v1/orders", token, Some(&tenant.id))
+/// 進行中の注文と、今日お渡しまで終わった注文（GET /v1/orders?scope=today）。
+pub fn fetch_todays_orders(token: &str, tenant: &Tenant) -> Result<Vec<Value>, String> {
+    let mut body: Value = cafe_request("GET", "/v1/orders?scope=today", token, Some(&tenant.id))
         .call()
         .map_err(describe_error)?
         .into_json()
@@ -327,6 +328,25 @@ pub fn mark_item_served(token: &str, tenant: &Tenant, order_id: &str, item_id: &
 pub fn fetch_counter_order(token: &str, tenant: &Tenant, order_id: &str) -> Result<Value, String> {
     cafe_request("GET", &format!("/v1/orders/{order_id}/counter"), token, Some(&tenant.id))
         .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// 確定した注文のテーブル番号・来店区分・客層を読む（GET /v1/orders/{id}/details）。
+pub fn fetch_order_details(token: &str, tenant: &Tenant, order_id: &str) -> Result<Value, String> {
+    cafe_request("GET", &format!("/v1/orders/{order_id}/details"), token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// 確定した注文のテーブル番号・来店区分・客層・メモを置き換える（PUT /v1/orders/{id}/details）。
+/// 同じ内容を何度送っても結果は同じ。
+pub fn save_order_details(token: &str, tenant: &Tenant, order_id: &str, body: &Value) -> Result<Value, String> {
+    cafe_request("PUT", &format!("/v1/orders/{order_id}/details"), token, Some(&tenant.id))
+        .send_json(body.clone())
         .map_err(describe_error)?
         .into_json()
         .map_err(|e| format!("応答を読めません: {e}"))
