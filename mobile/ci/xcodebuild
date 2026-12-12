@@ -1,0 +1,24 @@
+#!/bin/bash
+# CI でだけ PATH の先頭に置き、`whisker build ipa` が呼ぶ xcodebuild を受ける。
+#
+# whisker はアーカイブを「Apple Development」で署名する。CI の Mac には証明書が無いので、
+# Xcode が毎回新しく作り、アカウントの上限に当たって配信が止まった（2026-12-08）。
+# TestFlight に要るのは書き出しのときの配布用の署名だけなので、アーカイブは署名なしで作る。
+# 書き出しは何も変えない（Apple が持つ配布用の証明書で署名される）。
+set -euo pipefail
+real=/usr/bin/xcodebuild
+
+archive=false
+for arg in "$@"; do
+  [ "$arg" = archive ] && archive=true
+done
+"$archive" || exec "$real" "$@"
+
+args=()
+for arg in "$@"; do
+  case "$arg" in
+    -allowProvisioningUpdates | CODE_SIGN_STYLE=* | CODE_SIGN_IDENTITY=*) ;;
+    *) args+=("$arg") ;;
+  esac
+done
+exec "$real" "${args[@]}" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=
