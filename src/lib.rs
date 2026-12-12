@@ -30,6 +30,7 @@ pub mod menu;
 pub mod order_appearance;
 pub mod order_board;
 pub mod order_customers;
+pub mod order_details;
 pub mod orders;
 pub mod postal_address;
 pub mod pre_receptions;
@@ -247,6 +248,11 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route(
             "/v1/orders/{order_id}/board-served",
             post(order_board::serve),
+        )
+        // 確定したあとの注文に、テーブル番号・来店・客層を入れ直す。
+        .route(
+            "/v1/orders/{order_id}/details",
+            get(order_details::get).put(order_details::put),
         )
         .route("/v1/orders", get(orders::list_orders))
         .route("/v1/orders", post(orders::place_order))

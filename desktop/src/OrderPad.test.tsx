@@ -77,10 +77,19 @@ function mockPad(extra: Parameters<typeof mockApi>[0] = []) {
     ...extra,
     [/\/v1\/menu\/products\/.*\/availability$/, () => json({ soldOut: false })],
     [/\/v1\/menu\/selections\//, () => json(NO_CHOICES)],
-    [/\/v1\/menu$/, () => json(MENU)],
+    [/\/v1\/menu(\?scope=staff)?$/, () => json(MENU)],
     [/\/v1\/order-stores$/, () => json([])],
   ])
 }
+
+test('the staff menu includes unlisted products without asking for their sold-out mark', async () => {
+  const dogRun = { ...MENU.items[0], id: 'prod_dogrun', name: 'ドッグラン 1日利用' }
+  const fetchMock = mockPad([[/\/v1\/menu\?scope=staff$/, () => json({ ...MENU, items: [...MENU.items, dogRun] })]])
+  render(<OrderPad channel="staff" />)
+  await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/v1/menu?scope=staff'))).toBe(true))
+  await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/v1/menu/products/pd_latte/availability'))).toBe(true))
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/v1/menu/products/prod_dogrun'))).toBe(false)
+})
 
 test('a sold-out item cannot be added', async () => {
   mockPad([[/\/v1\/menu\/products\/pd_latte\/availability$/, () => json({ soldOut: true })]])
@@ -102,7 +111,7 @@ test('refreshing the menu makes a resumed item orderable again', async () => {
 
 test('a product removed from the refreshed menu remains visible and blocks checkout until removed', async () => {
   let menu = MENU
-  mockPad([[/\/v1\/menu$/, () => json(menu)]])
+  mockPad([[/\/v1\/menu(\?scope=staff)?$/, () => json(menu)]])
   await renderPad()
   fireEvent.click(screen.getByRole('button', { name: 'カフェラテ を1つ追加' }))
   await waitFor(() => expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1'))
@@ -400,7 +409,7 @@ test('keeps the selection when the order cannot be sent', async () => {
 })
 
 test('explains an empty menu instead of showing a blank screen', async () => {
-  mockApi([[/\/v1\/menu$/, () => json({ categories: [], items: [] })]])
+  mockApi([[/\/v1\/menu(\?scope=staff)?$/, () => json({ categories: [], items: [] })]])
   render(<OrderPad channel="self" />)
 
   expect(await screen.findByText(/公開中のメニューがありません/)).toBeInTheDocument()
@@ -546,7 +555,7 @@ test('a restored order whose prices cannot be checked says so on the confirmatio
 
 test('an item Field has no stock for shows as 在庫切れ in the list and cannot be added', async () => {
   mockApi([
-    [/\/v1\/menu$/, () => json({ ...MENU, items: MENU.items.map((item: { id: string }) => item.id === 'pd_latte' ? { ...item, orderable: false } : item) })],
+    [/\/v1\/menu(\?scope=staff)?$/, () => json({ ...MENU, items: MENU.items.map((item: { id: string }) => item.id === 'pd_latte' ? { ...item, orderable: false } : item) })],
     [/\/v1\/menu\/products\/.*\/availability$/, () => json({ soldOut: false })],
   ])
   render(<OrderPad channel="self" />)

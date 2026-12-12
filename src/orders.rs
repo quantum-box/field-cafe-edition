@@ -27,7 +27,7 @@ const ORDER_QUEUE_LIMIT: u32 = 50;
 const CLOSED_STATUSES: [&str; 3] = ["picked_up", "delivered", "cancelled"];
 
 /// A kitchen instruction fits on a ticket; anything longer is not one.
-const MAX_NOTE_CHARS: usize = 200;
+pub(crate) const MAX_NOTE_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -106,7 +106,7 @@ pub struct PlaceOrderRequest {
 }
 
 /// スタッフが注文のときに聞いて入れる来店区分。
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum VisitType {
     New,
@@ -114,10 +114,18 @@ pub enum VisitType {
 }
 
 impl VisitType {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::New => "new",
             Self::Repeat => "repeat",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "new" => Some(Self::New),
+            "repeat" => Some(Self::Repeat),
+            _ => None,
         }
     }
 }
@@ -162,7 +170,7 @@ const GUEST_GENDERS: [&str; 2] = ["male", "female"];
 const GUEST_AGE_BANDS: [&str; 7] = ["child", "10s", "20s", "30s", "40s", "50s", "60plus"];
 const MAX_GUESTS: u32 = 99;
 
-fn validate_guest_counts(counts: &[GuestCount]) -> Result<(), ApiError> {
+pub(crate) fn validate_guest_counts(counts: &[GuestCount]) -> Result<(), ApiError> {
     let mut seen = std::collections::HashSet::new();
     let mut total = 0;
     for entry in counts {
@@ -291,7 +299,8 @@ pub struct OrderListResponse {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrderListQuery {
-    /// `open` (default) hides finished orders; `all` keeps them.
+    /// `open` (default) hides finished orders; `all` keeps them. `today` is
+    /// `open` plus the orders taken today that are already handed over.
     pub scope: Option<String>,
     /// RFC 3339. When present, only orders changed at or after this instant
     /// come back — including ones that have just closed, so the caller can
@@ -353,10 +362,18 @@ pub async fn place_order(
     } else {
         None
     };
+    // サインインしたスタッフの注文なら、メニューに公開していない商品も売れる。
+    let by_staff = request.channel == OrderChannel::Staff && request.fulfillment_method.is_some();
     let cart = state.field.create_cart(field, &request.session_id).await?;
     for item in &request.items {
+        let product_id = if by_staff {
+            crate::menu::cart_product_id(&state, field, &item.product_id).await?
+        } else {
+            item.product_id.clone()
+        };
         let line = CartLineInput {
-            product_id: &item.product_id,
+            product_id: &product_id,
+            counter: by_staff,
             quantity: item.quantity,
             variant_id: item.variant_id.as_deref(),
             option_ids: item.option_ids.as_deref(),
@@ -411,16 +428,12 @@ pub async fn place_order(
                 customer_id: selected_customer.as_ref().map(|(id, _)| id.as_str()),
                 // The route alone. The seat has its own column on Field now,
                 // so it is no longer folded in as `staff/table:12`.
-                sales_channel_detail: if request.channel == OrderChannel::Staff
-                    && request.fulfillment_method.is_some()
-                {
+                sales_channel_detail: if by_staff {
                     None
                 } else {
                     Some(request.channel.as_str())
                 },
-                order_entry_mode: (request.channel == OrderChannel::Staff
-                    && request.fulfillment_method.is_some())
-                .then_some("staff"),
+                order_entry_mode: by_staff.then_some("staff"),
                 fulfillment_method: request.fulfillment_method.unwrap_or_default().as_str(),
                 table_number: if request.channel != OrderChannel::Staff
                     || !matches!(request.fulfillment_method, Some(FulfillmentMethod::Pickup))
@@ -550,20 +563,44 @@ pub async fn list_orders(
         validate_cursor(cursor)?;
     }
 
-    let orders = state
-        .field
-        .list_orders(credentials.as_field(), ORDER_QUEUE_LIMIT, updated_after)
-        .await?;
+    let today = updated_after.is_none() && query.scope.as_deref() == Some("today");
+    let today_start = day_start_utc();
+    let orders = if today {
+        state
+            .field
+            .list_orders_since(credentials.as_field(), today_start)
+            .await?
+    } else {
+        state
+            .field
+            .list_orders(credentials.as_field(), ORDER_QUEUE_LIMIT, updated_after)
+            .await?
+    };
 
     // A delta read must carry closed orders so the caller can drop them.
     let include_closed = updated_after.is_some() || query.scope.as_deref() == Some("all");
     let mut orders: Vec<OrderResponse> = orders
         .into_iter()
-        .filter(|order| include_closed || !is_closed(&order.status))
+        .filter(|order| {
+            include_closed
+                || !is_closed(&order.status)
+                || (today && stays_on_todays_list(order, today_start))
+        })
         .map(into_order_response)
         .collect();
     crate::order_board::attach_positions(&state, credentials.as_field(), &mut orders).await;
     Ok(Json(OrderListResponse { orders }))
+}
+
+/// 今日（日本時間）の始まり。
+fn day_start_utc() -> chrono::DateTime<chrono::Utc> {
+    let midnight = crate::clock::business_date().and_time(chrono::NaiveTime::MIN);
+    (midnight - chrono::Duration::hours(9)).and_utc()
+}
+
+/// 終わったあとも今日の一覧に残す注文か。取り消した注文は残さない。
+fn stays_on_todays_list(order: &Order, today_start: chrono::DateTime<chrono::Utc>) -> bool {
+    order.status != "cancelled" && crate::field::placed_since(order, today_start)
 }
 
 pub async fn get_order(
@@ -782,6 +819,31 @@ mod tests {
             visit_type: None,
             store_id: None,
         }
+    }
+
+    #[test]
+    fn todays_list_keeps_what_was_handed_over_today() {
+        let order = |status: &str, created_at: &str| -> Order {
+            serde_json::from_value(serde_json::json!({
+                "id": "co_1", "status": status, "payment_status": "paid",
+                "customer_name": null, "sales_channel_detail": null,
+                "total_nanodollar": 0, "created_at": created_at,
+            }))
+            .unwrap()
+        };
+        let start = "2026-12-11T15:00:00Z".parse().unwrap();
+        assert!(stays_on_todays_list(
+            &order("picked_up", "2026-12-11T15:00:00+00:00"),
+            start
+        ));
+        assert!(!stays_on_todays_list(
+            &order("picked_up", "2026-12-11T14:59:59+00:00"),
+            start
+        ));
+        assert!(!stays_on_todays_list(
+            &order("cancelled", "2026-12-12T01:00:00+00:00"),
+            start
+        ));
     }
 
     #[test]

@@ -33,6 +33,7 @@ const CARTS_PATH: &str = "/v1/storekit/carts";
 const CHECKOUT_PATH: &str = "/v1/storekit/checkout_sessions";
 const ORDERS_PATH: &str = "/v1/storekit/orders";
 const MENU_ITEMS_PATH: &str = "/v1/order/products";
+const COUNTER_PRODUCTS_PATH: &str = "/v1/storekit/counter-products";
 const PRODUCT_CATEGORIES_PATH: &str = "/v1/order/product-categories";
 /// カテゴリを空にしたメニューの行き先。Field の REST はカテゴリの紐づけを
 /// 外せないので、お客さまの画面がまとめる見出しと同じ名前の分類へ付け替える。
@@ -320,6 +321,53 @@ impl FieldClient {
             )
             .await?;
         Ok(list.items)
+    }
+
+    /// 今日の注文と、`start` より前に受けてまだ終わっていない注文を探すための一覧。
+    /// 新しい順に、`start` より前の注文が出てくるページまで読む。
+    pub async fn list_orders_since(
+        &self,
+        credentials: FieldCredentials<'_>,
+        start: DateTime<Utc>,
+    ) -> Result<Vec<Order>, FieldError> {
+        let mut orders = Vec::new();
+        for offset in (0..1_000).step_by(100) {
+            let page: StoreKitList<Order> = self
+                .request(
+                    Method::GET,
+                    &format!("{ORDERS_PATH}?limit=100&offset={offset}"),
+                    credentials,
+                    None,
+                )
+                .await?;
+            let done = page.items.len() < 100
+                || page
+                    .items
+                    .last()
+                    .is_some_and(|order| !placed_since(order, start));
+            orders.extend(page.items);
+            if done {
+                break;
+            }
+        }
+        Ok(orders)
+    }
+
+    /// メニューに公開していない商品を、カートで使う ID（`pd_…`）にする。
+    pub async fn prepare_counter_product(
+        &self,
+        credentials: FieldCredentials<'_>,
+        item_id: &str,
+    ) -> Result<String, FieldError> {
+        let prepared: PreparedCounterProduct = self
+            .request(
+                Method::POST,
+                COUNTER_PRODUCTS_PATH,
+                credentials,
+                Some(json!({ "product_id": item_id })),
+            )
+            .await?;
+        Ok(prepared.storefront_product_id)
     }
 
     pub async fn all_counter_orders(
@@ -1117,6 +1165,8 @@ pub struct CartLineInput<'a> {
     pub variant_id: Option<&'a str>,
     pub option_ids: Option<&'a [String]>,
     pub note: Option<&'a str>,
+    /// スタッフの注文。お客さまのメニューに公開していない商品も入れられる。
+    pub counter: bool,
 }
 
 impl CartLineInput<'_> {
@@ -1135,6 +1185,9 @@ impl CartLineInput<'_> {
         }
         if let Some(note) = self.note {
             body.insert("note".to_owned(), json!(note));
+        }
+        if self.counter {
+            body.insert("counter".to_owned(), json!(true));
         }
         Value::Object(body)
     }
@@ -1246,6 +1299,11 @@ pub struct Order {
     pub items: Vec<OrderItem>,
 }
 
+/// 注文を `start` 以降に受けたか。時刻が読めない注文は受けたものとして扱う。
+pub(crate) fn placed_since(order: &Order, start: DateTime<Utc>) -> bool {
+    DateTime::parse_from_rfc3339(&order.created_at).map_or(true, |placed| placed >= start)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct OrderItem {
     /// 注文の品目の ID（`oi_…`）。品目ごとの「出した」に使う。
@@ -1307,6 +1365,11 @@ pub struct SelectionOption {
     pub price_delta_nanodollar: i64,
     #[serde(default)]
     pub sort_order: i32,
+}
+
+#[derive(Debug, Deserialize)]
+struct PreparedCounterProduct {
+    storefront_product_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1737,8 +1800,10 @@ mod tests {
             variant_id: Some("var_l"),
             option_ids: Some(&option_ids),
             note: Some("氷少なめ"),
+            counter: true,
         }
         .to_body();
+        assert_eq!(chosen["counter"], true);
         assert_eq!(chosen["variant_id"], "var_l");
         assert_eq!(chosen["option_ids"], json!(["opt_oat"]));
         assert_eq!(chosen["note"], "氷少なめ");

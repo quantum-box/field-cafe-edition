@@ -6,7 +6,8 @@
 //!   （desktop の OrderPad をスマホ向けに絞ったもの）。
 //! - 注文ボード：進行中の注文を 5 秒ごとに読み直し、ボタン 1 つで次の段階へ進める
 //!   （desktop の OrderQueue と同じ。開きっぱなしで使う）。
-//!   iPad では、どの画面でも左に進行中の注文を新しい順に並べ、押すと右に詳細を出す。
+//!   iPad では、どの画面でも左に今日の注文を新しい順に並べ、押すと右に詳細を出す。
+//!   お渡しまで終わった注文も、その日のうちは左に残す。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -54,6 +55,11 @@ pub(crate) fn button_style(color: u32, enabled: bool) -> Css {
     )
 }
 
+/// 白いカードでも、終わった注文のグレーのカードでも形が見えるボタン。下の色を少し濃くする。
+fn on_card_button_style() -> Css {
+    button_style(FILL, true).background_color(Color::rgba(120, 120, 128, 0.2))
+}
+
 pub(crate) fn button_text_style() -> Css {
     css!(
         color: Color::hex(0xFFFFFF),
@@ -71,10 +77,15 @@ struct MenuEntry {
     price: i64,
     category: String,
     orderable: bool,
+    /// メニューに公開していない商品の、注文の品目に残る ID。
+    sold_as: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct CartLine {
+    /// 選んだときの商品名。メニューを取り直して商品が消えても、何を選んだか分かるようにする。
+    #[serde(default)]
+    name: String,
     product_id: String,
     quantity: u32,
     unit_price: i64,
@@ -247,7 +258,7 @@ fn guest_row(gender: usize, guests: RwSignal<GuestTally>) -> Element {
         ) {
             Text(
                 value: GUEST_GENDERS[gender].1,
-                style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), width: px(32)),
+                style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), width: px(32), flex_shrink: 0.0),
             )
             ScrollView(
                 axis: ScrollAxis::Horizontal,
@@ -288,13 +299,81 @@ fn guest_row(gender: usize, guests: RwSignal<GuestTally>) -> Element {
     }
 }
 
+/// 来店区分と客層の入力。送信のダイアログと、確定したあとの入力で同じものを使う。
+#[component]
+fn visit_and_guests(visit: RwSignal<Option<&'static str>>, guests: RwSignal<GuestTally>) -> Element {
+    render! {
+        View(
+            style: css!(
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                gap: px(12),
+                flex_shrink: 0.0,
+            ),
+        ) {
+            // 来店区分。もう一度押すと「入力なし」に戻る。
+            View(
+                style: css!(
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    gap: px(8),
+                    flex_shrink: 0.0,
+                ),
+            ) {
+                Text(
+                    value: "来店",
+                    style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), width: px(32)),
+                )
+                View(
+                    style: computed(move || chip_style(visit.get() == Some(VISIT_TYPES[0].0))),
+                    on_tap: move |_| visit.update(|v| {
+                        *v = if *v == Some(VISIT_TYPES[0].0) { None } else { Some(VISIT_TYPES[0].0) };
+                    }),
+                ) {
+                    Text(
+                        value: VISIT_TYPES[0].1,
+                        style: computed(move || chip_text_style(visit.get() == Some(VISIT_TYPES[0].0))),
+                    )
+                }
+                View(
+                    style: computed(move || chip_style(visit.get() == Some(VISIT_TYPES[1].0))),
+                    on_tap: move |_| visit.update(|v| {
+                        *v = if *v == Some(VISIT_TYPES[1].0) { None } else { Some(VISIT_TYPES[1].0) };
+                    }),
+                ) {
+                    Text(
+                        value: VISIT_TYPES[1].1,
+                        style: computed(move || chip_text_style(visit.get() == Some(VISIT_TYPES[1].0))),
+                    )
+                }
+                View(style: css!(flex_grow: 1.0))
+                Show(when: move || guest_total(&guests.get()) > 0) {
+                    View(
+                        style: chip_style(false),
+                        on_tap: move |_| guests.set(GuestTally::default()),
+                    ) {
+                        Text(
+                            value: computed(move || format!("客層 {}名をクリア", guest_total(&guests.get()))),
+                            style: chip_text_style(false),
+                        )
+                    }
+                }
+            }
+            // 客層。年齢層を押すたびに 1 人増える。
+            { guest_row(0, guests) }
+            { guest_row(1, guests) }
+        }
+    }
+}
+
 /// 送信の前に見せる注文の中身。「商品名 × 個数」を 1 行ずつ、入れた順に並べる。
 /// お客さんに読み上げて確かめるので、多くても省略せずに全部出す
 /// （画面に収まらない分はスクロールで見る）。
-fn cart_summary(menu: &[MenuEntry], cart: &[CartLine]) -> String {
+fn cart_summary(cart: &[CartLine]) -> String {
     cart.iter()
         .map(|line| {
-            let name = menu.iter().find(|m| m.id == line.product_id).map_or("（不明な商品）", |m| m.name.as_str());
+            let name = &line.name;
             let quantity = line.quantity;
             if line.choice_names.is_empty() {
                 format!("{name} × {quantity}")
@@ -313,6 +392,9 @@ const SUMMARY_LINE_HEIGHT: f32 = 18.0;
 /// 来店区分と客層 2 行（32 × 3）、その間のすき間（12 × 6）。
 const DIALOG_FORM_HEIGHT: f32 = 18.0 + 44.0 * 2.0 + 32.0 * 3.0 + 12.0 * 6.0;
 
+/// 確定したあとの入力の高さ。入力欄 2 つ、来店区分と客層 2 行、その間のすき間（12 × 4）。
+const DETAILS_FORM_HEIGHT: f32 = 44.0 * 2.0 + 32.0 * 3.0 + 12.0 * 4.0;
+
 fn dialog_input_style() -> Css {
     css!(
         height: px(44),
@@ -326,9 +408,13 @@ fn dialog_input_style() -> Css {
 }
 
 /// 覚えておくときの鍵（API のパス）。メニュー管理の一覧は、メニューの画面と同じ鍵で共有する。
-const MENU_PATH: &str = "/v1/menu";
+/// 注文入力のメニュー。お客さまのメニューに公開していない商品（ドッグランの利用コースなど）も入る。
+const MENU_PATH: &str = "/v1/menu?scope=staff";
 const MENU_ITEMS_PATH: &str = "/v1/menu/items";
-const OPEN_ORDERS_PATH: &str = "/v1/orders";
+/// 進行中の注文と、今日お渡しまで終わった注文。
+const TODAY_ORDERS_PATH: &str = "/v1/orders?scope=today";
+/// 入力中の注文を覚えておく鍵（API のパスではない）。
+const DRAFT_KEY: &str = "#order-draft";
 
 /// カテゴリが分からない商品をまとめる見出し。
 const UNCATEGORISED: &str = "その他";
@@ -356,6 +442,7 @@ fn parse_menu(body: &Value) -> Vec<MenuEntry> {
                     .and_then(|id| categories.get(id).cloned())
                     .unwrap_or_default(),
                 orderable: item["orderable"].as_bool().unwrap_or(true),
+                sold_as: item["storefrontProductId"].as_str().map(str::to_owned),
             })
         })
         .collect()
@@ -370,7 +457,9 @@ fn with_categories(mut menu: Vec<MenuEntry>, admin: &[Value]) -> Vec<MenuEntry> 
         if entry.category.is_empty() {
             entry.category = admin
                 .iter()
-                .find(|item| item["storefrontProductId"].as_str() == Some(entry.id.as_str()))
+                .find(|item| {
+                    [&item["storefrontProductId"], &item["id"]].iter().any(|id| id.as_str() == Some(entry.id.as_str()))
+                })
                 .and_then(|item| item["category"].as_str())
                 .map(str::trim)
                 .filter(|name| !name.is_empty())
@@ -427,6 +516,13 @@ pub(crate) fn chip_text_style(selected: bool) -> Css {
     )
 }
 
+/// 必須の選択（HOT・ICE など）を先に並べる。任意の選択が多い商品で下に隠れると、
+/// 「追加」を押せない理由が画面から分からない。
+fn required_first(mut groups: Vec<ChoiceGroup>) -> Vec<ChoiceGroup> {
+    groups.sort_by_key(|group| group.minimum() == 0);
+    groups
+}
+
 #[component]
 fn option_picker(
     entry: MenuEntry,
@@ -449,6 +545,7 @@ fn option_picker(
             options: selections.variants,
         });
     }
+    let groups = required_first(groups);
     let selected = signal(vec![Vec::<String>::new(); groups.len()]);
     let groups = Arc::new(groups);
     let for_rows = groups.clone();
@@ -459,12 +556,14 @@ fn option_picker(
             choices.len() >= group.minimum()
         })
     }));
+    let title = entry.name.clone();
     let confirm = move || {
         if !complete.get_untracked() {
             return;
         }
         let ids = selected.get_untracked();
         let mut line = CartLine {
+            name: entry.name.clone(),
             product_id: entry.id.clone(),
             quantity: 1,
             unit_price: entry.price,
@@ -487,7 +586,6 @@ fn option_picker(
 
     #[cfg(target_os = "ios")]
     {
-        let title = entry.name.clone();
         let sections = computed(move || selected.with(|ids| {
             let sections: Vec<Value> = for_rows.iter().zip(ids).enumerate().map(|(index, (group, selected))| {
                 let title = if group.minimum() > 0 {
@@ -559,7 +657,7 @@ fn option_picker(
                 display: Display::Flex,
                 flex_direction: FlexDirection::Column,
             )) {
-                Text(value: entry.name, style: css!(color: hex(LABEL), font_size: px(20)))
+                Text(value: title, style: css!(color: hex(LABEL), font_size: px(20)))
                 ScrollView(style: css!(flex_shrink: 1.0, min_height: px(0))) {
                     View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(10))) {
                         ForEach(
@@ -621,26 +719,241 @@ fn option_picker(
     }
 }
 
+/// 端末に覚えておく、入力中の注文。
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Draft {
+    /// 入力を始めた日（日本時間）。次の日に、前の日の入力を出さないため。
+    date: String,
+    cart: Vec<CartLine>,
+    table: String,
+    memo: String,
+    visit: Option<String>,
+    guests: GuestTally,
+    /// 送信の返事を待っている間に書いたもの。
+    sending: bool,
+}
+
+impl Draft {
+    /// 覚えておいた入力のうち、今日のもの。
+    fn read(saved: Option<Value>, today: &str) -> Self {
+        saved
+            .and_then(|value| serde_json::from_value::<Draft>(value).ok())
+            .filter(|draft| draft.date == today)
+            .unwrap_or_default()
+    }
+}
+
+/// 入力中の注文。ほかの画面へ移っても消えないよう、注文入力の画面ではなくホームが持つ。
+/// アプリが閉じても残るよう、変わるたびに端末にも書く。
+#[derive(Clone, Copy)]
+pub struct Pad {
+    token: RwSignal<Option<String>>,
+    tenant: RwSignal<Option<Tenant>>,
+    cart: RwSignal<Vec<CartLine>>,
+    table: RwSignal<String>,
+    memo: RwSignal<String>,
+    /// 来店区分（新規／既存）と客層。どちらも任意で、ダイアログで入れる。
+    visit: RwSignal<Option<&'static str>>,
+    guests: RwSignal<GuestTally>,
+    /// 「決定」を押すと開く、テーブル番号とメモのダイアログ。
+    confirming: RwSignal<bool>,
+    busy: RwSignal<bool>,
+    error: RwSignal<String>,
+    /// 受け付けた注文の知らせ。
+    placed: RwSignal<String>,
+    /// 検索語と、絞り込むカテゴリ名（None は「すべて」）。
+    query: RwSignal<String>,
+    category: RwSignal<Option<String>>,
+    /// 今の入力がどの店のものか。読み出している間は None で、端末には書かない。
+    loaded_for: RwSignal<Option<Tenant>>,
+    /// 今の入力を始めた日。アプリを開いたまま日をまたいだとき、前の日の入力を出さないため。
+    started_on: RwSignal<String>,
+    /// 送信の持ち主（ホーム）。画面の下で始めると、返事を待つ間にほかの画面へ移ったとき
+    /// 送信の処理まで捨てられ、注文は入ったのに入力が残って二重に送れてしまう。
+    owner: Option<whisker::Owner>,
+}
+
+impl Pad {
+    /// ホームの中で 1 回だけ呼ぶ。
+    pub fn new(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> Self {
+        let pad = Self {
+            token,
+            tenant,
+            cart: signal(Vec::new()),
+            table: signal(String::new()),
+            memo: signal(String::new()),
+            visit: signal(None),
+            guests: signal(GuestTally::default()),
+            confirming: signal(false),
+            busy: signal(false),
+            error: signal(String::new()),
+            placed: signal(String::new()),
+            query: signal(String::new()),
+            category: signal(None),
+            loaded_for: signal(None),
+            started_on: signal(today_jst()),
+            owner: whisker::Owner::current(),
+        };
+        let was_empty = std::cell::Cell::new(true);
+        effect(move || {
+            let Some(current) = pad.loaded_for.get() else {
+                return;
+            };
+            let cart = pad.cart.get();
+            // 商品を足しはじめた日を覚える。途中で直しても、日付は進めない。
+            if was_empty.replace(cart.is_empty()) || cart.is_empty() {
+                pad.started_on.set(today_jst());
+            }
+            let draft = Draft {
+                date: pad.started_on.get_untracked(),
+                cart,
+                table: pad.table.get(),
+                memo: pad.memo.get(),
+                visit: pad.visit.get().map(str::to_owned),
+                guests: pad.guests.get(),
+                sending: pad.busy.get(),
+            };
+            if let Ok(value) = serde_json::to_value(draft) {
+                cache::put(&current, DRAFT_KEY, &value);
+            }
+        });
+        pad
+    }
+
+    /// 選んでいる店の入力を出す。同じ店の今日の入力が出ていれば何もしない。
+    fn open(self) {
+        let current = self.tenant.get_untracked();
+        let same = self.loaded_for.with_untracked(|loaded| {
+            loaded.as_ref().map(|tenant| &tenant.id) == current.as_ref().map(|tenant| &tenant.id)
+        });
+        let today = today_jst();
+        // 送っている途中の注文は、日をまたいでも返事が来るまで触らない。
+        if same && (self.busy.get_untracked() || self.started_on.with_untracked(|day| *day == today)) {
+            return;
+        }
+        self.loaded_for.set(None);
+        let saved = current.as_ref().and_then(|tenant| cache::get(tenant, DRAFT_KEY));
+        let draft = Draft::read(saved, &today);
+        self.error.set(if draft.sending && !draft.cart.is_empty() {
+            "送信中にアプリが閉じました。注文の一覧に出ていれば受け付け済みです。出ていなければ、もう一度送ってください。"
+                .to_owned()
+        } else {
+            String::new()
+        });
+        self.placed.set(String::new());
+        self.confirming.set(false);
+        self.query.set(String::new());
+        self.category.set(None);
+        self.visit.set(visit_value(draft.visit.as_deref()));
+        self.cart.set(draft.cart);
+        self.table.set(draft.table);
+        self.memo.set(draft.memo);
+        self.guests.set(draft.guests);
+        self.loaded_for.set(current);
+    }
+
+    fn clear(self) {
+        self.cart.set(Vec::new());
+        self.table.set(String::new());
+        self.memo.set(String::new());
+        self.visit.set(None);
+        self.guests.set(GuestTally::default());
+        self.confirming.set(false);
+    }
+
+    /// 注文を出す。送っている間にほかの画面へ移っても、最後まで終わる。
+    fn submit(self) {
+        let Pad { token, tenant, cart, table, memo, visit, guests, busy, error, placed, loaded_for, owner, .. } = self;
+        if busy.get_untracked() || cart.with_untracked(Vec::is_empty) {
+            return;
+        }
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        let body = order_body(
+            &session_id(),
+            &cart.get_untracked(),
+            &table.get_untracked(),
+            &memo.get_untracked(),
+            visit.get_untracked(),
+            &guests.get_untracked(),
+        );
+        busy.set(true);
+        error.set(String::new());
+        spawn_owned_by(owner, async move {
+            let tenant_id = current.id.clone();
+            let result = authed(token, move |access| api::place_order(access, &current, &body)).await;
+            busy.set(false);
+            // 待っている間に店を切り替えたら、切り替えた先の入力には触らない。
+            if loaded_for.with_untracked(|now| now.as_ref().map(|t| &t.id) != Some(&tenant_id)) {
+                return;
+            }
+            match result {
+                Ok(order) => {
+                    let number = order["orderNumber"].as_str().unwrap_or_default().to_owned();
+                    placed.set(format!("注文 {number} を受け付けました"));
+                    self.clear();
+                }
+                // 失敗したらダイアログは開いたままにして、そこにエラーを出す。
+                Err(message) => error.set(message),
+            }
+        });
+    }
+}
+
+/// 保存してある客層を、入力の形にする。
+fn guest_tally(counts: &Value) -> GuestTally {
+    let mut tally = GuestTally::default();
+    for entry in counts.as_array().into_iter().flatten() {
+        let gender = GUEST_GENDERS.iter().position(|gender| entry["gender"].as_str() == Some(gender.0));
+        let band = GUEST_AGE_BANDS.iter().position(|band| entry["ageBand"].as_str() == Some(band.0));
+        if let (Some(gender), Some(band)) = (gender, band) {
+            tally[gender][band] = entry["count"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or_default();
+        }
+    }
+    tally
+}
+
+/// 注文全体のメモ。全部の品目に同じメモが付いているときだけ返す。
+fn shared_memo(order: &Value) -> String {
+    let mut notes = order_items(order).map(|item| item["note"].as_str().unwrap_or_default());
+    let first = notes.next().unwrap_or_default();
+    if notes.all(|note| note == first) { first.to_owned() } else { String::new() }
+}
+
+/// 確定した注文に入れ直す本文（PUT /v1/orders/{id}/details）。`memo` は変えたときだけ渡す。
+fn details_body(table: &str, visit: Option<&str>, guests: &GuestTally, memo: Option<&str>) -> Value {
+    let table = table.trim();
+    let mut body = json!({
+        "tableNumber": if table.is_empty() { Value::Null } else { json!(table) },
+        "visitType": visit,
+        "guestCounts": guest_counts(guests),
+    });
+    if let Some(memo) = memo {
+        body["note"] = json!(memo.trim());
+    }
+    body
+}
+
+/// 来店区分の値。知らない値は「入力なし」にする。
+fn visit_value(value: Option<&str>) -> Option<&'static str> {
+    VISIT_TYPES.iter().map(|visit| visit.0).find(|known| Some(*known) == value)
+}
+
 #[component]
-pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> Element {
+pub fn order_pad(pad: Pad) -> Element {
+    let Pad { token, tenant, cart, table, memo, visit, guests, confirming, busy, error, placed, query, category, .. } = pad;
+    pad.open();
+    // 受け付けた知らせは、次に開いたときまで残さない。
+    on_cleanup(move || {
+        if !busy.get_untracked() {
+            placed.set(String::new());
+        }
+    });
     let menu = signal(Vec::<MenuEntry>::new());
     let loading = signal(true);
-    let error = signal(String::new());
-    let cart = signal(Vec::<CartLine>::new());
     let choosing = signal(None::<(MenuEntry, ProductSelections)>);
     let loading_choices = signal(false);
-    let table = signal(String::new());
-    let memo = signal(String::new());
-    // 来店区分（新規／既存）と客層。どちらも任意で、ダイアログで入れる。
-    let visit = signal(None::<&'static str>);
-    let guests = signal(GuestTally::default());
-    // 「決定」を押すと開く、テーブル番号とメモのダイアログ。
-    let confirming = signal(false);
-    let busy = signal(false);
-    let placed = signal(String::new());
-    let query = signal(String::new());
-    // 絞り込むカテゴリ名。None は「すべて」。
-    let category = signal(None::<String>);
     // 一覧を指でスクロールしはじめたら、検索欄のキーボードを閉じる
     // （開いたままだと一覧の下半分が隠れる）。
     let search_input = InputRef::new();
@@ -724,7 +1037,13 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
             loading_choices.set(false);
             match result {
                 Ok(selections) if selections.variants.is_empty() && selections.option_groups.is_empty() => {
-                    append(CartLine { product_id: entry.id, quantity: 1, unit_price: entry.price, ..CartLine::default() });
+                    append(CartLine {
+                        name: entry.name,
+                        product_id: entry.id,
+                        quantity: 1,
+                        unit_price: entry.price,
+                        ..CartLine::default()
+                    });
                 }
                 Ok(selections) => choosing.set(Some((entry, selections))),
                 Err(message) => error.set(message),
@@ -746,42 +1065,7 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
         .map(|line| line.unit_price * i64::from(line.quantity)).sum::<i64>()));
     let count = computed(move || cart.with(|lines| lines.iter().map(|line| line.quantity).sum::<u32>()));
 
-    let submit = move || {
-        if busy.get_untracked() || cart.with_untracked(Vec::is_empty) {
-            return;
-        }
-        let Some(current) = tenant.get_untracked() else {
-            return;
-        };
-        let body = order_body(
-            &session_id(),
-            &cart.get_untracked(),
-            &table.get_untracked(),
-            &memo.get_untracked(),
-            visit.get_untracked(),
-            &guests.get_untracked(),
-        );
-        busy.set(true);
-        error.set(String::new());
-        spawn_local(async move {
-            let result = authed(token, move |access| api::place_order(access, &current, &body)).await;
-            busy.set(false);
-            match result {
-                Ok(order) => {
-                    let number = order["orderNumber"].as_str().unwrap_or_default().to_owned();
-                    placed.set(format!("注文 {number} を受け付けました"));
-                    cart.set(Vec::new());
-                    table.set(String::new());
-                    memo.set(String::new());
-                    visit.set(None);
-                    guests.set(GuestTally::default());
-                    confirming.set(false);
-                }
-                // 失敗したらダイアログは開いたままにして、そこにエラーを出す。
-                Err(message) => error.set(message),
-            }
-        });
-    };
+    let submit = move || pad.submit();
 
     let open_dialog = move || {
         if loading_choices.get_untracked() || cart.with_untracked(Vec::is_empty) {
@@ -1213,7 +1497,7 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                                 ) {
                                     // 送る前に、選んだ品目と合計を確かめられるようにする。
                                     Text(
-                                        value: computed(move || menu.with(|menu| cart_summary(menu, &cart.get()))),
+                                        value: computed(move || cart.with(|cart| cart_summary(cart))),
                                         style: css!(color: hex(LABEL), font_size: px(15), flex_shrink: 0.0),
                                     )
                                     Text(
@@ -1242,58 +1526,7 @@ pub fn order_pad(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                                         on_submit: move |_| memo_input.blur(),
                                         style: dialog_input_style(),
                                     )
-                                    // 来店区分。もう一度押すと「入力なし」に戻る。
-                                    View(
-                                        style: css!(
-                                            display: Display::Flex,
-                                            flex_direction: FlexDirection::Row,
-                                            align_items: AlignItems::Center,
-                                            gap: px(8),
-                                            flex_shrink: 0.0,
-                                        ),
-                                    ) {
-                                        Text(
-                                            value: "来店",
-                                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), width: px(32)),
-                                        )
-                                        View(
-                                            style: computed(move || chip_style(visit.get() == Some(VISIT_TYPES[0].0))),
-                                            on_tap: move |_| visit.update(|v| {
-                                                *v = if *v == Some(VISIT_TYPES[0].0) { None } else { Some(VISIT_TYPES[0].0) };
-                                            }),
-                                        ) {
-                                            Text(
-                                                value: VISIT_TYPES[0].1,
-                                                style: computed(move || chip_text_style(visit.get() == Some(VISIT_TYPES[0].0))),
-                                            )
-                                        }
-                                        View(
-                                            style: computed(move || chip_style(visit.get() == Some(VISIT_TYPES[1].0))),
-                                            on_tap: move |_| visit.update(|v| {
-                                                *v = if *v == Some(VISIT_TYPES[1].0) { None } else { Some(VISIT_TYPES[1].0) };
-                                            }),
-                                        ) {
-                                            Text(
-                                                value: VISIT_TYPES[1].1,
-                                                style: computed(move || chip_text_style(visit.get() == Some(VISIT_TYPES[1].0))),
-                                            )
-                                        }
-                                        View(style: css!(flex_grow: 1.0))
-                                        Show(when: move || guest_total(&guests.get()) > 0) {
-                                            View(
-                                                style: chip_style(false),
-                                                on_tap: move |_| guests.set(GuestTally::default()),
-                                            ) {
-                                                Text(
-                                                    value: computed(move || format!("客層 {}名をクリア", guest_total(&guests.get()))),
-                                                    style: chip_text_style(false),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    // 客層。年齢層を押すたびに 1 人増える。
-                                    { guest_row(0, guests) }
-                                    { guest_row(1, guests) }
+                                    VisitAndGuests(visit: visit, guests: guests)
                                 }
                             }
                             Show(when: move || !error.get().is_empty()) {
@@ -1437,6 +1670,40 @@ fn spawn_owned_by(owner: Option<whisker::Owner>, task: impl std::future::Future<
     }
 }
 
+/// お渡しまで終わったか、取り消した注文。
+fn is_closed(order: &Value) -> bool {
+    matches!(order["status"].as_str(), Some("picked_up" | "delivered" | "cancelled" | "completed"))
+}
+
+/// 進行中の注文だけ。
+fn in_progress(orders: &[Value]) -> Vec<Value> {
+    orders.iter().filter(|order| !is_closed(order)).cloned().collect()
+}
+
+/// 今日（日本時間）受けた注文か。
+fn placed_today(order: &Value, today: &str) -> bool {
+    order["placedAt"]
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .is_some_and(|t| {
+            t.with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).unwrap()).format("%Y-%m-%d").to_string() == today
+        })
+}
+
+/// 段階を進めた応答を、一覧の注文に当てる。終わった注文も一覧に残す。応答に入らない
+/// 「出した」と客数は、次に読み直すまで前のものを使う。
+fn apply_advance(list: &mut [Value], mut order: Value) {
+    let Some(shown) = list.iter_mut().find(|o| o["orderId"] == order["orderId"]) else {
+        return;
+    };
+    for key in ["servedItemIds", "guestCount"] {
+        if !shown[key].is_null() {
+            order[key] = shown[key].clone();
+        }
+    }
+    *shown = order;
+}
+
 fn order_key(order: &Value) -> String {
     // 「出した」を付けるとすぐ出し直すよう、出した品目も鍵に入れる。
     format!(
@@ -1520,7 +1787,11 @@ fn item_groups(settings: &Value) -> Vec<ItemGroup> {
 
 /// 商品 ID ごとのカテゴリ名。
 fn product_categories(menu: &[MenuEntry]) -> HashMap<String, String> {
-    menu.iter().map(|entry| (entry.id.clone(), entry.category.clone())).collect()
+    menu.iter()
+        .flat_map(|entry| {
+            std::iter::once(&entry.id).chain(&entry.sold_as).map(|id| (id.clone(), entry.category.clone()))
+        })
+        .collect()
 }
 
 /// カードの 1 行。まとめの見出しか、品目。品目の行を押すと「出した」を切り替える。
@@ -1719,6 +1990,18 @@ pub struct Board {
     /// 送ったが、成立したか分からない訂正の本文。Some の間は数量を変えさせず、
     /// 同じ本文（同じ requestKey）で送り直す。
     edit_pending: RwSignal<Option<Value>>,
+    /// テーブル番号・来店・客層・メモを入れている注文（注文 ID, 見出し）。None なら閉じている。
+    detailing: RwSignal<Option<(String, String)>>,
+    detail_table: RwSignal<String>,
+    detail_memo: RwSignal<String>,
+    detail_visit: RwSignal<Option<&'static str>>,
+    detail_guests: RwSignal<GuestTally>,
+    /// 開いたときのメモ。変えていなければ送らない（品目ごとに違うメモを消さないため）。
+    detail_memo_before: RwSignal<String>,
+    /// 今の内容を読み終えたか。読み終えるまで保存させない（空で上書きしないため）。
+    detail_ready: RwSignal<bool>,
+    detail_busy: RwSignal<bool>,
+    detail_error: RwSignal<String>,
     /// 店の段階。読み終えるまでは、これまでの段階で出す。
     stages: RwSignal<Vec<BoardStage>>,
     /// 品目のまとめと、商品ごとのカテゴリ名。まとめが無い店は分けずに出す。
@@ -1754,6 +2037,15 @@ impl Board {
             edit_busy: signal(false),
             edit_error: signal(String::new()),
             edit_pending: signal(None),
+            detailing: signal(None),
+            detail_table: signal(String::new()),
+            detail_memo: signal(String::new()),
+            detail_visit: signal(None),
+            detail_guests: signal(GuestTally::default()),
+            detail_memo_before: signal(String::new()),
+            detail_ready: signal(false),
+            detail_busy: signal(false),
+            detail_error: signal(String::new()),
             stages: signal(default_board_stages()),
             groups: signal(Vec::new()),
             categories: signal(HashMap::new()),
@@ -1782,7 +2074,7 @@ impl Board {
         let tenant_id = current.id.clone();
         spawn_owned_by(owner, async move {
             let for_cache = current.clone();
-            let result = authed(token, move |access| api::fetch_open_orders(access, &current)).await;
+            let result = authed(token, move |access| api::fetch_todays_orders(access, &current)).await;
             loaded.set(true);
             match result {
                 Ok(list) => {
@@ -1803,7 +2095,7 @@ impl Board {
                     error.set(String::new());
                     // 5 秒ごとに読むので、変わったときだけ覚え直す。
                     if orders.with_untracked(|shown| *shown != list) {
-                        cache::put(&for_cache, OPEN_ORDERS_PATH, &Value::Array(list.clone()));
+                        cache::put(&for_cache, TODAY_ORDERS_PATH, &Value::Array(list.clone()));
                         orders.set(list);
                         self.load_today();
                     }
@@ -1898,23 +2190,11 @@ impl Board {
             busy.set(None);
             match result {
                 Ok(order) if order.is_object() => {
-                    orders.update(|list| {
-                        let closed = matches!(
-                            order["status"].as_str(),
-                            Some("picked_up" | "cancelled" | "completed")
-                        );
-                        if let Some(pos) = list.iter().position(|o| o["orderId"] == order["orderId"]) {
-                            if closed {
-                                list.remove(pos);
-                            } else {
-                                list[pos] = order.clone();
-                            }
-                        }
-                    });
+                    orders.update(|list| apply_advance(list, order));
                     // 次の取り直しは画面と同じ内容を返すので、ここで覚え直す。
                     // 覚え直さないと、次に開いたとき進める前の注文が出る。
                     orders.with_untracked(|list| {
-                        cache::put(&for_cache, OPEN_ORDERS_PATH, &Value::Array(list.clone()));
+                        cache::put(&for_cache, TODAY_ORDERS_PATH, &Value::Array(list.clone()));
                     });
                 }
                 Ok(_) => self.reload(),
@@ -1953,7 +2233,7 @@ impl Board {
                         }
                     });
                     orders.with_untracked(|list| {
-                        cache::put(&for_cache, OPEN_ORDERS_PATH, &Value::Array(list.clone()));
+                        cache::put(&for_cache, TODAY_ORDERS_PATH, &Value::Array(list.clone()));
                     });
                 }
                 Ok(_) => self.reload(),
@@ -2094,6 +2374,90 @@ impl Board {
         });
     }
 
+    /// 確定した注文の、テーブル番号・来店・客層・メモの入力を開く。
+    fn open_details(self, order_id: String, heading: String) {
+        let Board { token, tenant, orders, detailing, detail_ready, detail_error, detail_busy, owner, .. } = self;
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        if detail_busy.get_untracked() {
+            return;
+        }
+        let memo = orders.with_untracked(|list| {
+            list.iter().find(|o| o["orderId"].as_str() == Some(order_id.as_str())).map(shared_memo).unwrap_or_default()
+        });
+        self.detail_table.set(String::new());
+        self.detail_visit.set(None);
+        self.detail_guests.set(GuestTally::default());
+        self.detail_memo.set(memo.clone());
+        self.detail_memo_before.set(memo);
+        detail_ready.set(false);
+        detail_error.set(String::new());
+        detailing.set(Some((order_id.clone(), heading)));
+        spawn_owned_by(owner, async move {
+            let id = order_id.clone();
+            let result = authed(token, move |access| api::fetch_order_details(access, &current, &id)).await;
+            // 読んでいる間に閉じたり、別の注文を開いたりしていたら捨てる。
+            if detailing.get_untracked().map(|(open, _)| open) != Some(order_id) {
+                return;
+            }
+            match result {
+                Ok(details) => {
+                    self.detail_table.set(details["tableNumber"].as_str().unwrap_or_default().to_owned());
+                    self.detail_visit.set(visit_value(details["visitType"].as_str()));
+                    self.detail_guests.set(guest_tally(&details["guestCounts"]));
+                    detail_ready.set(true);
+                }
+                Err(message) => detail_error.set(message),
+            }
+        });
+    }
+
+    fn close_details(self) {
+        if !self.detail_busy.get_untracked() {
+            self.detailing.set(None);
+        }
+    }
+
+    fn save_details(self) {
+        let Board { token, tenant, orders, detailing, detail_ready, detail_busy, detail_error, owner, .. } = self;
+        let (Some(current), Some((order_id, _))) = (tenant.get_untracked(), detailing.get_untracked()) else {
+            return;
+        };
+        if detail_busy.get_untracked() || !detail_ready.get_untracked() {
+            return;
+        }
+        let memo = self.detail_memo.get_untracked();
+        let body = details_body(
+            &self.detail_table.get_untracked(),
+            self.detail_visit.get_untracked(),
+            &self.detail_guests.get_untracked(),
+            (memo != self.detail_memo_before.get_untracked()).then_some(memo.as_str()),
+        );
+        detail_busy.set(true);
+        detail_error.set(String::new());
+        spawn_owned_by(owner, async move {
+            let id = order_id.clone();
+            let result = authed(token, move |access| api::save_order_details(access, &current, &id, &body)).await;
+            detail_busy.set(false);
+            match result {
+                Ok(saved) => {
+                    // 読み直しを待たずに、席の番号をすぐ一覧へ出す。
+                    orders.update(|list| {
+                        if let Some(order) = list.iter_mut().find(|o| o["orderId"].as_str() == Some(order_id.as_str())) {
+                            order["tableNumber"] = saved["tableNumber"].clone();
+                        }
+                    });
+                    detailing.set(None);
+                    self.reload();
+                    self.load_today();
+                }
+                // 失敗したらダイアログは開いたままにして、そこにエラーを出す。
+                Err(message) => detail_error.set(message),
+            }
+        });
+    }
+
     /// 注文の今の段階（ID・名前・色）と、次へ進めるボタンの文字。
     fn step(self, order: &Value) -> Option<(String, String, u32, Option<String>)> {
         let stages = self.stages.get();
@@ -2135,7 +2499,10 @@ pub fn board_sync(board: Board) -> Element {
     // これまでどおり最初に取り直した分を「もとからあった注文」として数える。
     if !board.loaded.get_untracked() {
         if let Some(current) = board.tenant.get_untracked() {
-            if let Some(Value::Array(list)) = cache::get(&current, OPEN_ORDERS_PATH) {
+            if let Some(Value::Array(mut list)) = cache::get(&current, TODAY_ORDERS_PATH) {
+                // 前の日に終わった注文は出さない。
+                let today = today_jst();
+                list.retain(|order| !is_closed(order) || placed_today(order, &today));
                 board.orders.set(list);
                 board.loaded.set(true);
             }
@@ -2173,7 +2540,7 @@ pub fn board_sync(board: Board) -> Element {
 #[component]
 fn order_items_list(board: Board, order: Value, font: f32) -> Element {
     let Board { groups, categories, serving, .. } = board;
-    let can_serve = !matches!(order["status"].as_str(), Some("picked_up" | "cancelled" | "completed"));
+    let can_serve = !is_closed(&order);
     let order_id = signal(order["orderId"].as_str().unwrap_or_default().to_owned());
     let order = order.clone();
     let rows = computed(move || groups.with(|groups| categories.with(|categories| card_rows(&order, groups, categories))));
@@ -2337,6 +2704,7 @@ fn check_mark_style(size: f32) -> Css {
 fn order_actions(board: Board, order: Value) -> Element {
     let busy = board.busy;
     let amendable = can_amend(&order);
+    let cancelled = order["status"] == "cancelled";
     let heading = signal(order_heading(&order));
     let id_for_busy = order["orderId"].as_str().unwrap_or_default().to_owned();
     let id = signal(id_for_busy.clone());
@@ -2364,10 +2732,22 @@ fn order_actions(board: Board, order: Value) -> Element {
                     )
                 }
             }
+            // 席や客層は、確定したあと（お渡しのあとも）に入れ直せる。
+            Show(when: move || !cancelled) {
+                View(
+                    style: on_card_button_style(),
+                    on_tap: move |_| board.open_details(id.get_untracked(), heading.get_untracked()),
+                ) {
+                    Text(
+                        value: "テーブル番号・客層・メモを入力",
+                        style: css!(color: hex(LABEL), font_size: px(17)),
+                    )
+                }
+            }
             // 入れ間違いを直す。調理を始めたあとと入金後は Field が受けないので出さない。
             Show(when: move || amendable) {
                 View(
-                    style: button_style(FILL, true),
+                    style: on_card_button_style(),
                     on_tap: move |_| board.open_edit(id.get_untracked(), heading.get_untracked()),
                 ) {
                     Text(
@@ -2384,6 +2764,16 @@ fn order_actions(board: Board, order: Value) -> Element {
 #[component]
 pub fn order_board(board: Board) -> Element {
     let Board { orders, loaded, error, updated, .. } = board;
+    // 「お渡し済み」は、終わった今日の注文を見て、テーブル番号や客層をあとから入れるため。
+    let finished = signal(false);
+    let open = computed(move || orders.with(|list| in_progress(list)));
+    let shown = computed(move || {
+        if finished.get() {
+            newest_first(orders.with(|list| list.iter().filter(|order| is_closed(order)).cloned().collect()))
+        } else {
+            open.get()
+        }
+    });
     render! {
         View(style: screen_style()) {
             NavBar(
@@ -2395,7 +2785,7 @@ pub fn order_board(board: Board) -> Element {
             )
             Text(
                 value: computed(move || {
-                    format!("進行中 {}件 · 5秒ごとに自動更新 · {}", orders.get().len(), updated.get())
+                    format!("進行中 {}件 · 5秒ごとに自動更新 · {}", open.with(Vec::len), updated.get())
                 }),
                 style: css!(
                     color: hex(SECONDARY_LABEL),
@@ -2404,6 +2794,23 @@ pub fn order_board(board: Board) -> Element {
                     padding: (px(4), px(16), px(8), px(16)),
                 ),
             )
+            View(
+                style: css!(
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::Center,
+                    gap: px(8),
+                    padding: (px(0), px(16), px(8), px(16)),
+                    flex_shrink: 0.0,
+                ),
+            ) {
+                View(style: computed(move || chip_style(!finished.get())), on_tap: move |_| finished.set(false)) {
+                    Text(value: "進行中", style: computed(move || chip_text_style(!finished.get())))
+                }
+                View(style: computed(move || chip_style(finished.get())), on_tap: move |_| finished.set(true)) {
+                    Text(value: "今日のお渡し済み", style: computed(move || chip_text_style(finished.get())))
+                }
+            }
             Show(when: move || !error.get().is_empty()) {
                 ErrorNotice(message: computed(move || error.get()))
             }
@@ -2411,18 +2818,23 @@ pub fn order_board(board: Board) -> Element {
                 View(
                     style: scroll_content_style().gap(px(12)).padding((px(4), px(16))),
                 ) {
-                    Show(when: move || loaded.get() && orders.get().is_empty() && error.get().is_empty()) {
-                        Notice(message: "進行中の注文はありません")
+                    Show(when: move || loaded.get() && shown.with(Vec::is_empty) && error.get().is_empty()) {
+                        Show(when: move || !finished.get()) {
+                            Notice(message: "進行中の注文はありません")
+                        }
+                        Show(when: move || finished.get()) {
+                            Notice(message: "今日お渡しした注文はまだありません")
+                        }
                     }
                     ForEach(
-                        each: move || orders.get(),
+                        each: move || shown.get(),
                         key: order_key,
                         children: move |order: ReadSignal<Value>| {
                             let order = order.get_untracked();
                             let heading = order_heading(&order);
                             let for_color = order.clone();
                             let for_meta = order.clone();
-                            let done = all_served(&order);
+                            let done = is_closed(&order) || all_served(&order);
                             let time_and_total = time_and_total(&order);
                             render! {
                                 View(
@@ -2461,6 +2873,7 @@ pub fn order_board(board: Board) -> Element {
                 }
             }
             AmendDialog(board: board)
+            DetailsDialog(board: board)
         }
     }
 }
@@ -2560,7 +2973,8 @@ fn badge_style(size: f32) -> Css {
     .border(Border::new().width(px(2)).color(hex(LABEL)).style(BorderStyle::Solid))
 }
 
-/// iPad の左の一覧。どの画面を開いていても、進行中の注文が新しい順に見える。
+/// iPad の左の一覧。どの画面を開いていても、今日の注文が新しい順に見える。お渡しまで
+/// 終わった注文も、その日のうちはグレーにして同じ場所に残す。
 /// 押すと、右にその注文の詳細を出す。
 #[component]
 pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
@@ -2578,7 +2992,7 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                 ),
             ) {
                 Text(
-                    value: computed(move || format!("進行中 {}件", orders.with(Vec::len))),
+                    value: computed(move || format!("進行中 {}件", orders.with(|list| in_progress(list).len()))),
                     style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Numeric(600)),
                 )
             }
@@ -2590,7 +3004,7 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                     style: scroll_content_style().gap(px(10)).padding((px(4), px(12), px(24), px(12))),
                 ) {
                     Show(when: move || loaded.get() && orders.with(Vec::is_empty) && error.get().is_empty()) {
-                        Notice(message: "進行中の注文はありません")
+                        Notice(message: "今日の注文はまだありません")
                     }
                     ForEach(
                         each: move || newest_first(orders.get()),
@@ -2608,7 +3022,7 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                                 guests_suffix(&order),
                             );
                             let (lines, rest) = rail_lines(&order);
-                            let done = all_served(&order);
+                            let done = is_closed(&order) || all_served(&order);
                             let lines: Vec<(usize, String, bool)> =
                                 lines.into_iter().enumerate().map(|(i, (text, served))| (i, text, served)).collect();
                             let for_label = order.clone();
@@ -2634,6 +3048,7 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                                     on_tap: move |_| {
                                         // 訂正の途中で別の注文を開いたら、前の訂正は閉じる。
                                         board.close_edit();
+                                        board.close_details();
                                         selected.set(Some(id.get_untracked()));
                                         on_open.run(());
                                     },
@@ -2725,7 +3140,7 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
 #[component]
 fn order_stage(board: Board, order: Value, font: f32) -> Element {
     let for_color = order.clone();
-    let done = all_served(&order);
+    let done = is_closed(&order) || all_served(&order);
     let order = order.clone();
     render! {
         Text(
@@ -2744,8 +3159,8 @@ fn order_stage(board: Board, order: Value, font: f32) -> Element {
 #[component]
 pub fn order_detail(board: Board) -> Element {
     let Board { orders, selected, .. } = board;
-    // お渡しまで進めた注文は一覧から消えるので、ここも空に戻る。続けて押しても
-    // 別の注文を進めてしまわないよう、次の注文は自動では選ばない。
+    // お渡しまで進めた注文もそのまま出しておく。続けて押しても別の注文を進めて
+    // しまわないよう、次の注文は自動では選ばない。
     let shown = computed(move || {
         let id = selected.get();
         orders.with(|list| list.iter().find(|o| id.is_some() && o["orderId"].as_str() == id.as_deref()).cloned())
@@ -2822,6 +3237,7 @@ pub fn order_detail(board: Board) -> Element {
                 }
             }
             AmendDialog(board: board)
+            DetailsDialog(board: board)
         }
     }
 }
@@ -3044,6 +3460,154 @@ fn amend_dialog(board: Board) -> Element {
     }
 }
 
+/// 確定した注文に、テーブル番号・来店・客層・メモを入れるダイアログ。
+/// 入力欄は、注文を送るときのダイアログと同じ。
+#[component]
+fn details_dialog(board: Board) -> Element {
+    let Board { detailing, detail_table, detail_memo, detail_visit, detail_guests, detail_ready, detail_busy, detail_error, .. } =
+        board;
+    // ほかの画面へ移ったら閉じる。開いたままにすると、戻ったときに古い中身が出る。
+    on_cleanup(move || board.close_details());
+    let table_input = InputRef::new();
+    let memo_input = InputRef::new();
+    let keyboard = signal(0.0_f32);
+    let can_save = computed(move || detail_ready.get() && !detail_busy.get());
+    render! {
+        Show(when: move || detailing.get().is_some()) {
+            View(
+                style: css!(
+                    position: PositionKind::Absolute,
+                    top: px(0),
+                    bottom: px(0),
+                    left: px(0),
+                    right: px(0),
+                    background_color: Color::rgba(0, 0, 0, 0.4),
+                )
+                .z_index(20),
+                // 裏の一覧は触れないようにする。暗いところを押したらキーボードだけ閉じる。
+                on_tap_catch: move |_| {
+                    table_input.blur();
+                    memo_input.blur();
+                },
+            ) {
+                KeyboardObserver(on_change: move |height: f32| keyboard.set(height))
+                View(
+                    style: computed(move || {
+                        css!(
+                            position: PositionKind::Absolute,
+                            top: px(72),
+                            left: px(24),
+                            right: px(24),
+                            bottom: px(keyboard.get().max(0.0) + 12.0),
+                            display: Display::Flex,
+                            flex_direction: FlexDirection::Column,
+                        )
+                    }),
+                ) {
+                    View(
+                        style: css!(
+                            display: Display::Flex,
+                            flex_direction: FlexDirection::Column,
+                            gap: px(12),
+                            padding: (px(20), px(16), px(16), px(16)),
+                            border_radius: px(28),
+                            flex_shrink: 1.0,
+                        )
+                        .min_height(px(0)),
+                        on_tap_catch: |_| {},
+                    ) {
+                        Glass(
+                            corner_radius: 28.0_f32,
+                            style: css!(
+                                position: PositionKind::Absolute,
+                                top: px(0),
+                                bottom: px(0),
+                                left: px(0),
+                                right: px(0),
+                            ),
+                        )
+                        Text(
+                            value: computed(move || detailing.get().map(|(_, heading)| heading).unwrap_or_default()),
+                            style: css!(
+                                color: hex(LABEL),
+                                font_size: px(17),
+                                font_weight: FontWeight::Numeric(600),
+                                text_align: TextAlign::Center,
+                                flex_shrink: 0.0,
+                            ),
+                        )
+                        Show(when: move || !detail_ready.get() && detail_error.get().is_empty()) {
+                            Notice(message: "今の内容を読み込んでいます…")
+                        }
+                        Show(when: move || detail_ready.get()) {
+                            ScrollView(
+                                style: css!(height: px(DETAILS_FORM_HEIGHT), flex_shrink: 1.0).min_height(px(0)),
+                            ) {
+                                View(
+                                    style: css!(
+                                        display: Display::Flex,
+                                        flex_direction: FlexDirection::Column,
+                                        gap: px(12),
+                                    ),
+                                ) {
+                                    Input(
+                                        text: detail_table,
+                                        input_ref: table_input,
+                                        placeholder: "テーブル番号",
+                                        keyboard_type: KeyboardType::Number,
+                                        style: dialog_input_style(),
+                                    )
+                                    Input(
+                                        text: detail_memo,
+                                        input_ref: memo_input,
+                                        placeholder: "メモ（任意）",
+                                        max_length: MAX_MEMO_CHARS,
+                                        return_key: ReturnKey::Done,
+                                        on_submit: move |_| memo_input.blur(),
+                                        style: dialog_input_style(),
+                                    )
+                                    VisitAndGuests(visit: detail_visit, guests: detail_guests)
+                                }
+                            }
+                        }
+                        Show(when: move || !detail_error.get().is_empty()) {
+                            ErrorNotice(message: computed(move || detail_error.get()))
+                        }
+                        View(
+                            style: css!(
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Row,
+                                gap: px(12),
+                                flex_shrink: 0.0,
+                            ),
+                        ) {
+                            View(
+                                style: computed(move || {
+                                    button_style(FILL, !detail_busy.get()).flex_grow(1.0).flex_basis(px(0))
+                                }),
+                                on_tap: move |_| board.close_details(),
+                            ) {
+                                Text(value: "閉じる", style: css!(color: hex(LABEL), font_size: px(17)))
+                            }
+                            View(
+                                style: computed(move || {
+                                    button_style(TINT, can_save.get()).flex_grow(1.0).flex_basis(px(0))
+                                }),
+                                on_tap: move |_| board.save_details(),
+                            ) {
+                                Text(
+                                    value: computed(move || if detail_busy.get() { "保存中…" } else { "保存" }.to_owned()),
+                                    style: button_text_style(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -3124,7 +3688,7 @@ mod tests {
     use super::*;
 
     fn entry(id: &str, name: &str, category: &str) -> MenuEntry {
-        MenuEntry { id: id.to_owned(), name: name.to_owned(), price: 500, category: category.to_owned(), orderable: true }
+        MenuEntry { id: id.to_owned(), name: name.to_owned(), price: 500, category: category.to_owned(), orderable: true, sold_as: None }
     }
 
     fn menu() -> Vec<MenuEntry> {
@@ -3166,7 +3730,7 @@ mod tests {
     }
 
     fn test_line(id: &str, quantity: u32) -> CartLine {
-        CartLine { product_id: id.into(), quantity, ..CartLine::default() }
+        CartLine { name: id.into(), product_id: id.into(), quantity, ..CartLine::default() }
     }
 
     #[test]
@@ -3211,12 +3775,13 @@ mod tests {
         for temperature in ["HOT", "ICE", "HOT"] {
             add_cart_line(&mut cart, CartLine {
                 option_ids: vec![format!("opt_{temperature}")],
+                name: "抹茶ラテ".into(),
                 choice_names: vec![temperature.into()],
                 ..test_line("2", 1)
             });
         }
 
-        assert_eq!(cart_summary(&menu(), &cart), "抹茶ラテ（HOT） × 2\n抹茶ラテ（ICE） × 1");
+        assert_eq!(cart_summary(&cart), "抹茶ラテ（HOT） × 2\n抹茶ラテ（ICE） × 1");
         let body = order_body("s", &cart, "", "", None, &GuestTally::default());
         assert_eq!(body["items"], json!([
             { "productId": "2", "quantity": 2, "optionIds": ["opt_HOT"] },
@@ -3226,11 +3791,11 @@ mod tests {
 
     #[test]
     fn cart_summary_lists_every_item() {
-        let cart = vec![test_line("2", 2), test_line("3", 1)];
-        assert_eq!(cart_summary(&menu(), &cart), "抹茶ラテ × 2\nパンケーキ × 1");
+        let cart = vec![test_line("抹茶ラテ", 2), test_line("パンケーキ", 1)];
+        assert_eq!(cart_summary(&cart), "抹茶ラテ × 2\nパンケーキ × 1");
 
         let many: Vec<CartLine> = (0..7).map(|i| test_line(&format!("x{i}"), 1)).collect();
-        let summary = cart_summary(&menu(), &many);
+        let summary = cart_summary(&many);
         assert_eq!(summary.lines().count(), 7);
     }
 
@@ -3424,5 +3989,153 @@ mod tests {
             { "gender": "male", "ageBand": "child", "count": 1 },
             { "gender": "female", "ageBand": "30s", "count": 2 },
         ]));
+    }
+
+    #[test]
+    fn 入力中の注文は端末に残り次の日には出さない() {
+        let mut guests = GuestTally::default();
+        guests[1][3] = 2;
+        let draft = Draft {
+            date: "2026-12-12".into(),
+            cart: vec![CartLine { option_ids: vec!["opt_ICE".into()], ..test_line("p1", 2) }],
+            table: "5".into(),
+            memo: "氷少なめ".into(),
+            visit: Some("repeat".into()),
+            guests,
+            sending: false,
+        };
+        let saved = serde_json::to_value(&draft).unwrap();
+        assert_eq!(Draft::read(Some(saved.clone()), "2026-12-12"), draft);
+        assert_eq!(Draft::read(Some(saved), "2026-12-13"), Draft::default());
+        assert_eq!(Draft::read(Some(json!("壊れた中身")), "2026-12-12"), Draft::default());
+        assert_eq!(Draft::read(None, "2026-12-12"), Draft::default());
+        assert_eq!(visit_value(Some("repeat")), Some("repeat"));
+        assert_eq!(visit_value(Some("regular")), None);
+    }
+
+    #[test]
+    fn 注文入力の画面を閉じても入力中の注文は消えない() {
+        let runtime =
+            whisker::runtime::RuntimeContext::new(whisker::runtime::RuntimeWakeHandle::new(|| {}));
+        runtime.enter(|| {
+            let home = whisker::Owner::new(None);
+            let shop = Tenant {
+                id: "tn_draft_test".into(),
+                name: "店".into(),
+                environment: "sandbox".into(),
+                platform_id: "tn_p".into(),
+            };
+            let pad = home.with(|| Pad::new(signal(None), signal(Some(shop.clone()))));
+            let screen = whisker::Owner::new(Some(home));
+            screen.with(|| pad.open());
+            pad.cart.set(vec![test_line("p1", 2)]);
+            pad.table.set("5".into());
+            whisker::runtime::reactive::flush();
+            // ほかの画面へ移り、戻ってくる。
+            screen.dispose();
+            whisker::Owner::new(Some(home)).with(|| pad.open());
+            assert_eq!(pad.cart.get_untracked(), vec![test_line("p1", 2)]);
+            // ホームごと作り直されても（明るい・暗い表示の切り替えなど）、端末から読み直す。
+            home.dispose();
+            let next = whisker::Owner::new(None);
+            let pad = next.with(|| Pad::new(signal(None), signal(Some(shop.clone()))));
+            next.with(|| pad.open());
+            assert_eq!(pad.cart.get_untracked(), vec![test_line("p1", 2)]);
+            assert_eq!(pad.table.get_untracked(), "5");
+            // アプリを開いたまま日をまたいだら、直していても前の日の入力は出さない。
+            whisker::runtime::reactive::flush();
+            pad.started_on.set("2000-01-01".into());
+            pad.table.set("6".into());
+            whisker::runtime::reactive::flush();
+            next.with(|| pad.open());
+            whisker::runtime::reactive::flush();
+            assert!(pad.cart.get_untracked().is_empty());
+            assert_eq!(pad.table.get_untracked(), "");
+            assert_eq!(pad.started_on.get_untracked(), today_jst());
+            // 送り終えたら、次に開いても空。
+            pad.cart.set(vec![test_line("p1", 1)]);
+            pad.clear();
+            whisker::runtime::reactive::flush();
+            assert!(Draft::read(cache::get(&shop, DRAFT_KEY), &today_jst()).cart.is_empty());
+            next.dispose();
+        });
+    }
+
+    #[test]
+    fn お渡しまで進めても今日の一覧に残す() {
+        let mut list = vec![
+            json!({ "orderId": "a", "status": "ready", "servedItemIds": ["oi_1"], "guestCount": 3 }),
+            json!({ "orderId": "b", "status": "placed" }),
+        ];
+        apply_advance(&mut list, json!({ "orderId": "a", "status": "picked_up", "servedItemIds": [] }));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["status"], "picked_up");
+        assert_eq!(list[0]["servedItemIds"], json!(["oi_1"]));
+        assert_eq!(list[0]["guestCount"], 3);
+        assert_eq!(in_progress(&list).len(), 1);
+    }
+
+    #[test]
+    fn 今日の注文かは日本時間で見る() {
+        let order = |at: &str| json!({ "placedAt": at });
+        assert!(placed_today(&order("2026-12-11T15:00:00+00:00"), "2026-12-12"));
+        assert!(!placed_today(&order("2026-12-11T14:59:59+00:00"), "2026-12-12"));
+        assert!(!placed_today(&json!({}), "2026-12-12"));
+    }
+
+    #[test]
+    fn 確定したあとの入力は読んだ内容をそのまま返せる() {
+        let counts = json!([
+            { "gender": "male", "ageBand": "30s", "count": 2 },
+            { "gender": "female", "ageBand": "child", "count": 1 },
+        ]);
+        let tally = guest_tally(&counts);
+        assert_eq!(guest_total(&tally), 3);
+        let body = details_body(" 5 ", Some("new"), &tally, None);
+        assert_eq!(body["tableNumber"], "5");
+        assert_eq!(body["visitType"], "new");
+        assert_eq!(body["guestCounts"], counts);
+        // メモを変えていなければ送らない。消したときは空で送る。
+        assert!(body.get("note").is_none());
+        let body = details_body("", None, &GuestTally::default(), Some(" "));
+        assert!(body["tableNumber"].is_null());
+        assert!(body["visitType"].is_null());
+        assert_eq!(body["note"], "");
+    }
+
+    #[test]
+    fn メモは全部の品目で同じときだけ出す() {
+        let order = |notes: [Value; 2]| json!({ "items": notes.map(|note| json!({ "name": "ラテ", "note": note })) });
+        assert_eq!(shared_memo(&order([json!("氷少なめ"), json!("氷少なめ")])), "氷少なめ");
+        assert_eq!(shared_memo(&order([json!("氷少なめ"), Value::Null])), "");
+        assert_eq!(shared_memo(&order([Value::Null, Value::Null])), "");
+    }
+
+    #[test]
+    fn 公開していない商品もカテゴリを引ける() {
+        let menu = parse_menu(&json!({
+            "categories": [{ "id": "cat_run", "name": "ドッグラン" }],
+            "items": [{ "id": "prod_day", "name": "一日利用コース", "price": 1600, "categoryId": "cat_run",
+                        "orderable": true, "storefrontProductId": "pd_day" }],
+        }));
+        let categories = product_categories(&menu);
+        assert_eq!(categories["prod_day"], "ドッグラン");
+        assert_eq!(categories["pd_day"], "ドッグラン");
+    }
+
+    #[test]
+    fn 必須の選択は任意の選択より先に並べる() {
+        let group = |name: &str, required: bool| ChoiceGroup {
+            id: name.into(),
+            name: name.into(),
+            selection_type: if required { "single" } else { "multiple" }.into(),
+            required,
+            min_select: usize::from(required),
+            max_select: 1,
+            options: Vec::new(),
+        };
+        let sorted = required_first(vec![group("カスタマイズ", false), group("サイズ", true), group("温度", true)]);
+        let names: Vec<_> = sorted.iter().map(|group| group.name.as_str()).collect();
+        assert_eq!(names, ["サイズ", "温度", "カスタマイズ"]);
     }
 }
