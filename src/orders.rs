@@ -260,6 +260,9 @@ pub struct OrderResponse {
     /// 注文ボードで「出した」にした品目の ID（Field の記録）。
     #[serde(default)]
     pub served_item_ids: Vec<String>,
+    /// 客数。注文のときに人数を入れなかった注文と、古い Field では無い。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_count: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -756,6 +759,7 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
             .collect(),
         board_stage_id: None,
         served_item_ids: Vec::new(),
+        guest_count: None,
     }
 }
 

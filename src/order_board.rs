@@ -171,6 +171,9 @@ struct FieldPositions {
     /// 古い Field は返さない。
     #[serde(default)]
     served: BTreeMap<String, Vec<String>>,
+    /// 古い Field は返さない。
+    #[serde(default)]
+    guests: BTreeMap<String, u32>,
 }
 
 /// 注文ごとに、Field に記録した段階を付ける。読めなくても注文ボードは止めない
@@ -204,6 +207,7 @@ pub(crate) async fn attach_positions(
             .get(&order.order_id)
             .cloned()
             .unwrap_or_default();
+        order.guest_count = found.guests.get(&order.order_id).copied();
     }
 }
 
@@ -227,11 +231,13 @@ mod tests {
         let old: FieldPositions =
             serde_json::from_value(json!({ "positions": { "co_1": "cooking" } })).unwrap();
         assert!(old.served.is_empty());
+        assert!(old.guests.is_empty());
         let new: FieldPositions = serde_json::from_value(json!({
-            "positions": {}, "served": { "co_1": ["oi_1"] }
+            "positions": {}, "served": { "co_1": ["oi_1"] }, "guests": { "co_1": 3 }
         }))
         .unwrap();
         assert_eq!(new.served["co_1"], ["oi_1"]);
+        assert_eq!(new.guests["co_1"], 3);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //!   （desktop の OrderPad をスマホ向けに絞ったもの）。
 //! - 注文ボード：進行中の注文を 5 秒ごとに読み直し、ボタン 1 つで次の段階へ進める
 //!   （desktop の OrderQueue と同じ。開きっぱなしで使う）。
+//!   iPad では、どの画面でも左に進行中の注文を新しい順に並べ、押すと右に詳細を出す。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1690,50 +1691,96 @@ fn now_jst() -> String {
     format!("{:02}:{:02}:{:02} 更新", day / 3600, day % 3600 / 60, day % 60)
 }
 
-#[component]
-pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> Element {
-    let orders = signal(Vec::<Value>::new());
-    let loaded = signal(false);
-    let error = signal(String::new());
-    let updated = signal(String::new());
-    let busy = signal(None::<String>);
-    // これまでに読んだ注文（店舗ごと）。最初に読んだ分は、もとからあった注文として鳴らさない。
-    let seen = signal(None::<(String, HashSet<String>)>);
-    // 新しい注文が入るたびに 1 増やす。増えると通知音が鳴る。
-    let chime = signal(0u32);
-    // 訂正中の注文（注文 ID, 見出し）。None ならダイアログは閉じている。
-    let editing = signal(None::<(String, String)>);
-    let edit_lines = signal(Vec::<AmendLine>::new());
-    let edit_version = signal(None::<u64>);
-    let edit_busy = signal(false);
-    let edit_error = signal(String::new());
-    // 送ったが、成立したか分からない訂正の本文。Some の間は数量を変えさせず、
-    // 同じ本文（同じ requestKey）で送り直す。
-    let edit_pending = signal(None::<Value>);
+/// 進行中の注文と、その操作（進める・出した・数量の訂正）。
+///
+/// iPad では左の一覧と右の詳細が同じ注文を見るので、画面ではなくホームが 1 つ持って配る。
+#[derive(Clone, Copy)]
+pub struct Board {
+    token: RwSignal<Option<String>>,
+    tenant: RwSignal<Option<Tenant>>,
+    orders: RwSignal<Vec<Value>>,
+    loaded: RwSignal<bool>,
+    error: RwSignal<String>,
+    updated: RwSignal<String>,
+    /// 段階を進めている最中の注文 ID。
+    busy: RwSignal<Option<String>>,
+    /// 「出した」を送っている最中の品目 ID。
+    serving: RwSignal<Option<String>>,
+    /// これまでに読んだ注文（店舗ごと）。最初に読んだ分は、もとからあった注文として鳴らさない。
+    seen: RwSignal<Option<(String, HashSet<String>)>>,
+    /// 新しい注文が入るたびに 1 増やす。増えると通知音が鳴る。
+    chime: RwSignal<u32>,
+    /// 訂正中の注文（注文 ID, 見出し）。None ならダイアログは閉じている。
+    editing: RwSignal<Option<(String, String)>>,
+    edit_lines: RwSignal<Vec<AmendLine>>,
+    edit_version: RwSignal<Option<u64>>,
+    edit_busy: RwSignal<bool>,
+    edit_error: RwSignal<String>,
+    /// 送ったが、成立したか分からない訂正の本文。Some の間は数量を変えさせず、
+    /// 同じ本文（同じ requestKey）で送り直す。
+    edit_pending: RwSignal<Option<Value>>,
+    /// 店の段階。読み終えるまでは、これまでの段階で出す。
+    stages: RwSignal<Vec<BoardStage>>,
+    /// 品目のまとめと、商品ごとのカテゴリ名。まとめが無い店は分けずに出す。
+    groups: RwSignal<Vec<ItemGroup>>,
+    categories: RwSignal<HashMap<String, String>>,
+    /// iPad で右に詳細を出している注文の ID。
+    selected: RwSignal<Option<String>>,
+    /// 今日の件数・客数・金額。読めないとき（古い Field など）は None で、出さない。
+    today: RwSignal<Option<DayTotals>>,
+    /// 送信の持ち主（ホーム）。カードの中で始めると、5 秒ごとの読み直しで更新時刻が
+    /// 変わってカードが作り直されたとき、送信の処理まで一緒に捨てられて
+    /// 「送信中…」が消えなくなる。
+    owner: Option<whisker::Owner>,
+}
 
-    // 店の段階。読み終えるまでは、これまでの段階で出す。
-    let stages = signal(default_board_stages());
-    // 品目のまとめと、商品ごとのカテゴリ名。まとめが無い店は分けずに出す。
-    let groups = signal(Vec::<ItemGroup>::new());
-    let categories = signal(HashMap::<String, String>::new());
-    // 注文を進める送信の持ち主（この画面）。カードの中で始めると、5 秒ごとの読み直しで
-    // 更新時刻が変わってカードが作り直されたとき、送信の処理まで一緒に捨てられて
-    // 「送信中…」が消えなくなる。画面を閉じるまでは続ける。
-    let owner = whisker::Owner::current();
-
-    // 画面を閉じたら読み直しをやめる。
-    let alive = Arc::new(AtomicBool::new(true));
-    {
-        let alive = alive.clone();
-        on_cleanup(move || alive.store(false, Ordering::Relaxed));
+impl Board {
+    /// ホームの中で 1 回だけ呼ぶ。読み直しは `BoardSync` を置いている間だけ動く。
+    pub fn new(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> Self {
+        Self {
+            token,
+            tenant,
+            orders: signal(Vec::new()),
+            loaded: signal(false),
+            error: signal(String::new()),
+            updated: signal(String::new()),
+            busy: signal(None),
+            serving: signal(None),
+            seen: signal(None),
+            chime: signal(0),
+            editing: signal(None),
+            edit_lines: signal(Vec::new()),
+            edit_version: signal(None),
+            edit_busy: signal(false),
+            edit_error: signal(String::new()),
+            edit_pending: signal(None),
+            stages: signal(default_board_stages()),
+            groups: signal(Vec::new()),
+            categories: signal(HashMap::new()),
+            selected: signal(None),
+            today: signal(None),
+            owner: whisker::Owner::current(),
+        }
     }
 
-    let reload = move || {
+    fn edit_changed(self) -> bool {
+        self.edit_lines.get().iter().any(|line| line.quantity != line.original)
+    }
+
+    /// 全部を 0 にしたら、数量の訂正ではなく注文の取り消しになる。
+    fn edit_cancels(self) -> bool {
+        let lines = self.edit_lines.get();
+        !lines.is_empty() && lines.iter().all(|line| line.quantity == 0)
+    }
+
+    /// 進行中の注文を読み直す。
+    fn reload(self) {
+        let Board { token, tenant, orders, loaded, error, updated, seen, chime, owner, .. } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
         let tenant_id = current.id.clone();
-        spawn_local(async move {
+        spawn_owned_by(owner, async move {
             let for_cache = current.clone();
             let result = authed(token, move |access| api::fetch_open_orders(access, &current)).await;
             loaded.set(true);
@@ -1758,29 +1805,42 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                     if orders.with_untracked(|shown| *shown != list) {
                         cache::put(&for_cache, OPEN_ORDERS_PATH, &Value::Array(list.clone()));
                         orders.set(list);
+                        self.load_today();
                     }
                     updated.set(now_jst());
                 }
                 Err(message) => error.set(message),
             }
         });
-    };
-
-    // 前に読んだ注文があれば、取り直しを待たずにすぐ出す。新しい注文の通知音は、
-    // これまでどおり最初に取り直した分を「もとからあった注文」として数える。
-    if let Some(current) = tenant.get_untracked() {
-        if let Some(Value::Array(list)) = cache::get(&current, OPEN_ORDERS_PATH) {
-            orders.set(list);
-            loaded.set(true);
-        }
     }
-    reload();
-    // 店の段階を読む。読めなければこれまでの段階のまま出す（注文は進められる）。
-    let load_stages = move || {
+
+    /// 今日の集計を読む。読めなければ前の数字のまま出す。
+    fn load_today(self) {
+        let Board { token, tenant, today, owner, .. } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
-        spawn_local(async move {
+        let tenant_id = current.id.clone();
+        spawn_owned_by(owner, async move {
+            let date = today_jst();
+            let result = authed(token, move |access| api::fetch_day(access, &current, &date)).await;
+            // 待っている間に店を切り替えたら、前の店の数字は出さない。
+            if tenant.with_untracked(|now| now.as_ref().map(|t| &t.id) != Some(&tenant_id)) {
+                return;
+            }
+            if let Ok(day) = result {
+                today.set(day_totals(&day));
+            }
+        });
+    }
+
+    /// 店の段階を読む。読めなければこれまでの段階のまま出す（注文は進められる）。
+    fn load_stages(self) {
+        let Board { token, tenant, stages, groups, categories, owner, .. } = self;
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        spawn_owned_by(owner, async move {
             let for_board = current.clone();
             let Ok(settings) = authed(token, move |access| api::fetch_order_board(access, &for_board)).await else {
                 return;
@@ -1818,22 +1878,11 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                 categories.set(product_categories(&menu));
             }
         });
-    };
-    load_stages();
-    {
-        let alive = alive.clone();
-        spawn_local(async move {
-            loop {
-                let _ = run_blocking(|| std::thread::sleep(POLL_INTERVAL)).await;
-                if !alive.load(Ordering::Relaxed) {
-                    break;
-                }
-                reload();
-            }
-        });
     }
 
-    let advance = move |order_id: String, from_stage_id: String| {
+    /// 注文を次の段階へ進める。
+    fn advance(self, order_id: String, from_stage_id: String) {
+        let Board { token, tenant, orders, error, busy, owner, .. } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
@@ -1868,21 +1917,21 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                         cache::put(&for_cache, OPEN_ORDERS_PATH, &Value::Array(list.clone()));
                     });
                 }
-                Ok(_) => reload(),
+                Ok(_) => self.reload(),
                 Err(message) => {
                     // 段階の設定が変わった・ほかの端末が進めたなどで断られた。読み直す。
                     error.set(message);
-                    load_stages();
-                    reload();
+                    self.load_stages();
+                    self.reload();
                 }
             }
         };
         spawn_owned_by(owner, run);
-    };
+    }
 
-    // 品目 1 つの「出した」を切り替える。
-    let serving = signal(None::<String>);
-    let toggle_served = move |order_id: String, item_id: String, served: bool| {
+    /// 品目 1 つの「出した」を付ける・外す。
+    fn toggle_served(self, order_id: String, item_id: String, served: bool) {
+        let Board { token, tenant, orders, error, serving, owner, .. } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
@@ -1907,17 +1956,19 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                         cache::put(&for_cache, OPEN_ORDERS_PATH, &Value::Array(list.clone()));
                     });
                 }
-                Ok(_) => reload(),
+                Ok(_) => self.reload(),
                 Err(message) => {
                     error.set(message);
-                    reload();
+                    self.reload();
                 }
             }
         };
         spawn_owned_by(owner, run);
-    };
+    }
 
-    let open_edit = move |order_id: String, heading: String| {
+    /// 数量の訂正ダイアログを開く。
+    fn open_edit(self, order_id: String, heading: String) {
+        let Board { token, tenant, editing, edit_lines, edit_version, edit_error, edit_pending, owner, .. } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
@@ -1926,7 +1977,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         edit_pending.set(None);
         edit_error.set(String::new());
         editing.set(Some((order_id.clone(), heading)));
-        spawn_local(async move {
+        spawn_owned_by(owner, async move {
             let id = order_id.clone();
             let result = authed(token, move |access| api::fetch_counter_order(access, &current, &id)).await;
             // 読んでいる間に閉じたり、別の注文を開いたりしていたら捨てる。
@@ -1944,13 +1995,17 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                 Err(message) => edit_error.set(message),
             }
         });
-    };
-    let close_edit = move || {
+    }
+
+    fn close_edit(self) {
+        let Board { editing, edit_busy, .. } = self;
         if !edit_busy.get_untracked() {
             editing.set(None);
         }
-    };
-    let step_line = move |item_id: String, up: bool| {
+    }
+
+    fn step_line(self, item_id: String, up: bool) {
+        let Board { edit_lines, edit_busy, edit_pending, .. } = self;
         if edit_busy.get_untracked() || edit_pending.with_untracked(Option::is_some) {
             return;
         }
@@ -1963,32 +2018,28 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                 };
             }
         });
-    };
-    let edit_changed = computed(move || edit_lines.get().iter().any(|line| line.quantity != line.original));
-    // 全部を 0 にしたら、数量の訂正ではなく注文の取り消しになる。
-    let edit_cancels = computed(move || {
-        let lines = edit_lines.get();
-        !lines.is_empty() && lines.iter().all(|line| line.quantity == 0)
-    });
-    let save_edit = move || {
+    }
+
+    fn save_edit(self) {
+        let Board { token, tenant, orders, editing, edit_lines, edit_version, edit_busy, edit_error, edit_pending, owner, .. } = self;
         let (Some(current), Some((order_id, _)), Some(version)) =
             (tenant.get_untracked(), editing.get_untracked(), edit_version.get_untracked())
         else {
             return;
         };
-        if edit_busy.get_untracked() || !edit_changed.get_untracked() {
+        if edit_busy.get_untracked() || !self.edit_changed() {
             return;
         }
         let body = match edit_pending.get_untracked() {
             // 結果が分からないままの訂正は、同じ本文をそのまま送り直す。
             Some(body) => body,
             None => {
-                if edit_cancels.get_untracked() {
+                if self.edit_cancels() {
                     // 取り消しもダイアログを開いたまま送る。先に閉じると、ダイアログと一緒に
                     // この送信の処理まで捨てられ、ボタンが「送信中…」のまま戻らない。
                     edit_busy.set(true);
                     edit_error.set(String::new());
-                    spawn_local(async move {
+                    spawn_owned_by(owner, async move {
                         let id = order_id.clone();
                         let result = authed(token, move |access| {
                             api::advance_order(access, &current, &id, "cancel")
@@ -1999,7 +2050,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                             Ok(_) => {
                                 orders.update(|list| list.retain(|o| o["orderId"] != order_id.as_str()));
                                 editing.set(None);
-                                reload();
+                                self.reload();
                             }
                             Err(message) => edit_error.set(message),
                         }
@@ -2016,7 +2067,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
         edit_pending.set(Some(body.clone()));
         edit_busy.set(true);
         edit_error.set(String::new());
-        spawn_local(async move {
+        spawn_owned_by(owner, async move {
             let result =
                 authed(token, move |access| api::amend_order(access, &current, &order_id, &body)).await;
             edit_busy.set(false);
@@ -2024,7 +2075,7 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                 Ok(Ok(_)) => {
                     edit_pending.set(None);
                     editing.set(None);
-                    reload();
+                    self.reload();
                 }
                 // 失敗したらダイアログは開いたままにして、そこにエラーを出す。
                 Ok(Err(failure)) => {
@@ -2041,8 +2092,298 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                 }
             }
         });
-    };
+    }
 
+    /// 注文の今の段階（ID・名前・色）と、次へ進めるボタンの文字。
+    fn step(self, order: &Value) -> Option<(String, String, u32, Option<String>)> {
+        let stages = self.stages.get();
+        board_step(&stages, order).map(|(current, next)| {
+            (
+                current.id.clone(),
+                current.label.clone(),
+                stage_color(&current.status),
+                next.map(|n| format!("「{}」にする", n.label)),
+            )
+        })
+    }
+
+    /// 今の段階の名前。段階にあたらない状態なら、状態の呼び方。
+    fn stage_label(self, order: &Value) -> String {
+        self.step(order)
+            .map(|(_, label, _, _)| label)
+            .unwrap_or_else(|| features::status_label(order["status"].as_str().unwrap_or_default()))
+    }
+
+    fn stage_color(self, order: &Value) -> u32 {
+        self.step(order).map_or(TINT, |(_, _, color, _)| color)
+    }
+}
+
+/// 進行中の注文を 5 秒ごとに読み直し、新しい注文が入ったら音で知らせる。
+/// 見た目は無い。注文の一覧を出している間だけ置く。
+#[component]
+pub fn board_sync(board: Board) -> Element {
+    // 置いていない間に入った注文は、次に置いたとき「もとからあった注文」として数える。
+    board.seen.set(None);
+    // 画面を閉じたら読み直しをやめる。
+    let alive = Arc::new(AtomicBool::new(true));
+    {
+        let alive = alive.clone();
+        on_cleanup(move || alive.store(false, Ordering::Relaxed));
+    }
+    // 前に読んだ注文があれば、取り直しを待たずにすぐ出す。新しい注文の通知音は、
+    // これまでどおり最初に取り直した分を「もとからあった注文」として数える。
+    if !board.loaded.get_untracked() {
+        if let Some(current) = board.tenant.get_untracked() {
+            if let Some(Value::Array(list)) = cache::get(&current, OPEN_ORDERS_PATH) {
+                board.orders.set(list);
+                board.loaded.set(true);
+            }
+        }
+    }
+    board.reload();
+    board.load_stages();
+    board.load_today();
+    spawn_local(async move {
+        let mut polls = 0_u32;
+        loop {
+            let _ = run_blocking(|| std::thread::sleep(POLL_INTERVAL)).await;
+            if !alive.load(Ordering::Relaxed) {
+                break;
+            }
+            board.reload();
+            // 集計は注文が変わるたびに読む。日付が変わったときのために、1 分ごとにも読む。
+            polls += 1;
+            if polls % 12 == 0 {
+                board.load_today();
+            }
+        }
+    });
+    let chime = board.chime;
+    render! {
+        View(style: css!(position: PositionKind::Absolute, width: px(0), height: px(0))) {
+            field_glass::KeepAwake()
+            field_glass::Chime(count: computed(move || chime.get()))
+        }
+    }
+}
+
+/// 注文の品目。左の四角を押すと「出した」を付け外しする。
+/// スマホのカードと iPad の詳細で同じものを使う。
+#[component]
+fn order_items_list(board: Board, order: Value, font: f32) -> Element {
+    let Board { groups, categories, serving, .. } = board;
+    let can_serve = !matches!(order["status"].as_str(), Some("picked_up" | "cancelled" | "completed"));
+    let order_id = signal(order["orderId"].as_str().unwrap_or_default().to_owned());
+    let order = order.clone();
+    let rows = computed(move || groups.with(|groups| categories.with(|categories| card_rows(&order, groups, categories))));
+    render! {
+        View(
+            style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(font * 0.3)),
+        ) {
+            ForEach(
+                each: move || rows.get(),
+                key: |row: &CardRow| row.key.clone(),
+                children: move |row: ReadSignal<CardRow>| {
+                    let row = row.get_untracked();
+                    let served = row.served;
+                    let item_id = row.item_id.clone().filter(|_| can_serve);
+                    let has_box = item_id.is_some();
+                    let item_for_busy = item_id.clone().unwrap_or_default();
+                    let item_id = signal(item_id);
+                    let sending = computed(move || has_box && serving.get().as_deref() == Some(item_for_busy.as_str()));
+                    render! {
+                        View(
+                            style: css!(
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                gap: px(12),
+                            )
+                            // 指で押しやすい高さにする。
+                            .min_height(px(if has_box { 40.0 } else { 0.0 })),
+                            on_tap: move |_| {
+                                if let Some(item) = item_id.get_untracked() {
+                                    board.toggle_served(order_id.get_untracked(), item, !served);
+                                }
+                            },
+                        ) {
+                            Show(when: move || has_box) {
+                                View(style: computed(move || check_box_style(served, 26.0, sending.get()))) {
+                                    Text(value: if served { "✓" } else { "" }, style: check_mark_style(18.0))
+                                }
+                            }
+                            Text(
+                                value: row.text,
+                                style: css!(
+                                    color: hex(LABEL),
+                                    opacity: served_opacity(served),
+                                    font_size: px(font),
+                                    flex_grow: 1.0,
+                                    flex_shrink: 1.0,
+                                )
+                                .flex_basis(px(0)),
+                            )
+                        }
+                    }
+                },
+            )
+        }
+    }
+}
+
+/// 品目の左に出す四角。付いていれば緑で塗る。
+fn check_box_style(checked: bool, size: f32, sending: bool) -> Css {
+    css!(
+        width: px(size),
+        height: px(size),
+        border_radius: px(size * 0.25),
+        display: Display::Flex,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        flex_shrink: 0.0,
+        background_color: if checked { hex(SECONDARY_LABEL) } else { cell_color() },
+        opacity: if sending { 0.4 } else { 1.0 },
+    )
+    .border(
+        Border::new()
+            .width(px(if size > 20.0 { 2.0 } else { 1.0 }))
+            .color(hex(SECONDARY_LABEL))
+            .style(BorderStyle::Solid),
+    )
+}
+
+/// 出した品目の文字の薄さ。文字の色では分けない：Whisker は同じ文字・同じ大きさの
+/// 描画を使い回すので、ほかの注文の同じ商品まで、出していないのに灰色になる。
+/// 今日の件数・客数・金額。iPad の左の一覧の下に出す。
+#[component]
+fn today_totals(board: Board) -> Element {
+    let cells = move || {
+        board
+            .today
+            .get()
+            .map(|t| {
+                vec![
+                    ("注文", format!("{}件", t.orders)),
+                    ("客数", guests_text(t.guests)),
+                    ("金額", yen(t.yen)),
+                ]
+            })
+            .unwrap_or_default()
+    };
+    render! {
+        View(
+            style: css!(
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                gap: px(4),
+                padding: (px(10), px(16), px(20), px(16)),
+                flex_shrink: 0.0,
+                background_color: cell_color(),
+            ),
+        ) {
+            Text(value: "今日", style: css!(color: hex(SECONDARY_LABEL), font_size: px(12)))
+            View(
+                style: css!(
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::SpaceBetween,
+                ),
+            ) {
+                ForEach(
+                    each: cells,
+                    key: |cell: &(&'static str, String)| format!("{}{}", cell.0, cell.1),
+                    children: |cell: ReadSignal<(&'static str, String)>| {
+                        let (label, value) = cell.get_untracked();
+                        render! {
+                            View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column)) {
+                                Text(value: label, style: css!(color: hex(SECONDARY_LABEL), font_size: px(12)))
+                                Text(
+                                    value: value,
+                                    max_lines: 1u32,
+                                    style: css!(color: hex(LABEL), font_size: px(18), font_weight: FontWeight::Numeric(600)),
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+/// 注文の品目を全部出し終えたか。
+fn all_served(order: &Value) -> bool {
+    let served = served_item_ids(order);
+    let mut items = order_items(order).peekable();
+    items.peek().is_some() && items.all(|item| item["itemId"].as_str().is_some_and(|id| served.contains(&id)))
+}
+
+/// 注文カードの地の色。全部出し終えた注文はグレーにし、残りが目に入るようにする。
+fn card_color(done: bool) -> Color {
+    if done { hex(DISABLED) } else { cell_color() }
+}
+
+fn served_opacity(served: bool) -> f32 {
+    if served { 0.45 } else { 1.0 }
+}
+
+fn check_mark_style(size: f32) -> Css {
+    css!(color: Color::hex(0xFFFFFF), font_size: px(size), font_weight: FontWeight::Bold)
+}
+
+/// 注文を進めるボタンと、数量の訂正のボタン。スマホのカードと iPad の詳細で同じものを使う。
+#[component]
+fn order_actions(board: Board, order: Value) -> Element {
+    let busy = board.busy;
+    let amendable = can_amend(&order);
+    let heading = signal(order_heading(&order));
+    let id_for_busy = order["orderId"].as_str().unwrap_or_default().to_owned();
+    let id = signal(id_for_busy.clone());
+    // 段階は店の設定を読み終えると変わるので、設定に合わせて出し直す。
+    let order = order.clone();
+    let step = computed(move || board.step(&order));
+    let has_step = computed(move || step.get().is_some_and(|(_, _, _, next)| next.is_some()));
+    let color = computed(move || step.get().map_or(TINT, |(_, _, color, _)| color));
+    let label = computed(move || step.get().and_then(|(_, _, _, next)| next).unwrap_or_default());
+    let working = computed(move || busy.get().as_deref() == Some(id_for_busy.as_str()));
+    render! {
+        View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(8))) {
+            Show(when: move || has_step.get()) {
+                View(
+                    style: computed(move || button_style(color.get(), !working.get())),
+                    on_tap: move |_| {
+                        if let Some((from, _, _, _)) = step.get_untracked() {
+                            board.advance(id.get_untracked(), from);
+                        }
+                    },
+                ) {
+                    Text(
+                        value: computed(move || if working.get() { "送信中…".to_owned() } else { label.get() }),
+                        style: button_text_style(),
+                    )
+                }
+            }
+            // 入れ間違いを直す。調理を始めたあとと入金後は Field が受けないので出さない。
+            Show(when: move || amendable) {
+                View(
+                    style: button_style(FILL, true),
+                    on_tap: move |_| board.open_edit(id.get_untracked(), heading.get_untracked()),
+                ) {
+                    Text(
+                        value: "数量の訂正・削除",
+                        style: css!(color: hex(LABEL), font_size: px(17)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// スマホの注文ボード。進行中の注文をカードで縦に並べる。
+#[component]
+pub fn order_board(board: Board) -> Element {
+    let Board { orders, loaded, error, updated, .. } = board;
     render! {
         View(style: screen_style()) {
             NavBar(
@@ -2052,8 +2393,6 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                 action_label: "",
                 on_action: |_| {},
             )
-            field_glass::KeepAwake()
-            field_glass::Chime(count: computed(move || chime.get()))
             Text(
                 value: computed(move || {
                     format!("進行中 {}件 · 5秒ごとに自動更新 · {}", orders.get().len(), updated.get())
@@ -2080,80 +2419,260 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                         key: order_key,
                         children: move |order: ReadSignal<Value>| {
                             let order = order.get_untracked();
-                            let id = order["orderId"].as_str().unwrap_or_default().to_owned();
-                            // 段階は店の設定を読み終えると変わるので、設定に合わせて出し直す。
-                            let for_step = order.clone();
-                            let step = computed(move || {
-                                let stages = stages.get();
-                                board_step(&stages, &for_step).map(|(current, next)| {
-                                    (
-                                        current.id.clone(),
-                                        current.label.clone(),
-                                        stage_color(&current.status),
-                                        next.map(|n| format!("「{}」にする", n.label)),
-                                    )
-                                })
-                            });
-                            let has_step = computed(move || step.get().is_some_and(|(_, _, _, next)| next.is_some()));
-                            let color = computed(move || step.get().map_or(TINT, |(_, _, color, _)| color));
-                            let label = computed(move || step.get().and_then(|(_, _, _, next)| next).unwrap_or_default());
                             let heading = order_heading(&order);
-                            let heading_for_edit = signal(heading.clone());
-                            let amendable = can_amend(&order);
-                            let order_for_lines = order.clone();
-                            let rows = computed(move || {
-                                groups.with(|groups| categories.with(|categories| card_rows(&order_for_lines, groups, categories)))
-                            });
-                            let can_serve = !matches!(
-                                order["status"].as_str(),
-                                Some("picked_up" | "cancelled" | "completed")
-                            );
-                            let status = order["status"].as_str().unwrap_or_default().to_owned();
-                            let time_and_total = format!(
-                                "{} · {}",
-                                placed_time(&order),
-                                yen(order["totalAmount"].as_i64().unwrap_or_default()),
-                            );
-                            let meta = computed(move || {
-                                let stage = step.get().map(|(_, label, _, _)| label).unwrap_or_else(|| features::status_label(&status));
-                                format!("{stage} · {time_and_total}")
-                            });
-                            let id_for_busy = id.clone();
-                            let id = signal(id);
-                            let working = computed(move || busy.get().as_deref() == Some(id_for_busy.as_str()));
+                            let for_color = order.clone();
+                            let for_meta = order.clone();
+                            let done = all_served(&order);
+                            let time_and_total = time_and_total(&order);
                             render! {
                                 View(
-                                    style: css!(
-                                        display: Display::Flex,
-                                        flex_direction: FlexDirection::Column,
-                                        gap: px(8),
-                                        padding: px(14),
-                                        border_radius: px(14),
-                                        background_color: cell_color(),
-                                    )
-                                    .border(Border::new().width(px(2)).color(hex(color.get_untracked())).style(BorderStyle::Solid)),
+                                    style: computed(move || {
+                                        css!(
+                                            display: Display::Flex,
+                                            flex_direction: FlexDirection::Column,
+                                            gap: px(8),
+                                            padding: px(14),
+                                            border_radius: px(14),
+                                            background_color: card_color(done),
+                                        )
+                                        .border(
+                                            Border::new()
+                                                .width(px(2))
+                                                .color(hex(if done { SEPARATOR } else { board.stage_color(&for_color) }))
+                                                .style(BorderStyle::Solid),
+                                        )
+                                    }),
                                 ) {
                                     Text(
                                         value: heading,
                                         style: css!(color: hex(LABEL), font_size: px(20), font_weight: FontWeight::Numeric(700)),
                                     )
                                     Text(
-                                        value: meta,
+                                        value: computed(move || format!("{} · {time_and_total}", board.stage_label(&for_meta))),
                                         style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)),
                                     )
+                                    OrderItemsList(board: board, order: order.clone(), font: 17.0_f32)
+                                    OrderActions(board: board, order: order.clone())
+                                }
+                            }
+                        },
+                    )
+                    View(style: css!(height: px(TAB_BAR_SPACE)))
+                }
+            }
+            AmendDialog(board: board)
+        }
+    }
+}
+
+/// 今日（日本時間）の日付。`YYYY-MM-DD`。
+fn today_jst() -> String {
+    chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).unwrap())
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+/// 今日受けた注文の集計。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DayTotals {
+    orders: i64,
+    guests: i64,
+    yen: i64,
+}
+
+/// GET /v1/counter/day の応答から読む。古い Field は件数を返さないので None。
+fn day_totals(day: &Value) -> Option<DayTotals> {
+    Some(DayTotals {
+        orders: day["orderCount"].as_i64()?,
+        guests: day["guestCount"].as_i64()?,
+        // Field の金額は 1 円 = 1,000,000。
+        yen: day["orderTotal"].as_i64()? / 1_000_000,
+    })
+}
+
+/// 客数の表示。人数を入れた注文が 1 つも無い日は「0名」ではなく「–」。
+fn guests_text(guests: i64) -> String {
+    if guests == 0 { "–".to_owned() } else { format!("{guests}名") }
+}
+
+/// 注文の客数。「 · 3名」の形。入れていない注文では空。
+fn guests_suffix(order: &Value) -> String {
+    order["guestCount"].as_u64().map(|n| format!(" · {n}名")).unwrap_or_default()
+}
+
+fn time_and_total(order: &Value) -> String {
+    format!(
+        "{} · {}{}",
+        placed_time(order),
+        yen(order["totalAmount"].as_i64().unwrap_or_default()),
+        guests_suffix(order),
+    )
+}
+
+/// 左の一覧に並べる順：新しい注文が上。
+fn newest_first(mut orders: Vec<Value>) -> Vec<Value> {
+    let placed = |order: &Value| {
+        order["placedAt"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis())
+    };
+    orders.sort_by_key(|order| std::cmp::Reverse(placed(order)));
+    orders
+}
+
+/// 四角で囲んで出す、注文の行き先。席の番号か、持ち帰り。
+fn order_badge(order: &Value) -> String {
+    order["tableNumber"].as_str().filter(|t| !t.is_empty()).unwrap_or("持帰").to_owned()
+}
+
+/// 左の一覧の 1 枚に出す品目の行の上限。残りは「ほか n 品」にまとめる。
+const RAIL_LINES: usize = 4;
+
+/// 左の一覧に出す品目（名前と数量、出したか）と、出しきれなかった数。
+fn rail_lines(order: &Value) -> (Vec<(String, bool)>, usize) {
+    let served = served_item_ids(order);
+    let lines: Vec<(String, bool)> = order_items(order)
+        .map(|item| {
+            (
+                format!("{} × {}", item["name"].as_str().unwrap_or("商品"), item["quantity"].as_u64().unwrap_or(1)),
+                item["itemId"].as_str().is_some_and(|id| served.contains(&id)),
+            )
+        })
+        .collect();
+    // 1 品だけ残るなら、まとめずにそのまま出す。
+    if lines.len() <= RAIL_LINES + 1 {
+        return (lines, 0);
+    }
+    let rest = lines.len() - RAIL_LINES;
+    (lines.into_iter().take(RAIL_LINES).collect(), rest)
+}
+
+fn badge_style(size: f32) -> Css {
+    css!(
+        height: px(size),
+        padding: (px(0), px(size * 0.2)),
+        border_radius: px(size * 0.2),
+        display: Display::Flex,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        flex_shrink: 0.0,
+    )
+    .min_width(px(size))
+    .border(Border::new().width(px(2)).color(hex(LABEL)).style(BorderStyle::Solid))
+}
+
+/// iPad の左の一覧。どの画面を開いていても、進行中の注文が新しい順に見える。
+/// 押すと、右にその注文の詳細を出す。
+#[component]
+pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
+    let Board { orders, loaded, error, selected, .. } = board;
+    render! {
+        View(style: screen_style()) {
+            View(
+                style: css!(
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    height: px(44),
+                    padding: (px(0), px(16)),
+                    flex_shrink: 0.0,
+                ),
+            ) {
+                Text(
+                    value: computed(move || format!("進行中 {}件", orders.with(Vec::len))),
+                    style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Numeric(600)),
+                )
+            }
+            Show(when: move || !error.get().is_empty()) {
+                ErrorNotice(message: computed(move || error.get()))
+            }
+            ScrollView(style: scroll_style()) {
+                View(
+                    style: scroll_content_style().gap(px(10)).padding((px(4), px(12), px(24), px(12))),
+                ) {
+                    Show(when: move || loaded.get() && orders.with(Vec::is_empty) && error.get().is_empty()) {
+                        Notice(message: "進行中の注文はありません")
+                    }
+                    ForEach(
+                        each: move || newest_first(orders.get()),
+                        key: order_key,
+                        children: move |order: ReadSignal<Value>| {
+                            let order = order.get_untracked();
+                            let id = order["orderId"].as_str().unwrap_or_default().to_owned();
+                            let id_for_style = id.clone();
+                            let id = signal(id);
+                            let badge = order_badge(&order);
+                            let meta = format!(
+                                "#{} · {}{}",
+                                order["orderNumber"].as_str().unwrap_or_default(),
+                                placed_time(&order),
+                                guests_suffix(&order),
+                            );
+                            let (lines, rest) = rail_lines(&order);
+                            let done = all_served(&order);
+                            let lines: Vec<(usize, String, bool)> =
+                                lines.into_iter().enumerate().map(|(i, (text, served))| (i, text, served)).collect();
+                            let for_label = order.clone();
+                            render! {
+                                View(
+                                    style: computed(move || {
+                                        let open = selected.get().as_deref() == Some(id_for_style.as_str());
+                                        css!(
+                                            display: Display::Flex,
+                                            flex_direction: FlexDirection::Column,
+                                            gap: px(6),
+                                            padding: px(12),
+                                            border_radius: px(12),
+                                            background_color: card_color(done),
+                                        )
+                                        .border(
+                                            Border::new()
+                                                .width(px(2))
+                                                .color(hex(if open { TINT } else { SEPARATOR }))
+                                                .style(BorderStyle::Solid),
+                                        )
+                                    }),
+                                    on_tap: move |_| {
+                                        // 訂正の途中で別の注文を開いたら、前の訂正は閉じる。
+                                        board.close_edit();
+                                        selected.set(Some(id.get_untracked()));
+                                        on_open.run(());
+                                    },
+                                ) {
+                                    View(
+                                        style: css!(
+                                            display: Display::Flex,
+                                            flex_direction: FlexDirection::Row,
+                                            align_items: AlignItems::Center,
+                                            gap: px(10),
+                                        ),
+                                    ) {
+                                        View(style: badge_style(34.0)) {
+                                            Text(
+                                                value: badge,
+                                                style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Bold),
+                                            )
+                                        }
+                                        View(
+                                            style: css!(
+                                                display: Display::Flex,
+                                                flex_direction: FlexDirection::Column,
+                                                flex_grow: 1.0,
+                                                flex_shrink: 1.0,
+                                            ),
+                                        ) {
+                                            OrderStage(board: board, order: for_label, font: 17.0_f32)
+                                            Text(
+                                                value: meta,
+                                                max_lines: 1u32,
+                                                style: css!(color: hex(SECONDARY_LABEL), font_size: px(12)),
+                                            )
+                                        }
+                                    }
                                     ForEach(
-                                        each: move || rows.get(),
-                                        key: |row: &CardRow| row.key.clone(),
-                                        children: move |row: ReadSignal<CardRow>| {
-                                            let row = row.get_untracked();
-                                            let served = row.served;
-                                            let item_id = row.item_id.clone().filter(|_| can_serve);
-                                            let tappable = item_id.is_some();
-                                            let item_for_busy = item_id.clone().unwrap_or_default();
-                                            let item_id = signal(item_id);
-                                            let sending = computed(move || {
-                                                tappable && serving.get().as_deref() == Some(item_for_busy.as_str())
-                                            });
+                                        each: move || lines.clone(),
+                                        key: |line: &(usize, String, bool)| line.0,
+                                        children: |line: ReadSignal<(usize, String, bool)>| {
+                                            let (_, text, served) = line.get_untracked();
                                             render! {
                                                 View(
                                                     style: css!(
@@ -2162,70 +2681,139 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                                                         align_items: AlignItems::Center,
                                                         gap: px(8),
                                                     ),
-                                                    on_tap: move |_| {
-                                                        if let Some(item) = item_id.get_untracked() {
-                                                            toggle_served(id.get_untracked(), item, !served);
-                                                        }
-                                                    },
                                                 ) {
+                                                    View(style: check_box_style(served, 14.0, false)) {
+                                                        Text(value: if served { "✓" } else { "" }, style: check_mark_style(10.0))
+                                                    }
                                                     Text(
-                                                        value: row.text,
+                                                        value: text,
+                                                        max_lines: 1u32,
                                                         style: css!(
-                                                            color: hex(if served { SECONDARY_LABEL } else { LABEL }),
-                                                            font_size: px(17),
+                                                            color: hex(LABEL),
+                                                            opacity: served_opacity(served),
+                                                            font_size: px(15),
                                                             flex_grow: 1.0,
                                                             flex_shrink: 1.0,
-                                                        ),
-                                                    )
-                                                    Show(when: move || tappable) {
-                                                        Text(
-                                                            value: computed(move || {
-                                                                if sending.get() {
-                                                                    "…".to_owned()
-                                                                } else if served {
-                                                                    "✓ 出した".to_owned()
-                                                                } else {
-                                                                    "出した".to_owned()
-                                                                }
-                                                            }),
-                                                            style: css!(
-                                                                color: hex(if served { GREEN } else { SECONDARY_LABEL }),
-                                                                font_size: px(14),
-                                                                font_weight: FontWeight::Numeric(600),
-                                                            ),
+                                                            text_overflow: TextOverflow::Ellipsis,
                                                         )
-                                                    }
+                                                        .flex_basis(px(0)),
+                                                    )
                                                 }
                                             }
                                         },
                                     )
-                                    Show(when: move || has_step.get()) {
-                                        View(
-                                            style: computed(move || button_style(color.get(), !working.get())),
-                                            on_tap: move |_| {
-                                                if let Some((from, _, _, _)) = step.get_untracked() {
-                                                    advance(id.get_untracked(), from);
-                                                }
-                                            },
-                                        ) {
+                                    Show(when: move || rest > 0) {
+                                        Text(
+                                            value: format!("ほか {rest} 品"),
+                                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)),
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            Show(when: move || board.today.with(Option::is_some)) {
+                TodayTotals(board: board)
+            }
+        }
+    }
+}
+
+/// 注文の今の段階を、段階の色で出す。
+#[component]
+fn order_stage(board: Board, order: Value, font: f32) -> Element {
+    let for_color = order.clone();
+    let done = all_served(&order);
+    let order = order.clone();
+    render! {
+        Text(
+            value: computed(move || board.stage_label(&order)),
+            max_lines: 1u32,
+            style: computed(move || css!(
+                color: hex(if done { SECONDARY_LABEL } else { board.stage_color(&for_color) }),
+                font_size: px(font),
+                font_weight: FontWeight::Numeric(600),
+            )),
+        )
+    }
+}
+
+/// iPad の右に出す、左の一覧で選んだ注文の詳細。
+#[component]
+pub fn order_detail(board: Board) -> Element {
+    let Board { orders, selected, .. } = board;
+    // お渡しまで進めた注文は一覧から消えるので、ここも空に戻る。続けて押しても
+    // 別の注文を進めてしまわないよう、次の注文は自動では選ばない。
+    let shown = computed(move || {
+        let id = selected.get();
+        orders.with(|list| list.iter().find(|o| id.is_some() && o["orderId"].as_str() == id.as_deref()).cloned())
+    });
+    render! {
+        View(style: screen_style()) {
+            NavBar(
+                title: "注文の詳細",
+                back_label: "",
+                on_back: |_| {},
+                action_label: "",
+                on_action: |_| {},
+            )
+            Show(when: move || shown.with(Option::is_none)) {
+                Notice(message: "左の一覧から注文を選ぶと、ここに中身が出ます")
+            }
+            ScrollView(style: scroll_style()) {
+                View(style: scroll_content_style().padding((px(8), px(24)))) {
+                    ForEach(
+                        each: move || shown.get().into_iter().collect::<Vec<_>>(),
+                        key: order_key,
+                        children: move |order: ReadSignal<Value>| {
+                            let order = order.get_untracked();
+                            let heading = order_heading(&order);
+                            let time_and_total = time_and_total(&order);
+                            let badge = order_badge(&order);
+                            let (for_stage, for_items, for_actions) = (order.clone(), order.clone(), order);
+                            render! {
+                                View(
+                                    style: css!(
+                                        display: Display::Flex,
+                                        flex_direction: FlexDirection::Column,
+                                        gap: px(20),
+                                    ),
+                                ) {
+                                    View(
+                                        style: css!(
+                                            display: Display::Flex,
+                                            flex_direction: FlexDirection::Row,
+                                            align_items: AlignItems::Center,
+                                            gap: px(16),
+                                        ),
+                                    ) {
+                                        View(style: badge_style(60.0)) {
                                             Text(
-                                                value: computed(move || if working.get() { "送信中…".to_owned() } else { label.get() }),
-                                                style: button_text_style(),
+                                                value: badge,
+                                                style: css!(color: hex(LABEL), font_size: px(28), font_weight: FontWeight::Bold),
+                                            )
+                                        }
+                                        View(
+                                            style: css!(
+                                                display: Display::Flex,
+                                                flex_direction: FlexDirection::Column,
+                                                gap: px(2),
+                                                flex_grow: 1.0,
+                                                flex_shrink: 1.0,
+                                            ),
+                                        ) {
+                                            OrderStage(board: board, order: for_stage, font: 22.0_f32)
+                                            Text(value: heading, style: css!(color: hex(LABEL), font_size: px(17)))
+                                            Text(
+                                                value: time_and_total,
+                                                style: css!(color: hex(SECONDARY_LABEL), font_size: px(15)),
                                             )
                                         }
                                     }
-                                    // 入れ間違いを直す。調理を始めたあとと入金後は Field が受けないので出さない。
-                                    Show(when: move || amendable) {
-                                        View(
-                                            style: button_style(FILL, true),
-                                            on_tap: move |_| open_edit(id.get_untracked(), heading_for_edit.get_untracked()),
-                                        ) {
-                                            Text(
-                                                value: "数量の訂正・削除",
-                                                style: css!(color: hex(LABEL), font_size: px(17)),
-                                            )
-                                        }
-                                    }
+                                    OrderItemsList(board: board, order: for_items, font: 22.0_f32)
+                                    OrderActions(board: board, order: for_actions)
                                 }
                             }
                         },
@@ -2233,208 +2821,220 @@ pub fn order_board(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tena
                     View(style: css!(height: px(TAB_BAR_SPACE)))
                 }
             }
-            // 数量の訂正ダイアログ。注文入力の送信ダイアログと同じ見た目にする。
-            Show(when: move || editing.get().is_some()) {
+            AmendDialog(board: board)
+        }
+    }
+}
+
+/// 数量の訂正ダイアログ。注文入力の送信ダイアログと同じ見た目にする。
+#[component]
+fn amend_dialog(board: Board) -> Element {
+    let Board { editing, edit_lines, edit_version, edit_busy, edit_error, edit_pending, .. } = board;
+    // ほかの画面へ移ったら閉じる。開いたままにすると、戻ったときに古い中身が出る。
+    on_cleanup(move || board.close_edit());
+    let edit_changed = computed(move || board.edit_changed());
+    let edit_cancels = computed(move || board.edit_cancels());
+    render! {
+        Show(when: move || editing.get().is_some()) {
+            View(
+                style: css!(
+                    position: PositionKind::Absolute,
+                    top: px(0),
+                    bottom: px(0),
+                    left: px(0),
+                    right: px(0),
+                    background_color: Color::rgba(0, 0, 0, 0.4),
+                )
+                .z_index(20),
+                // 裏の一覧は触れないようにする。
+                on_tap_catch: |_| {},
+            ) {
                 View(
                     style: css!(
                         position: PositionKind::Absolute,
-                        top: px(0),
-                        bottom: px(0),
-                        left: px(0),
-                        right: px(0),
-                        background_color: Color::rgba(0, 0, 0, 0.4),
-                    )
-                    .z_index(20),
-                    // 裏の一覧は触れないようにする。
-                    on_tap_catch: |_| {},
+                        top: px(72),
+                        left: px(24),
+                        right: px(24),
+                        bottom: px(TAB_BAR_SPACE),
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                    ),
                 ) {
                     View(
                         style: css!(
-                            position: PositionKind::Absolute,
-                            top: px(72),
-                            left: px(24),
-                            right: px(24),
-                            bottom: px(TAB_BAR_SPACE),
                             display: Display::Flex,
                             flex_direction: FlexDirection::Column,
-                        ),
+                            gap: px(12),
+                            padding: (px(20), px(16), px(16), px(16)),
+                            border_radius: px(28),
+                            flex_shrink: 1.0,
+                        )
+                        .min_height(px(0)),
+                        on_tap_catch: |_| {},
                     ) {
-                        View(
+                        Glass(
+                            corner_radius: 28.0_f32,
                             style: css!(
-                                display: Display::Flex,
-                                flex_direction: FlexDirection::Column,
-                                gap: px(12),
-                                padding: (px(20), px(16), px(16), px(16)),
-                                border_radius: px(28),
-                                flex_shrink: 1.0,
-                            )
-                            .min_height(px(0)),
-                            on_tap_catch: |_| {},
+                                position: PositionKind::Absolute,
+                                top: px(0),
+                                bottom: px(0),
+                                left: px(0),
+                                right: px(0),
+                            ),
+                        )
+                        Text(
+                            value: computed(move || {
+                                editing.get().map(|(_, heading)| heading).unwrap_or_default()
+                            }),
+                            style: css!(
+                                color: hex(LABEL),
+                                font_size: px(17),
+                                font_weight: FontWeight::Numeric(600),
+                                text_align: TextAlign::Center,
+                                flex_shrink: 0.0,
+                            ),
+                        )
+                        Show(when: move || edit_version.get().is_none() && edit_error.get().is_empty()) {
+                            Notice(message: "注文を読み込んでいます…")
+                        }
+                        ScrollView(
+                            style: computed(move || {
+                                let lines = edit_lines.with(Vec::len);
+                                css!(height: px(lines as f32 * AMEND_ROW_HEIGHT), flex_shrink: 1.0)
+                                    .min_height(px(0))
+                            }),
                         ) {
-                            Glass(
-                                corner_radius: 28.0_f32,
-                                style: css!(
-                                    position: PositionKind::Absolute,
-                                    top: px(0),
-                                    bottom: px(0),
-                                    left: px(0),
-                                    right: px(0),
-                                ),
-                            )
-                            Text(
-                                value: computed(move || {
-                                    editing.get().map(|(_, heading)| heading).unwrap_or_default()
-                                }),
-                                style: css!(
-                                    color: hex(LABEL),
-                                    font_size: px(17),
-                                    font_weight: FontWeight::Numeric(600),
-                                    text_align: TextAlign::Center,
-                                    flex_shrink: 0.0,
-                                ),
-                            )
-                            Show(when: move || edit_version.get().is_none() && edit_error.get().is_empty()) {
-                                Notice(message: "注文を読み込んでいます…")
-                            }
-                            ScrollView(
-                                style: computed(move || {
-                                    let lines = edit_lines.with(Vec::len);
-                                    css!(height: px(lines as f32 * AMEND_ROW_HEIGHT), flex_shrink: 1.0)
-                                        .min_height(px(0))
-                                }),
-                            ) {
-                                // ScrollView の直下は 1 つにする（複数並べると一部が表示されないことがある）。
-                                View(style: scroll_content_style()) {
-                                    ForEach(
-                                        each: move || edit_lines.get(),
-                                        key: |line: &AmendLine| line.item_id.clone(),
-                                        children: move |line: ReadSignal<AmendLine>| {
-                                            let line = line.get_untracked();
-                                            let id = line.item_id.clone();
-                                            let id_for_down = signal(line.item_id.clone());
-                                            let id_for_up = signal(line.item_id.clone());
-                                            let original = line.original;
-                                            let quantity = computed(move || {
-                                                edit_lines
-                                                    .get()
-                                                    .iter()
-                                                    .find(|l| l.item_id == id)
-                                                    .map_or(0, |l| l.quantity)
-                                            });
-                                            render! {
+                            // ScrollView の直下は 1 つにする（複数並べると一部が表示されないことがある）。
+                            View(style: scroll_content_style()) {
+                                ForEach(
+                                    each: move || edit_lines.get(),
+                                    key: |line: &AmendLine| line.item_id.clone(),
+                                    children: move |line: ReadSignal<AmendLine>| {
+                                        let line = line.get_untracked();
+                                        let id = line.item_id.clone();
+                                        let id_for_down = signal(line.item_id.clone());
+                                        let id_for_up = signal(line.item_id.clone());
+                                        let original = line.original;
+                                        let quantity = computed(move || {
+                                            edit_lines
+                                                .get()
+                                                .iter()
+                                                .find(|l| l.item_id == id)
+                                                .map_or(0, |l| l.quantity)
+                                        });
+                                        render! {
+                                            View(
+                                                style: css!(
+                                                    display: Display::Flex,
+                                                    flex_direction: FlexDirection::Row,
+                                                    align_items: AlignItems::Center,
+                                                    gap: px(10),
+                                                    height: px(AMEND_ROW_HEIGHT),
+                                                ),
+                                            ) {
                                                 View(
                                                     style: css!(
                                                         display: Display::Flex,
-                                                        flex_direction: FlexDirection::Row,
-                                                        align_items: AlignItems::Center,
-                                                        gap: px(10),
-                                                        height: px(AMEND_ROW_HEIGHT),
+                                                        flex_direction: FlexDirection::Column,
+                                                        gap: px(2),
+                                                        flex_grow: 1.0,
+                                                        flex_shrink: 1.0,
                                                     ),
                                                 ) {
-                                                    View(
-                                                        style: css!(
-                                                            display: Display::Flex,
-                                                            flex_direction: FlexDirection::Column,
-                                                            gap: px(2),
-                                                            flex_grow: 1.0,
-                                                            flex_shrink: 1.0,
-                                                        ),
-                                                    ) {
-                                                        Text(
-                                                            value: line.name,
-                                                            max_lines: 1u32,
-                                                            style: css!(color: hex(LABEL), font_size: px(17)),
-                                                        )
-                                                        Text(
-                                                            value: computed(move || match quantity.get() {
-                                                                0 => "削除します".to_owned(),
-                                                                n if n != original => format!("{original} → {n}"),
-                                                                _ => String::new(),
-                                                            }),
-                                                            style: computed(move || css!(
-                                                                color: hex(if quantity.get() == 0 { RED } else { SECONDARY_LABEL }),
-                                                                font_size: px(13),
-                                                            )),
-                                                        )
-                                                    }
-                                                    View(
-                                                        style: computed(move || stepper_style(quantity.get() > 0)),
-                                                        on_tap_catch: move |_| step_line(id_for_down.get_untracked(), false),
-                                                    ) {
-                                                        Text(value: "−", style: css!(color: hex(LABEL), font_size: px(20)))
-                                                    }
                                                     Text(
-                                                        value: computed(move || quantity.get().to_string()),
-                                                        style: css!(
-                                                            width: px(28),
-                                                            text_align: TextAlign::Center,
-                                                            color: hex(TINT),
-                                                            font_size: px(17),
-                                                            font_weight: FontWeight::Numeric(600),
-                                                        ),
+                                                        value: line.name,
+                                                        max_lines: 1u32,
+                                                        style: css!(color: hex(LABEL), font_size: px(17)),
                                                     )
-                                                    View(
-                                                        style: computed(move || stepper_style(quantity.get() < MAX_LINE_QUANTITY)),
-                                                        on_tap_catch: move |_| step_line(id_for_up.get_untracked(), true),
-                                                    ) {
-                                                        Text(value: "＋", style: css!(color: hex(LABEL), font_size: px(20)))
-                                                    }
+                                                    Text(
+                                                        value: computed(move || match quantity.get() {
+                                                            0 => "削除します".to_owned(),
+                                                            n if n != original => format!("{original} → {n}"),
+                                                            _ => String::new(),
+                                                        }),
+                                                        style: computed(move || css!(
+                                                            color: hex(if quantity.get() == 0 { RED } else { SECONDARY_LABEL }),
+                                                            font_size: px(13),
+                                                        )),
+                                                    )
+                                                }
+                                                View(
+                                                    style: computed(move || stepper_style(quantity.get() > 0)),
+                                                    on_tap_catch: move |_| board.step_line(id_for_down.get_untracked(), false),
+                                                ) {
+                                                    Text(value: "−", style: css!(color: hex(LABEL), font_size: px(20)))
+                                                }
+                                                Text(
+                                                    value: computed(move || quantity.get().to_string()),
+                                                    style: css!(
+                                                        width: px(28),
+                                                        text_align: TextAlign::Center,
+                                                        color: hex(TINT),
+                                                        font_size: px(17),
+                                                        font_weight: FontWeight::Numeric(600),
+                                                    ),
+                                                )
+                                                View(
+                                                    style: computed(move || stepper_style(quantity.get() < MAX_LINE_QUANTITY)),
+                                                    on_tap_catch: move |_| board.step_line(id_for_up.get_untracked(), true),
+                                                ) {
+                                                    Text(value: "＋", style: css!(color: hex(LABEL), font_size: px(20)))
                                                 }
                                             }
-                                        },
-                                    )
-                                }
+                                        }
+                                    },
+                                )
                             }
-                            Show(when: move || !edit_error.get().is_empty()) {
-                                ErrorNotice(message: computed(move || edit_error.get()))
-                            }
-                            Show(when: move || edit_pending.with(Option::is_some) && !edit_busy.get()) {
-                                Notice(message: "訂正できたか分かりません。同じ内容で再送するか、閉じて注文を確かめてください。")
+                        }
+                        Show(when: move || !edit_error.get().is_empty()) {
+                            ErrorNotice(message: computed(move || edit_error.get()))
+                        }
+                        Show(when: move || edit_pending.with(Option::is_some) && !edit_busy.get()) {
+                            Notice(message: "訂正できたか分かりません。同じ内容で再送するか、閉じて注文を確かめてください。")
+                        }
+                        View(
+                            style: css!(
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Row,
+                                gap: px(12),
+                                flex_shrink: 0.0,
+                            ),
+                        ) {
+                            View(
+                                style: computed(move || {
+                                    button_style(FILL, !edit_busy.get()).flex_grow(1.0).flex_basis(px(0))
+                                }),
+                                on_tap: move |_| board.close_edit(),
+                            ) {
+                                Text(
+                                    value: "閉じる",
+                                    style: css!(color: hex(LABEL), font_size: px(17)),
+                                )
                             }
                             View(
-                                style: css!(
-                                    display: Display::Flex,
-                                    flex_direction: FlexDirection::Row,
-                                    gap: px(12),
-                                    flex_shrink: 0.0,
-                                ),
+                                style: computed(move || {
+                                    let color = if edit_cancels.get() { RED } else { TINT };
+                                    button_style(color, edit_changed.get() && !edit_busy.get())
+                                        .flex_grow(1.0)
+                                        .flex_basis(px(0))
+                                }),
+                                on_tap: move |_| board.save_edit(),
                             ) {
-                                View(
-                                    style: computed(move || {
-                                        button_style(FILL, !edit_busy.get()).flex_grow(1.0).flex_basis(px(0))
+                                Text(
+                                    value: computed(move || {
+                                        if edit_busy.get() {
+                                            "送信中…"
+                                        } else if edit_pending.with(Option::is_some) {
+                                            "同じ内容で再送"
+                                        } else if edit_cancels.get() {
+                                            "注文を取り消す"
+                                        } else {
+                                            "訂正を保存"
+                                        }
+                                        .to_owned()
                                     }),
-                                    on_tap: move |_| close_edit(),
-                                ) {
-                                    Text(
-                                        value: "閉じる",
-                                        style: css!(color: hex(LABEL), font_size: px(17)),
-                                    )
-                                }
-                                View(
-                                    style: computed(move || {
-                                        let color = if edit_cancels.get() { RED } else { TINT };
-                                        button_style(color, edit_changed.get() && !edit_busy.get())
-                                            .flex_grow(1.0)
-                                            .flex_basis(px(0))
-                                    }),
-                                    on_tap: move |_| save_edit(),
-                                ) {
-                                    Text(
-                                        value: computed(move || {
-                                            if edit_busy.get() {
-                                                "送信中…"
-                                            } else if edit_pending.with(Option::is_some) {
-                                                "同じ内容で再送"
-                                            } else if edit_cancels.get() {
-                                                "注文を取り消す"
-                                            } else {
-                                                "訂正を保存"
-                                            }
-                                            .to_owned()
-                                        }),
-                                        style: button_text_style(),
-                                    )
-                                }
+                                    style: button_text_style(),
+                                )
                             }
                         }
                     }
@@ -2670,6 +3270,80 @@ mod tests {
         );
         // まとめの無い店は、これまでどおり分けずに並べる。
         assert_eq!(grouped_order_lines(&order, &[], &categories), order_lines(&order));
+    }
+
+    #[test]
+    fn 左の一覧は新しい注文を上に並べる() {
+        let order = |id: &str, at: &str| json!({ "orderId": id, "placedAt": at });
+        let sorted = newest_first(vec![
+            order("昼前", "2026-12-12T11:00:00+09:00"),
+            order("いま", "2026-12-12T03:30:00+00:00"),
+            order("日時なし", ""),
+            order("昼", "2026-12-12T12:00:00+09:00"),
+        ]);
+        let ids: Vec<&str> = sorted.iter().filter_map(|o| o["orderId"].as_str()).collect();
+        assert_eq!(ids, ["いま", "昼", "昼前", "日時なし"]);
+    }
+
+    #[test]
+    fn 左の一覧は長い注文をまとめる() {
+        let order = |count: usize| {
+            let items: Vec<Value> =
+                (0..count).map(|i| json!({ "itemId": format!("oi_{i}"), "name": format!("品{i}"), "quantity": 2 })).collect();
+            json!({ "items": items, "servedItemIds": ["oi_0"] })
+        };
+        let (lines, rest) = rail_lines(&order(5));
+        assert_eq!((lines.len(), rest), (5, 0));
+        assert_eq!(lines[0], ("品0 × 2".to_owned(), true));
+        assert!(!lines[1].1);
+        let (lines, rest) = rail_lines(&order(7));
+        assert_eq!((lines.len(), rest), (4, 3));
+    }
+
+    #[test]
+    fn todays_totals_need_the_new_field() {
+        let day = json!({ "orderCount": 42, "guestCount": 88, "orderTotal": 61_200_000_000_i64 });
+        assert_eq!(day_totals(&day), Some(DayTotals { orders: 42, guests: 88, yen: 61_200 }));
+        assert_eq!(day_totals(&json!({ "netTotal": 0, "paymentCount": 0 })), None);
+        assert_eq!(guests_text(88), "88名");
+        assert_eq!(guests_text(0), "–");
+        assert_eq!(guests_suffix(&json!({ "guestCount": 3 })), " · 3名");
+        assert_eq!(guests_suffix(&json!({})), "");
+    }
+
+    #[test]
+    fn an_order_is_done_only_when_every_item_is_served() {
+        let order = |served: Value| {
+            json!({
+                "items": [{ "itemId": "oi_a", "name": "ラテ" }, { "itemId": "oi_b", "name": "ケーキ" }],
+                "servedItemIds": served,
+            })
+        };
+        assert!(all_served(&order(json!(["oi_a", "oi_b"]))));
+        assert!(!all_served(&order(json!(["oi_a"]))));
+        assert!(!all_served(&order(Value::Null)));
+        assert!(!all_served(&json!({ "items": [], "servedItemIds": [] })));
+    }
+
+    #[test]
+    fn 行き先は席の番号か持ち帰り() {
+        assert_eq!(order_badge(&json!({ "tableNumber": "2" })), "2");
+        assert_eq!(order_badge(&json!({ "tableNumber": "" })), "持帰");
+        assert_eq!(order_badge(&json!({})), "持帰");
+    }
+
+    #[test]
+    fn 二列にするのはiPadの大きさだけ() {
+        // iPad mini（縦）、iPad 13 インチ（横）
+        assert!(is_split(744.0, 1100.0));
+        assert!(is_split(1366.0, 990.0));
+        // iPhone（縦・横）、iPad で細く分割したとき
+        assert!(!is_split(440.0, 900.0));
+        assert!(!is_split(956.0, 420.0));
+        assert!(!is_split(375.0, 1000.0));
+        // 右の注文入力に、左の一覧より広い幅を残す。
+        assert!(744.0 - rail_width(744.0) > 2.0 * rail_width(744.0) - 20.0);
+        assert_eq!(rail_width(1366.0), 340.0);
     }
 
     #[test]

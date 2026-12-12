@@ -284,6 +284,15 @@ pub fn advance_order(token: &str, tenant: &Tenant, order_id: &str, transition: &
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// その日に受けた注文の集計（GET /v1/counter/day）。`date` は `YYYY-MM-DD`。
+pub fn fetch_day(token: &str, tenant: &Tenant, date: &str) -> Result<Value, String> {
+    cafe_request("GET", &format!("/v1/counter/day?date={date}"), token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 /// 店の注文ボードの段階（GET /v1/order-board）。
 pub fn fetch_order_board(token: &str, tenant: &Tenant) -> Result<Value, String> {
     cafe_request("GET", "/v1/order-board", token, Some(&tenant.id))
