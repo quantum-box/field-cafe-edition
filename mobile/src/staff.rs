@@ -722,7 +722,7 @@ fn option_picker(
 /// 端末に覚えておく、入力中の注文。
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Draft {
-    /// 入力した日（日本時間）。次の日に、前の日の入力を出さないため。
+    /// 入力を始めた日（日本時間）。次の日に、前の日の入力を出さないため。
     date: String,
     cart: Vec<CartLine>,
     table: String,
@@ -766,6 +766,8 @@ pub struct Pad {
     category: RwSignal<Option<String>>,
     /// 今の入力がどの店のものか。読み出している間は None で、端末には書かない。
     loaded_for: RwSignal<Option<Tenant>>,
+    /// 今の入力を始めた日。アプリを開いたまま日をまたいだとき、前の日の入力を出さないため。
+    started_on: RwSignal<String>,
     /// 送信の持ち主（ホーム）。画面の下で始めると、返事を待つ間にほかの画面へ移ったとき
     /// 送信の処理まで捨てられ、注文は入ったのに入力が残って二重に送れてしまう。
     owner: Option<whisker::Owner>,
@@ -789,15 +791,22 @@ impl Pad {
             query: signal(String::new()),
             category: signal(None),
             loaded_for: signal(None),
+            started_on: signal(today_jst()),
             owner: whisker::Owner::current(),
         };
+        let was_empty = std::cell::Cell::new(true);
         effect(move || {
             let Some(current) = pad.loaded_for.get() else {
                 return;
             };
+            let cart = pad.cart.get();
+            // 商品を足しはじめた日を覚える。途中で直しても、日付は進めない。
+            if was_empty.replace(cart.is_empty()) || cart.is_empty() {
+                pad.started_on.set(today_jst());
+            }
             let draft = Draft {
-                date: today_jst(),
-                cart: pad.cart.get(),
+                date: pad.started_on.get_untracked(),
+                cart,
                 table: pad.table.get(),
                 memo: pad.memo.get(),
                 visit: pad.visit.get().map(str::to_owned),
@@ -811,18 +820,20 @@ impl Pad {
         pad
     }
 
-    /// 選んでいる店の入力を出す。同じ店の入力が出ていれば何もしない。
+    /// 選んでいる店の入力を出す。同じ店の今日の入力が出ていれば何もしない。
     fn open(self) {
         let current = self.tenant.get_untracked();
         let same = self.loaded_for.with_untracked(|loaded| {
             loaded.as_ref().map(|tenant| &tenant.id) == current.as_ref().map(|tenant| &tenant.id)
         });
-        if same {
+        let today = today_jst();
+        // 送っている途中の注文は、日をまたいでも返事が来るまで触らない。
+        if same && (self.busy.get_untracked() || self.started_on.with_untracked(|day| *day == today)) {
             return;
         }
         self.loaded_for.set(None);
         let saved = current.as_ref().and_then(|tenant| cache::get(tenant, DRAFT_KEY));
-        let draft = Draft::read(saved, &today_jst());
+        let draft = Draft::read(saved, &today);
         self.error.set(if draft.sending && !draft.cart.is_empty() {
             "送信中にアプリが閉じました。注文の一覧に出ていれば受け付け済みです。出ていなければ、もう一度送ってください。"
                 .to_owned()
@@ -4031,7 +4042,18 @@ mod tests {
             next.with(|| pad.open());
             assert_eq!(pad.cart.get_untracked(), vec![test_line("p1", 2)]);
             assert_eq!(pad.table.get_untracked(), "5");
+            // アプリを開いたまま日をまたいだら、直していても前の日の入力は出さない。
+            whisker::runtime::reactive::flush();
+            pad.started_on.set("2000-01-01".into());
+            pad.table.set("6".into());
+            whisker::runtime::reactive::flush();
+            next.with(|| pad.open());
+            whisker::runtime::reactive::flush();
+            assert!(pad.cart.get_untracked().is_empty());
+            assert_eq!(pad.table.get_untracked(), "");
+            assert_eq!(pad.started_on.get_untracked(), today_jst());
             // 送り終えたら、次に開いても空。
+            pad.cart.set(vec![test_line("p1", 1)]);
             pad.clear();
             whisker::runtime::reactive::flush();
             assert!(Draft::read(cache::get(&shop, DRAFT_KEY), &today_jst()).cart.is_empty());
