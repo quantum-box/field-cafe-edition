@@ -34,7 +34,8 @@ use whisker::css::{
 };
 use whisker::event::TouchEvent;
 use whisker::prelude::*;
-use whisker::runtime::view::Element;
+use whisker::ElementHandle;
+use whisker::runtime::view::{Element, observe_layout};
 use whisker_input::{AutoCapitalize, Input, InputRef, KeyboardType, ReturnKey};
 use whisker_safe_area::safe_area_insets;
 
@@ -590,6 +591,21 @@ const BEHIND_TRAVEL: f32 = 320.0;
 
 /// 裏のメニューの幅。表の画面はこの分だけ右にずれる。
 const DRAWER_WIDTH: f32 = 320.0;
+/// 左に進行中の注文を並べておく画面の大きさ（iPad）。横向きの iPhone は幅があっても
+/// 高さが足りないので含めない。
+const SPLIT_MIN_WIDTH: f64 = 700.0;
+const SPLIT_MIN_HEIGHT: f64 = 600.0;
+
+/// 左に注文の一覧を並べるか。
+fn is_split(width: f64, height: f64) -> bool {
+    width >= SPLIT_MIN_WIDTH && height >= SPLIT_MIN_HEIGHT
+}
+
+/// 左の一覧の幅。右の注文入力が狭くならないよう、画面の 3 割ほどに収める。
+fn rail_width(width: f64) -> f32 {
+    (width * 0.3).clamp(240.0, 340.0) as f32
+}
+
 /// 指がこれだけ動くまでは、横に引いたのか縦にスクロールしたのか決めない。
 const SLOP: f32 = 10.0;
 
@@ -652,6 +668,34 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
     };
     provide_context(back);
     let insets = safe_area_insets();
+    // 進行中の注文。iPad では左の一覧と右の詳細が同じものを見るので、ホームが持つ。
+    let board = staff::Board::new(token, tenant);
+    // 画面の大きさ。iPad の回転や画面分割で変わる。
+    let size = signal((0.0_f64, 0.0_f64));
+    let plate = ElementHandle::new();
+    on_mount(move || {
+        if let Some(element) = plate.r().element() {
+            observe_layout(
+                element,
+                Box::new(move |l| {
+                    let frame = l.geometry.border_box;
+                    let next = (f64::from(frame.width), f64::from(frame.height));
+                    if size.get_untracked() != next {
+                        size.set(next);
+                    }
+                }),
+            );
+        }
+    });
+    let split = computed(move || {
+        let (width, height) = size.get();
+        is_split(width, height)
+    });
+    let rail = computed(move || if split.get() { rail_width(size.get().0) } else { 0.0 });
+    let open_order = move |_| {
+        area.set(0);
+        page.set(Page::Board);
+    };
 
     let offset = computed(move || {
         drag.get()
@@ -675,6 +719,7 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
 
     render! {
         View(
+            element_ref: plate.r(),
             style: css!(
                 flex_grow: 1.0,
                 position: PositionKind::Relative,
@@ -770,37 +815,84 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
                 on_capture_touchend: move |_| finish(),
                 on_capture_touchcancel: move |_| finish(),
             ) {
-                // 分野か機能が変わるたびに作り直すよう、(分野, 機能) を鍵にする。
-                ForEach(
-                    each: move || match page.get() {
-                        Page::Feature(i) => vec![(area.get(), i)],
-                        _ => Vec::new(),
-                    },
-                    key: |k: &(usize, usize)| *k,
-                    children: move |k: ReadSignal<(usize, usize)>| {
-                        let (a, i) = k.get_untracked();
-                        let feature = area_features(a)[i];
-                        render! {
-                            FeatureList(
-                                token: token,
-                                tenant: tenant,
-                                feature: feature,
-                                back_label: "",
-                                on_back: |_| {},
-                            )
+                // 注文を出している間だけ読み直す（iPad ではどの画面でも左に出ている）。
+                Show(when: move || split.get() || page.get() == Page::Board) {
+                    staff::BoardSync(board: board)
+                }
+                // iPad は左に進行中の注文、右に選んだ画面。スマホは右だけ。
+                View(
+                    style: css!(
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Row,
+                        flex_grow: 1.0,
+                    )
+                    .flex_basis(px(0))
+                    .min_height(px(0)),
+                ) {
+                    Show(when: move || split.get()) {
+                        View(
+                            style: computed(move || {
+                                css!(
+                                    width: px(rail.get()),
+                                    flex_shrink: 0.0,
+                                    display: Display::Flex,
+                                    flex_direction: FlexDirection::Column,
+                                )
+                                .border_right(
+                                    Border::new().width(px(0.5)).color(hex(SEPARATOR)).style(BorderStyle::Solid),
+                                )
+                            }),
+                        ) {
+                            staff::OrderRail(board: board, on_open: open_order)
                         }
-                    },
-                )
-                Show(when: move || page.get() == Page::Agent) {
-                    AgentScreen(token: token, tenant: tenant, chat: chat)
+                    }
+                    View(
+                        style: css!(
+                            position: PositionKind::Relative,
+                            display: Display::Flex,
+                            flex_direction: FlexDirection::Column,
+                            flex_grow: 1.0,
+                            flex_shrink: 1.0,
+                        )
+                        .flex_basis(px(0))
+                        .min_width(px(0)),
+                    ) {
+                        // 分野か機能が変わるたびに作り直すよう、(分野, 機能) を鍵にする。
+                        ForEach(
+                            each: move || match page.get() {
+                                Page::Feature(i) => vec![(area.get(), i)],
+                                _ => Vec::new(),
+                            },
+                            key: |k: &(usize, usize)| *k,
+                            children: move |k: ReadSignal<(usize, usize)>| {
+                                let (a, i) = k.get_untracked();
+                                let feature = area_features(a)[i];
+                                render! {
+                                    FeatureList(
+                                        token: token,
+                                        tenant: tenant,
+                                        feature: feature,
+                                        back_label: "",
+                                        on_back: |_| {},
+                                    )
+                                }
+                            },
+                        )
+                        Show(when: move || page.get() == Page::Agent) {
+                            AgentScreen(token: token, tenant: tenant, chat: chat)
+                        }
+                        Show(when: move || page.get() == Page::Pad) {
+                            staff::OrderPad(token: token, tenant: tenant)
+                        }
+                        Show(when: move || page.get() == Page::Board && !split.get()) {
+                            staff::OrderBoard(board: board)
+                        }
+                        Show(when: move || page.get() == Page::Board && split.get()) {
+                            staff::OrderDetail(board: board)
+                        }
+                    }
                 }
-                Show(when: move || page.get() == Page::Pad) {
-                    staff::OrderPad(token: token, tenant: tenant)
-                }
-                Show(when: move || page.get() == Page::Board) {
-                    staff::OrderBoard(token: token, tenant: tenant)
-                }
-                TabBar(area: area, page: page)
+                TabBar(area: area, page: page, left: rail)
                 // 開いている間は表の画面を触れないようにし、タップで閉じる。
                 Show(when: move || open.get()) {
                     View(
@@ -1332,7 +1424,7 @@ fn tab_for_page(area: usize, page: Page) -> usize {
 /// 選んだ印がガラスの粒のように滑って動く）。中身は分野ごとに差し替わる。
 #[cfg(target_os = "ios")]
 #[component]
-fn tab_bar(area: RwSignal<usize>, page: RwSignal<Page>) -> Element {
+fn tab_bar(area: RwSignal<usize>, page: RwSignal<Page>, left: Signal<f32>) -> Element {
     let insets = safe_area_insets();
     let bottom = insets.get_untracked().bottom as f32;
     let items = computed(move || tab_labels(area.get()));
@@ -1353,14 +1445,15 @@ fn tab_bar(area: RwSignal<usize>, page: RwSignal<Page>) -> Element {
             icons: icons,
             selected: selected,
             on_select: move |i: usize| page.set(page_for_tab(area.get_untracked(), i)),
-            style: css!(
+            // iPad では左の一覧を避け、右の画面の下に置く。
+            style: computed(move || css!(
                 position: PositionKind::Absolute,
-                left: px(0),
+                left: px(left.get()),
                 right: px(0),
                 bottom: px(0),
                 height: px(49.0 + bottom),
             )
-            .z_index(10),
+            .z_index(10)),
         )
     }
 }
@@ -1368,14 +1461,14 @@ fn tab_bar(area: RwSignal<usize>, page: RwSignal<Page>) -> Element {
 /// iOS 以外は、自作のタブをガラスの板（iOS 以外はすりガラス風）の上に並べる。
 #[cfg(not(target_os = "ios"))]
 #[component]
-fn tab_bar(area: RwSignal<usize>, page: RwSignal<Page>) -> Element {
+fn tab_bar(area: RwSignal<usize>, page: RwSignal<Page>, left: Signal<f32>) -> Element {
     let insets = safe_area_insets();
     render! {
         View(
             style: computed(move || {
                 css!(
                     position: PositionKind::Absolute,
-                    left: px(16),
+                    left: px(left.get() + 16.0),
                     right: px(16),
                     bottom: px((insets.get().bottom as f32).max(12.0)),
                     height: px(60),
