@@ -1,5 +1,8 @@
 // 見えない部品。キーボードが出る・引っ込むたびに、画面の下端から測った高さを
 // "change" { height } で Rust に知らせる。
+//
+// キーボードが出ている間は、画面を下へなでるとキーボードを閉じる。入力のある画面には
+// どこにもこの部品があるので、ここで見張る。
 
 #if canImport(UIKit)
 import UIKit
@@ -8,10 +11,12 @@ import WhiskerModule
 @objc(FieldKeyboardObserverView)
 public final class FieldKeyboardObserverView: WhiskerUI<UIView> {
     private var observer: NSObjectProtocol?
+    private let dismiss = KeyboardSwipeDown()
 
     @objc public override func createView() -> UIView {
-        let view = UIView()
+        let view = HostView()
         view.isUserInteractionEnabled = false
+        view.onWindow = { [weak self] window in self?.dismiss.attach(to: window) }
         observer = NotificationCenter.default.addObserver(
             forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -22,13 +27,70 @@ public final class FieldKeyboardObserverView: WhiskerUI<UIView> {
 
     deinit {
         if let observer { NotificationCenter.default.removeObserver(observer) }
+        dismiss.detach()
     }
 
     private func keyboardWillChange(_ note: Notification) {
         guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
         let screen = window?.windowScene?.screen.bounds ?? UIScreen.main.bounds
         let height = max(0, screen.maxY - frame.minY)
+        dismiss.keyboardShown = height > 0
         WhiskerCustomEvent.dispatch(from: self, name: "change", params: ["height": Double(height)])
+    }
+}
+
+/// 窓に付いた・外れたを知らせる入れ物。
+private final class HostView: UIView {
+    var onWindow: ((UIWindow?) -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onWindow?(window)
+    }
+}
+
+/// 窓全体で下向きのなでる動きを見張り、キーボードを閉じる。触れたものはそのまま届ける。
+final class KeyboardSwipeDown: NSObject, UIGestureRecognizerDelegate {
+    private let pan = UIPanGestureRecognizer()
+    var keyboardShown = false
+
+    override init() {
+        super.init()
+        pan.addTarget(self, action: #selector(didPan))
+        pan.delegate = self
+        pan.cancelsTouchesInView = false
+        pan.delaysTouchesBegan = false
+        pan.delaysTouchesEnded = false
+    }
+
+    func attach(to window: UIWindow?) {
+        detach()
+        window?.addGestureRecognizer(pan)
+    }
+
+    func detach() {
+        pan.view?.removeGestureRecognizer(pan)
+    }
+
+    @objc private func didPan() {
+        guard keyboardShown, pan.state == .changed || pan.state == .ended else { return }
+        let move = pan.translation(in: pan.view)
+        if move.y > 24 && move.y > abs(move.x) {
+            pan.view?.endEditing(true)
+        }
+    }
+
+    func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        guard keyboardShown else { return false }
+        let v = pan.velocity(in: pan.view)
+        return v.y > 0 && v.y > abs(v.x)
+    }
+
+    func gestureRecognizer(
+        _ recognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+    ) -> Bool {
+        true
     }
 }
 #endif

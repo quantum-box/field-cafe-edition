@@ -27,6 +27,7 @@ use field_glass::{
     Sheet as SystemSheet, TabBar as SystemTabBar,
 };
 use serde_json::Value;
+use whisker::ElementHandle;
 use whisker::css::{
     AlignItems, Border, BorderStyle, Color, Display, EasingFunction, FlexDirection, FontWeight,
     JustifyContent, Overflow, PositionKind, TextAlign, TextOverflow, TransformFn, Transition,
@@ -34,7 +35,6 @@ use whisker::css::{
 };
 use whisker::event::TouchEvent;
 use whisker::prelude::*;
-use whisker::ElementHandle;
 use whisker::runtime::view::{Element, observe_layout};
 use whisker_input::{AutoCapitalize, Input, InputRef, KeyboardType, ReturnKey};
 use whisker_safe_area::safe_area_insets;
@@ -624,7 +624,11 @@ enum Page {
 
 /// 機能一覧の前に並べる、専用の画面。
 fn area_extras(area: usize) -> &'static [Page] {
-    if area == 0 { &[Page::Pad, Page::Board] } else { &[] }
+    if area == 0 {
+        &[Page::Pad, Page::Board]
+    } else {
+        &[]
+    }
 }
 
 fn page_label(page: Page) -> &'static str {
@@ -693,11 +697,26 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
         let (width, height) = size.get();
         is_split(width, height)
     });
-    let rail = computed(move || if split.get() { rail_width(size.get().0) } else { 0.0 });
+    let rail = computed(move || {
+        if split.get() {
+            rail_width(size.get().0)
+        } else {
+            0.0
+        }
+    });
     let open_order = move |_| {
         area.set(0);
         page.set(Page::Board);
     };
+    // 注文ボード・注文履歴の「追加注文」：同じ席で注文入力を開く。
+    provide_context(staff::AddOnOrder(Callback::new(move |table: String| {
+        pad.start_add_on(table);
+        if let Some(selected) = back.target.get_untracked() {
+            selected.set(None);
+        }
+        area.set(0);
+        page.set(Page::Pad);
+    })));
 
     let offset = computed(move || {
         drag.get()
@@ -994,7 +1013,6 @@ fn area_symbol(name: &str) -> &'static str {
     }
 }
 
-
 /// 設定のシートの行の鍵（機能名と重ならない文字）。
 #[cfg(target_os = "ios")]
 const SIGN_OUT_KEY: &str = "__sign_out";
@@ -1042,7 +1060,9 @@ fn drawer_items(
     let tenant_name =
         computed(move || tenant.with(|t| t.as_ref().map(|t| t.name.clone()).unwrap_or_default()));
     let environment = computed(move || {
-        tenant.with(|t| environment_label(t.as_ref().map_or("", |t| t.environment.as_str())).to_owned())
+        tenant.with(|t| {
+            environment_label(t.as_ref().map_or("", |t| t.environment.as_str())).to_owned()
+        })
     });
 
     let sections = computed(move || {
@@ -1059,8 +1079,7 @@ fn drawer_items(
                 })
             })
             .collect();
-        json!([{ "title": "分野", "rows": areas }])
-        .to_string()
+        json!([{ "title": "分野", "rows": areas }]).to_string()
     });
 
     // 設定のシートの中身：今の店舗（押すと店舗の一覧に変わる）と、サインアウト。
@@ -1126,7 +1145,11 @@ fn drawer_items(
             }));
         }
         if pinned_rows.is_empty() {
-            let hint = if list.is_empty() { "" } else { "右へなぞるか長押しでピン留めできます" };
+            let hint = if list.is_empty() {
+                ""
+            } else {
+                "右へなぞるか長押しでピン留めできます"
+            };
             json!([{ "title": hint, "rows": rows }]).to_string()
         } else {
             json!([
@@ -1434,7 +1457,11 @@ fn tab_bar(area: RwSignal<usize>, page: RwSignal<Page>, left: Signal<f32>) -> El
         let mut icons: Vec<String> = area_extras(a)
             .iter()
             .map(|p| feature_symbol(page_label(*p)).to_owned())
-            .chain(area_features(a).iter().map(|f| feature_symbol(f.label).to_owned()))
+            .chain(
+                area_features(a)
+                    .iter()
+                    .map(|f| feature_symbol(f.label).to_owned()),
+            )
             .collect();
         icons.push("sparkles".to_owned());
         icons
@@ -2018,8 +2045,10 @@ fn item_detail(
         busy.set(true);
         let id = features::id(&record.get_untracked());
         spawn_local(async move {
-            let result =
-                authed(token, move |access| api::advance_order(access, &current, &id, transition)).await;
+            let result = authed(token, move |access| {
+                api::advance_order(access, &current, &id, transition)
+            })
+            .await;
             busy.set(false);
             match result {
                 Ok(order) if order.is_object() => {
@@ -2118,6 +2147,8 @@ fn detail_body(
 ) -> Element {
     // メニューは右上が「編集」、注文は「次へ進める」ボタン。
     let editable = features::is_menu(&feature);
+    let add_on = features::is_order(&feature) && item["status"] != "cancelled";
+    let for_add_on = signal(item.clone());
     let action_label = if editable {
         "編集"
     } else {
@@ -2199,6 +2230,11 @@ fn detail_body(
                     }
                     Show(when: move || !has_rows && !has_lines) {
                         Notice(message: "詳しい情報はまだ登録されていません")
+                    }
+                    Show(when: move || add_on) {
+                        View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, padding: (px(0), px(16))))  {
+                            staff::AddOnButton(order: for_add_on.get_untracked())
+                        }
                     }
                     View(style: css!(height: px(TAB_BAR_SPACE)))
                 }
@@ -2736,7 +2772,11 @@ fn glass_input_style() -> Css {
 fn glass_hairline() -> Border {
     Border::new()
         .width(px(0.5))
-        .color(if is_dark() { Color::rgba(84, 84, 88, 0.6) } else { Color::rgba(60, 60, 67, 0.25) })
+        .color(if is_dark() {
+            Color::rgba(84, 84, 88, 0.6)
+        } else {
+            Color::rgba(60, 60, 67, 0.25)
+        })
         .style(BorderStyle::Solid)
 }
 

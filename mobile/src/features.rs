@@ -66,6 +66,11 @@ pub const CUSTOMERS: Feature = Feature {
 };
 
 /// メニューの一覧か。この一覧だけ、アプリから足す・直す・消すができる。
+/// 注文の一覧か（詳細に「追加注文」を出す）。
+pub fn is_order(feature: &Feature) -> bool {
+    feature.path == ALL_ORDERS.path
+}
+
 pub fn is_menu(feature: &Feature) -> bool {
     feature.path == MENU_ITEMS.path
 }

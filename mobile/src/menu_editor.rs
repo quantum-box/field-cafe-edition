@@ -1,8 +1,8 @@
 //! メニューを 1 件足す・直す・消す画面（desktop の MenuAdmin と同じ操作）。
 //!
-//! 名前・価格・カテゴリ・説明・公開だけを扱う。サイズやトッピング、販売期間、写真は
-//! ここでは送らない（送らなければ Field 側のものがそのまま残る）ので、desktop で
-//! 設定した内容をこの画面の保存が消すことはない。
+//! 名前・価格・カテゴリ・説明・公開と、選択肢（HOT・ICE、サイズなど）を扱う。販売期間と
+//! 写真はここでは送らない。選択肢も、読み込んだものから変えたときだけ送る。送らなければ
+//! Field 側のものがそのまま残るので、desktop で設定した内容をこの画面の保存が消すことはない。
 
 use serde_json::{Value, json};
 
@@ -24,7 +24,10 @@ fn draft_of(item: &Value) -> Draft {
     let text = |key: &str| item[key].as_str().unwrap_or_default().trim().to_owned();
     Draft {
         name: text("name"),
-        price: item["price"].as_i64().map(|yen| yen.to_string()).unwrap_or_default(),
+        price: item["price"]
+            .as_i64()
+            .map(|yen| yen.to_string())
+            .unwrap_or_default(),
         category: text("category"),
         description: text("description"),
         published: item["published"].as_bool().unwrap_or(true),
@@ -45,6 +48,147 @@ fn parse_price(raw: &str) -> Option<i64> {
         return None;
     }
     digits.parse().ok()
+}
+
+/// 選択肢のまとまり 1 つ（「温度」など）。
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ChoiceGroup {
+    /// 画面の中だけの番号。名前を打っている間に行が作り直されないようにする。
+    key: usize,
+    /// Field に登録済みの行。これから足すものは `Null`。知らない項目もここに残して送り返す。
+    source: Value,
+    name: String,
+    required: bool,
+    multiple: bool,
+    options: Vec<ChoiceOption>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ChoiceOption {
+    key: usize,
+    source: Value,
+    name: String,
+    /// 価格に足す円。打ったままの文字で持つ。空は 0 円。
+    delta: String,
+}
+
+/// 「HOT / ICE」のボタンで足すまとまりの名前。
+const TEMPERATURE: &str = "温度";
+
+/// 登録済みの選択肢を、入力欄の形にする。
+fn choice_groups(saved: &Value) -> Result<Vec<ChoiceGroup>, String> {
+    let unreadable = || "選択肢を読み取れませんでした".to_owned();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let mut groups = Vec::new();
+    for group in saved.as_array().ok_or_else(unreadable)? {
+        let options = group["options"].as_array().ok_or_else(unreadable)?;
+        groups.push(ChoiceGroup {
+            key: new_key(),
+            source: group.clone(),
+            name: text(&group["name"]),
+            required: group["minSelect"].as_u64().unwrap_or_default() > 0,
+            multiple: group["selectionType"] == "multiple",
+            options: options
+                .iter()
+                .map(|option| ChoiceOption {
+                    key: new_key(),
+                    source: option.clone(),
+                    name: text(&option["name"]),
+                    delta: match option["priceDelta"].as_i64().unwrap_or_default() {
+                        0 => String::new(),
+                        yen => yen.to_string(),
+                    },
+                })
+                .collect(),
+        });
+    }
+    Ok(groups)
+}
+
+fn new_key() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 足したばかりのまとまり。`options` は最初から入れておく選択肢の名前。
+fn new_group(name: &str, required: bool, options: &[&str]) -> ChoiceGroup {
+    ChoiceGroup {
+        key: new_key(),
+        name: name.to_owned(),
+        required,
+        options: options
+            .iter()
+            .map(|name| ChoiceOption {
+                key: new_key(),
+                name: (*name).to_owned(),
+                ..ChoiceOption::default()
+            })
+            .collect(),
+        ..ChoiceGroup::default()
+    }
+}
+
+/// 足す金額。空は 0 円。引く金額（-50）も読む。
+fn parse_delta(raw: &str) -> Option<i64> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Some(0);
+    }
+    match raw.strip_prefix(['-', '－', '−']) {
+        Some(rest) => parse_price(rest).map(|yen| -yen),
+        None => parse_price(raw.trim_start_matches(['+', '＋'])),
+    }
+}
+
+/// 保存で送る選択肢。足りない入力は、画面に出す文言で断る。
+fn choices_body(groups: &[ChoiceGroup]) -> Result<Value, String> {
+    let mut body = Vec::new();
+    for group in groups {
+        let name = group.name.trim();
+        if name.is_empty() {
+            return Err("選択肢のまとまりの名前を入力してください（例：温度）".into());
+        }
+        if group.options.is_empty() {
+            return Err(format!("「{name}」に選択肢がありません"));
+        }
+        let mut options = Vec::new();
+        for option in &group.options {
+            let option_name = option.name.trim();
+            if option_name.is_empty() {
+                return Err(format!("「{name}」に名前のない選択肢があります"));
+            }
+            let delta = parse_delta(&option.delta)
+                .ok_or_else(|| format!("「{option_name}」の追加料金は数字で入力してください"))?;
+            options.push(json!({
+                "id": option.source["id"],
+                "currency": option.source["currency"],
+                "status": option.source["status"],
+                "name": option_name,
+                "priceDelta": delta,
+            }));
+        }
+        let saved_min = group.source["minSelect"].as_u64().unwrap_or_default();
+        let saved_max = group.source["maxSelect"].as_u64().unwrap_or_default();
+        let saved_count = group.source["options"].as_array().map_or(0, Vec::len) as u64;
+        let was_multiple = group.source["selectionType"] == "multiple";
+        // desktop などで「2 つまで」のように決めてあれば残す。ほかは送らず、個数から決めてもらう。
+        let limited = group.multiple && was_multiple && saved_max < saved_count;
+        body.push(json!({
+            "id": group.source["id"],
+            "status": group.source["status"],
+            "name": name,
+            "selectionType": if group.multiple { "multiple" } else { "single" },
+            "required": group.required,
+            "minSelect": match (group.required, group.multiple) {
+                (false, _) => 0,
+                (true, true) => saved_min.max(1),
+                (true, false) => 1,
+            },
+            "maxSelect": if limited { json!(saved_max) } else { Value::Null },
+            "options": options,
+        }));
+    }
+    Ok(Value::Array(body))
 }
 
 /// 保存で送る本文。足りない・読めない入力は、画面に出す文言で断る。
@@ -122,6 +266,34 @@ pub fn menu_editor(
     // 「削除」を 1 回押すと確認を出す。もう 1 回押して初めて消す。
     let confirming_delete = signal(false);
     let keyboard = signal(0.0_f32);
+    // 選択肢。登録済みの商品は読み込みが終わるまで None で、その間の保存では送らない。
+    let choices = signal(is_new.then(Vec::<ChoiceGroup>::new));
+    let saved_choices = signal(Vec::<ChoiceGroup>::new());
+    let choices_error = signal(String::new());
+    let choices_id = id.clone();
+    let load_choices = Callback::new(move |_: ()| {
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        choices_error.set(String::new());
+        let id = choices_id.clone();
+        spawn_local(async move {
+            let result = authed(token, move |access| {
+                api::fetch_menu_item_choices(access, &current, &id)
+            })
+            .await;
+            match result.and_then(|saved| choice_groups(&saved)) {
+                Ok(groups) => {
+                    saved_choices.set(groups.clone());
+                    choices.set(Some(groups));
+                }
+                Err(message) => choices_error.set(message),
+            }
+        });
+    });
+    if !is_new {
+        load_choices.call();
+    }
     let has_categories = !categories.is_empty();
     let categories = signal(categories.clone());
 
@@ -144,7 +316,7 @@ pub fn menu_editor(
         let Some(current) = tenant.get_untracked() else {
             return;
         };
-        let body = match save_body(&Draft {
+        let mut body = match save_body(&Draft {
             name: name.get_untracked(),
             price: price.get_untracked(),
             category: category.get_untracked(),
@@ -154,6 +326,14 @@ pub fn menu_editor(
             Ok(body) => body,
             Err(message) => return error.set(message),
         };
+        if let Some(groups) = choices.get_untracked()
+            && groups != saved_choices.get_untracked()
+        {
+            match choices_body(&groups) {
+                Ok(groups) => body["optionGroups"] = groups,
+                Err(message) => return error.set(message),
+            }
+        }
         busy.set(true);
         error.set(String::new());
         let id = save_id.clone();
@@ -185,8 +365,10 @@ pub fn menu_editor(
         let id = delete_id.clone();
         spawn_local(async move {
             let for_call = id.clone();
-            let result =
-                authed(token, move |access| api::delete_menu_item(access, &current, &for_call)).await;
+            let result = authed(token, move |access| {
+                api::delete_menu_item(access, &current, &for_call)
+            })
+            .await;
             busy.set(false);
             match result {
                 Ok(()) => on_deleted.run(id),
@@ -304,6 +486,25 @@ pub fn menu_editor(
                             )
                         }
                     }
+                    SectionHeader(title: "選択肢（HOT・ICE、サイズなど）")
+                    Show(when: move || choices.with(Option::is_none) && choices_error.get().is_empty()) {
+                        Notice(message: "選択肢を読み込んでいます…")
+                    }
+                    Show(when: move || !choices_error.get().is_empty()) {
+                        ErrorNotice(message: computed(move || {
+                            format!("{}。ほかの項目は保存できます。選択肢は今のまま残ります。", choices_error.get())
+                        }))
+                        View(
+                            style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(0), px(16))),
+                        ) {
+                            View(style: chip_style(false), on_tap: move |_| load_choices.call()) {
+                                Text(value: "もう一度読み込む", style: chip_text_style(false))
+                            }
+                        }
+                    }
+                    Show(when: move || choices.with(Option::is_some)) {
+                        ChoiceGroupsForm(choices: choices)
+                    }
                     SectionHeader(title: "お客さまへの公開")
                     View(
                         style: css!(
@@ -411,12 +612,225 @@ pub fn menu_editor(
     }
 }
 
+/// 選択肢のまとまり 1 つを書き換える。
+fn edit_group(
+    choices: RwSignal<Option<Vec<ChoiceGroup>>>,
+    key: usize,
+    edit: impl FnOnce(&mut ChoiceGroup),
+) {
+    choices.update(|groups| {
+        if let Some(group) = groups.iter_mut().flatten().find(|group| group.key == key) {
+            edit(group);
+        }
+    });
+}
+
+/// 選択肢の入力欄。まとまり（温度）ごとに 1 枚のカードで、中に HOT・ICE などを並べる。
+#[component]
+fn choice_groups_form(choices: RwSignal<Option<Vec<ChoiceGroup>>>) -> Element {
+    let has_temperature = computed(move || {
+        choices.with(|groups| {
+            groups
+                .iter()
+                .flatten()
+                .any(|group| group.name.trim() == TEMPERATURE)
+        })
+    });
+    let add = move |group: ChoiceGroup| {
+        choices.update(|groups| groups.get_or_insert_with(Vec::new).push(group));
+    };
+    render! {
+        View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(12))) {
+            ForEach(
+                each: move || choices.get().unwrap_or_default(),
+                key: |group: &ChoiceGroup| group.key,
+                children: move |group: ReadSignal<ChoiceGroup>| {
+                    render! { ChoiceGroupCard(choices: choices, group: group.get_untracked()) }
+                },
+            )
+            View(
+                style: css!(
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    gap: px(8),
+                    padding: (px(0), px(16)),
+                ),
+            ) {
+                Show(when: move || !has_temperature.get()) {
+                    View(
+                        style: chip_style(false),
+                        on_tap: move |_| add(new_group(TEMPERATURE, true, &["HOT", "ICE"])),
+                    ) {
+                        Text(value: "＋ HOT / ICE", style: chip_text_style(false))
+                    }
+                }
+                View(
+                    style: chip_style(false),
+                    on_tap: move |_| add(new_group("", false, &[""])),
+                ) {
+                    Text(value: "＋ ほかの選択肢", style: chip_text_style(false))
+                }
+            }
+        }
+    }
+}
+
+fn choice_row_style() -> Css {
+    form_row_style()
+        .flex_direction(FlexDirection::Row)
+        .align_items(AlignItems::Center)
+}
+
+fn choice_remove_style() -> Css {
+    css!(
+        display: Display::Flex,
+        flex_direction: FlexDirection::Row,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        width: px(64),
+        height: px(48),
+        flex_shrink: 0.0,
+    )
+}
+
+#[component]
+fn choice_group_card(choices: RwSignal<Option<Vec<ChoiceGroup>>>, group: ChoiceGroup) -> Element {
+    let key = group.key;
+    let name = signal(group.name.clone());
+    effect(move || {
+        let name = name.get();
+        edit_group(choices, key, |group| group.name = name);
+    });
+    let required = signal(group.required);
+    let multiple = signal(group.multiple);
+    render! {
+        View(style: group_style()) {
+            View(style: choice_row_style().border_bottom(hairline())) {
+                Input(
+                    text: name,
+                    placeholder: "まとまりの名前（例：サイズ）",
+                    return_key: ReturnKey::Next,
+                    style: field_style().flex_grow(1.0).flex_basis(px(0)),
+                )
+                View(
+                    style: choice_remove_style(),
+                    on_tap: move |_| choices.update(|groups| {
+                        if let Some(groups) = groups {
+                            groups.retain(|group| group.key != key);
+                        }
+                    }),
+                ) {
+                    Text(value: "削除", style: css!(color: hex(RED), font_size: px(15)))
+                }
+            }
+            View(
+                style: choice_row_style()
+                    .gap(px(8))
+                    .padding((px(10), px(16), px(10), px(0)))
+                    .border_bottom(hairline()),
+            ) {
+                View(
+                    style: computed(move || chip_style(required.get())),
+                    on_tap: move |_| {
+                        let next = !required.get_untracked();
+                        required.set(next);
+                        edit_group(choices, key, |group| group.required = next);
+                    },
+                ) {
+                    Text(value: "必ず選ぶ", style: computed(move || chip_text_style(required.get())))
+                }
+                View(
+                    style: computed(move || chip_style(multiple.get())),
+                    on_tap: move |_| {
+                        let next = !multiple.get_untracked();
+                        multiple.set(next);
+                        edit_group(choices, key, |group| group.multiple = next);
+                    },
+                ) {
+                    Text(value: "いくつでも選べる", style: computed(move || chip_text_style(multiple.get())))
+                }
+            }
+            ForEach(
+                each: move || choices.with(|groups| {
+                    groups
+                        .iter()
+                        .flatten()
+                        .find(|group| group.key == key)
+                        .map(|group| group.options.clone())
+                        .unwrap_or_default()
+                }),
+                key: |option: &ChoiceOption| option.key,
+                children: move |option: ReadSignal<ChoiceOption>| {
+                    render! { ChoiceOptionRow(choices: choices, group_key: key, option: option.get_untracked()) }
+                },
+            )
+            View(
+                style: choice_row_style().height(px(48)),
+                on_tap: move |_| edit_group(choices, key, |group| {
+                    group.options.push(ChoiceOption { key: new_key(), ..ChoiceOption::default() });
+                }),
+            ) {
+                Text(value: "＋ 選択肢を足す", style: css!(color: hex(TINT), font_size: px(17)))
+            }
+        }
+    }
+}
+
+#[component]
+fn choice_option_row(
+    choices: RwSignal<Option<Vec<ChoiceGroup>>>,
+    group_key: usize,
+    option: ChoiceOption,
+) -> Element {
+    let key = option.key;
+    let name = signal(option.name.clone());
+    let delta = signal(option.delta.clone());
+    effect(move || {
+        let (name, delta) = (name.get(), delta.get());
+        edit_group(choices, group_key, |group| {
+            if let Some(option) = group.options.iter_mut().find(|option| option.key == key) {
+                option.name = name;
+                option.delta = delta;
+            }
+        });
+    });
+    render! {
+        View(style: choice_row_style().border_bottom(hairline())) {
+            Input(
+                text: name,
+                placeholder: "名前（例：L）",
+                return_key: ReturnKey::Next,
+                style: field_style().flex_grow(1.0).flex_basis(px(0)),
+            )
+            Input(
+                text: delta,
+                placeholder: "＋0円",
+                keyboard_type: KeyboardType::Number,
+                style: field_style().width(px(88)).flex_shrink(0.0),
+            )
+            View(
+                style: choice_remove_style(),
+                on_tap: move |_| edit_group(choices, group_key, |group| {
+                    group.options.retain(|option| option.key != key);
+                }),
+            ) {
+                Text(value: "外す", style: css!(color: hex(RED), font_size: px(15)))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn draft(name: &str, price: &str) -> Draft {
-        Draft { name: name.to_owned(), price: price.to_owned(), published: true, ..Draft::default() }
+        Draft {
+            name: name.to_owned(),
+            price: price.to_owned(),
+            published: true,
+            ..Draft::default()
+        }
     }
 
     #[test]
@@ -475,15 +889,27 @@ mod tests {
                 published: false,
             }
         );
-        assert_eq!(draft_of(&Value::Null), Draft { published: true, ..Draft::default() });
+        assert_eq!(
+            draft_of(&Value::Null),
+            Draft {
+                published: true,
+                ..Draft::default()
+            }
+        );
     }
 
     #[test]
     fn a_saved_item_replaces_its_row_or_joins_the_list() {
-        let mut items = vec![json!({ "id": "a", "name": "旧" }), json!({ "id": "b", "name": "B" })];
+        let mut items = vec![
+            json!({ "id": "a", "name": "旧" }),
+            json!({ "id": "b", "name": "B" }),
+        ];
         upsert(&mut items, json!({ "id": "a", "name": "新" }));
         upsert(&mut items, json!({ "id": "c", "name": "C" }));
-        let names: Vec<&str> = items.iter().filter_map(|item| item["name"].as_str()).collect();
+        let names: Vec<&str> = items
+            .iter()
+            .filter_map(|item| item["name"].as_str())
+            .collect();
         assert_eq!(names, ["新", "B", "C"]);
     }
 
@@ -497,5 +923,65 @@ mod tests {
             json!({ "category": "フード" }),
         ];
         assert_eq!(categories(&items), ["ドリンク", "フード"]);
+    }
+
+    /// Field に入っている形（GET /v1/menu/items/{id}/selections）。
+    fn saved_latte() -> Value {
+        json!([
+            {
+                "id": "opg_custom", "name": "カスタマイズ", "selectionType": "multiple",
+                "minSelect": 0, "maxSelect": 2, "status": "ACTIVE",
+                "options": [
+                    { "id": "opo_shot", "name": "ショット追加", "priceDelta": 50, "currency": "JPY", "status": "ACTIVE" },
+                    { "id": "opo_soy", "name": "豆乳", "priceDelta": 50, "currency": "JPY", "status": "ACTIVE" },
+                    { "id": "opo_less", "name": "少なめ", "priceDelta": -30, "currency": null, "status": "ACTIVE" },
+                ],
+            },
+        ])
+    }
+
+    #[test]
+    fn hot_ice_becomes_a_required_single_choice() {
+        let body = choices_body(&[new_group(TEMPERATURE, true, &["HOT", "ICE"])]).unwrap();
+        assert_eq!(
+            body,
+            json!([{
+                "id": null, "status": null, "name": "温度", "selectionType": "single",
+                "required": true, "minSelect": 1, "maxSelect": null,
+                "options": [
+                    { "id": null, "currency": null, "status": null, "name": "HOT", "priceDelta": 0 },
+                    { "id": null, "currency": null, "status": null, "name": "ICE", "priceDelta": 0 },
+                ],
+            }])
+        );
+    }
+
+    #[test]
+    fn saved_choices_keep_their_ids_and_limits() {
+        let mut groups = choice_groups(&saved_latte()).unwrap();
+        groups.push(new_group(TEMPERATURE, true, &["HOT", "ICE"]));
+        let body = choices_body(&groups).unwrap();
+        assert_eq!(body[0]["id"], "opg_custom");
+        assert_eq!(body[0]["maxSelect"], 2);
+        assert_eq!(body[0]["options"][0]["id"], "opo_shot");
+        assert_eq!(body[0]["options"][2]["priceDelta"], -30);
+        assert_eq!(body[1]["name"], "温度");
+        // 1 つだけに変えたら、前の上限は送らない。
+        groups[0].multiple = false;
+        assert_eq!(choices_body(&groups).unwrap()[0]["maxSelect"], Value::Null);
+    }
+
+    #[test]
+    fn incomplete_choices_are_refused() {
+        assert!(choices_body(&[new_group("", false, &["L"])]).is_err());
+        assert!(choices_body(&[new_group("サイズ", false, &[])]).is_err());
+        assert!(choices_body(&[new_group("サイズ", false, &[" "])]).is_err());
+        let mut group = new_group("サイズ", false, &["L"]);
+        group.options[0].delta = "百円".to_owned();
+        assert!(choices_body(&[group]).is_err());
+        assert!(choice_groups(&json!({ "error": "x" })).is_err());
+        assert_eq!(parse_delta(" "), Some(0));
+        assert_eq!(parse_delta("＋100"), Some(100));
+        assert_eq!(parse_delta("-50"), Some(-50));
     }
 }
