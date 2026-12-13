@@ -719,9 +719,34 @@ export interface MenuItemInput {
    * with their own ids, so a save that includes them replaces the set.
    */
   optionGroups?: OptionGroupInput[]
+  /**
+   * 種類（ブルーベリー・キウイなど）。省略は据え置き。Field は送った行だけを足す・直すので、
+   * 外すものは status: ARCHIVED で送る。
+   */
+  variants?: VariantInput[]
   /** 販売期間。省略は据え置き、null は制限を外す。 */
   saleStartsAt?: string | null
   saleEndsAt?: string | null
+}
+
+export interface VariantInput {
+  /** 登録済みの行。新しい行は省略し、Cafe API が採番する。 */
+  id?: string
+  code?: string
+  name: string
+  /** この種類の値段（円）。null はメニューの価格と同じ。 */
+  price: number | null
+  status: 'ACTIVE' | 'ARCHIVED'
+}
+
+/** `GET /v1/menu/items/{id}/variants` の 1 行。`unitAmount` はこの種類の値段（円）。 */
+export interface EditableVariant {
+  id: string
+  code: string
+  name: string
+  status: string
+  unitAmount: number | null
+  currency: string | null
 }
 
 export interface ProductAvailability { soldOut: boolean }
@@ -803,6 +828,12 @@ export function fetchProductSelections(productId: string, signal?: AbortSignal):
 }
 
 /** The choices a master row currently offers, for the menu screen to edit. */
+export async function fetchMenuItemVariants(itemId: string, signal?: AbortSignal): Promise<EditableVariant[]> {
+  const body = await request<unknown>(`/v1/menu/items/${encodeURIComponent(itemId)}/variants`, { signal })
+  if (!Array.isArray(body)) throw new Error('種類を読み取れませんでした。')
+  return body as EditableVariant[]
+}
+
 export function fetchMenuItemSelections(itemId: string, signal?: AbortSignal): Promise<EditableOptionGroup[]> {
   return request<EditableOptionGroup[]>(`/v1/menu/items/${encodeURIComponent(itemId)}/selections`, { signal }).then((groups) => {
     if (!Array.isArray(groups) || groups.some((group) => !group.id || !Array.isArray(group.options) || group.options.some((option) => !option.id))) {

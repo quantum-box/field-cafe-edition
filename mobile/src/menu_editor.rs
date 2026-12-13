@@ -1,13 +1,15 @@
 //! メニューを 1 件足す・直す・消す画面（desktop の MenuAdmin と同じ操作）。
 //!
 //! 名前・価格・カテゴリ・説明・公開と、種類（ブルーベリー・キウイなど）・選択肢（HOT・ICE、
-//! サイズなど）・販売期間を扱う。写真はここでは送らない。種類と選択肢も、読み込んだものから
+//! サイズなど）・販売期間・写真を扱う。写真は選んだときにすぐ上げる（保存を待たない）。種類と選択肢も、読み込んだものから
 //! 変えたときだけ送る。送らなければ Field 側のものがそのまま残るので、desktop で設定した内容を
 //! この画面の保存が消すことはない。
 
 use serde_json::{Value, json};
 
 use super::*;
+use crate::category_editor::{CategoryEditor, SavedCategories};
+use crate::menu_import::MenuImport;
 use crate::staff::{button_style, button_text_style, chip_style, chip_text_style};
 
 /// 入力欄の中身。価格は打ったままの文字で持ち、保存するときに数にする。
@@ -36,7 +38,7 @@ fn draft_of(item: &Value) -> Draft {
 }
 
 /// 打った価格を円の整数にする。「¥1,200」「１２００円」も読む。
-fn parse_price(raw: &str) -> Option<i64> {
+pub(crate) fn parse_price(raw: &str) -> Option<i64> {
     let digits: String = raw
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, ',' | '，' | '¥' | '￥' | '円'))
@@ -194,6 +196,71 @@ fn choice_groups(saved: &Value) -> Result<Vec<ChoiceGroup>, String> {
 fn new_key() -> usize {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `key` の行を `step`（-1 で上、1 で下）だけ動かす。端なら動かさない。
+fn shift<T>(rows: &mut [T], key: usize, step: isize, key_of: impl Fn(&T) -> usize) {
+    if let Some(index) = rows.iter().position(|row| key_of(row) == key) {
+        let target = index as isize + step;
+        if (0..rows.len() as isize).contains(&target) {
+            rows.swap(index, target as usize);
+        }
+    }
+}
+
+/// ほかのメニューの種類を、このメニューに新しく足す形にする（Field の id は付けない）。
+/// 値段はそのメニューの価格と同じなら空（このメニューの価格になる）、違えばその値段。
+fn copied_variants(saved: &Value, source_price: Option<i64>) -> Result<Vec<Variant>, String> {
+    Ok(variants_of(saved, source_price)?
+        .into_iter()
+        .map(|variant| Variant {
+            key: new_key(),
+            source: Value::Null,
+            ..variant
+        })
+        .collect())
+}
+
+/// ほかのメニューの選択肢を、このメニューに新しく足す形にする。必須や「2 つまで」の決まりは残す。
+fn copied_choices(saved: &Value) -> Result<Vec<ChoiceGroup>, String> {
+    Ok(choice_groups(saved)?
+        .into_iter()
+        .map(|group| {
+            let limits = json!({
+                "minSelect": group.source["minSelect"],
+                "maxSelect": group.source["maxSelect"],
+                "selectionType": group.source["selectionType"],
+                "options": group.source["options"],
+            });
+            ChoiceGroup {
+                key: new_key(),
+                source: limits,
+                options: group
+                    .options
+                    .into_iter()
+                    .map(|option| ChoiceOption {
+                        key: new_key(),
+                        source: Value::Null,
+                        ..option
+                    })
+                    .collect(),
+                ..group
+            }
+        })
+        .collect())
+}
+
+/// 写すときに、同じ名前のものは重ねない。
+fn merge_by_name<T: Clone>(into: &mut Vec<T>, more: Vec<T>, name_of: impl Fn(&T) -> String) {
+    for row in more {
+        let name = name_of(&row);
+        if !into
+            .iter()
+            .any(|known| name_of(known).trim() == name.trim())
+        {
+            into.push(row);
+        }
+    }
 }
 
 /// 足したばかりのまとまり。`options` は最初から入れておく選択肢の名前。
@@ -398,7 +465,7 @@ fn sale_period_body(
                 day.with_year(day.year() + 1)
                     .ok_or_else(|| "販売終了日を読み取れませんでした".to_owned())?,
             ),
-            Some(from) if day.year() > from.year() + 1 => {
+            Some(from) if !year_given && day.year() > from.year() + 1 => {
                 return Err("販売終了日を読み取れませんでした".into());
             }
             Some(from) if day < from => return Err("販売終了日が開始日より前になっています".into()),
@@ -412,6 +479,16 @@ fn sale_period_body(
         start_day.map_or(Value::Null, midnight),
         end_day.map_or(Value::Null, |day| midnight(day + chrono::Duration::days(1))),
     ))
+}
+
+/// Cafe API が受ける写真の種類と大きさ（10MB まで）。iPhone の写真は選んだときに JPEG になっている。
+fn photo_problem(content_type: &str, size: usize) -> Option<&'static str> {
+    let accepted = matches!(
+        content_type,
+        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+    );
+    (!accepted || size == 0 || size > 10 * 1024 * 1024)
+        .then_some("写真は10MB以下のJPEG・PNG・WebP・GIFを選んでください")
 }
 
 /// 一覧に出てくるカテゴリ名（出てきた順、重複なし）。入力の候補に出す。
@@ -452,10 +529,16 @@ pub fn menu_editor(
     /// 直す 1 件。`Null` なら新しく足す。
     item: Value,
     categories: Vec<String>,
+    /// 種類と選択肢を写せる、ほかのメニュー（一覧の 1 件ずつ）。
+    others: Vec<Value>,
     on_close: Callback<()>,
     on_saved: Callback<Value>,
+    /// 写真からまとめて足したメニュー。
+    on_imported: Callback<Vec<Value>>,
     on_deleted: Callback<String>,
 ) -> Element {
+    // メニュー表の写真からまとめて足す画面を重ねているか（新しく足すときだけ）。
+    let importing = signal(false);
     let id = features::id(&item);
     let is_new = id.is_empty();
     let draft = draft_of(&item);
@@ -526,6 +609,107 @@ pub fn menu_editor(
     if !is_new {
         load_choices.call();
     }
+    // ほかのメニューから種類と選択肢を写す。写すのは画面の中だけで、保存で Field に入る。
+    let others: Vec<(String, String, Option<i64>)> = others
+        .iter()
+        .map(|other| {
+            (
+                features::id(other),
+                other["name"].as_str().unwrap_or_default().trim().to_owned(),
+                other["price"].as_i64(),
+            )
+        })
+        .filter(|(other_id, name, _)| !other_id.is_empty() && *other_id != id && !name.is_empty())
+        .collect();
+    let has_others = !others.is_empty();
+    let others = signal(others);
+    let copy_note = signal(String::new());
+    let copying = signal(false);
+    let copy_from = Callback::new(
+        move |(source_id, source_name, source_price): (String, String, Option<i64>)| {
+            let Some(current) = tenant.get_untracked() else {
+                return;
+            };
+            // 自分の種類・選択肢を読み終わる前に写すと、読み終わったときに上書きされる。
+            if copying.get_untracked()
+                || variants.with_untracked(Option::is_none)
+                || choices.with_untracked(Option::is_none)
+            {
+                return copy_note.set("読み込みが終わってから写してください".to_owned());
+            }
+            copying.set(true);
+            copy_note.set(format!("「{source_name}」から写しています…"));
+            spawn_local(async move {
+                let result = authed(token, move |access| {
+                    let saved_variants =
+                        api::fetch_menu_item_variants(access, &current, &source_id)?;
+                    let saved_choices = api::fetch_menu_item_choices(access, &current, &source_id)?;
+                    Ok((
+                        copied_variants(&saved_variants, source_price)?,
+                        copied_choices(&saved_choices)?,
+                    ))
+                })
+                .await;
+                copying.set(false);
+                match result {
+                    Ok((more_variants, more_choices)) => {
+                        let counts = (more_variants.len(), more_choices.len());
+                        variants.update(|rows| {
+                            merge_by_name(rows.get_or_insert_with(Vec::new), more_variants, |row| {
+                                row.name.clone()
+                            })
+                        });
+                        choices.update(|groups| {
+                            merge_by_name(
+                                groups.get_or_insert_with(Vec::new),
+                                more_choices,
+                                |group| group.name.clone(),
+                            )
+                        });
+                        copy_note.set(match counts {
+                        (0, 0) => format!("「{source_name}」には種類も選択肢もありません"),
+                        (v, c) => format!("「{source_name}」から種類 {v} 件・選択肢 {c} まとまりを写しました。保存すると入ります"),
+                    });
+                    }
+                    Err(message) => copy_note.set(message),
+                }
+            });
+        },
+    );
+    // 写真。登録済みの品だけ。選んだらすぐ上げて、付いた枚数を出し直す。
+    let photo_count = signal(item["imageUrls"].as_array().map_or(0, Vec::len));
+    let photo_busy = signal(false);
+    let photo_error = signal(String::new());
+    let photo_id = id.clone();
+    let on_photo = Callback::new(move |file: field_glass::PickedFile| {
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        if photo_busy.get_untracked() {
+            return;
+        }
+        photo_error.set(String::new());
+        photo_busy.set(true);
+        let id = photo_id.clone();
+        spawn_local(async move {
+            let result = authed(token, move |access| {
+                let bytes = std::fs::read(&file.path)
+                    .map_err(|e| format!("写真を読めませんでした: {e}"))?;
+                if let Some(problem) = photo_problem(&file.content_type, bytes.len()) {
+                    return Err(problem.to_owned());
+                }
+                api::upload_menu_photo(access, &current, &id, &file.content_type, &bytes)
+            })
+            .await;
+            photo_busy.set(false);
+            match result {
+                Ok(saved) => {
+                    photo_count.set(saved["imageUrls"].as_array().map_or(1, Vec::len).max(1))
+                }
+                Err(message) => photo_error.set(message),
+            }
+        });
+    });
     // 販売期間。読み込んだ値から変えたときだけ送る。
     let saved_start = sale_start_day(&item["saleStartsAt"]);
     let saved_end = sale_end_day(&item["saleEndsAt"]);
@@ -590,8 +774,10 @@ pub fn menu_editor(
             }
         });
     });
-    let has_categories = !categories.is_empty();
     let categories = signal(categories.clone());
+    let has_categories = computed(move || categories.with(|names| !names.is_empty()));
+    // カテゴリそのものを整える画面を重ねているか。
+    let arranging = signal(false);
 
     // 入力中に右へ引いて戻ると打った内容が消えるので、この画面の間は止める。
     if let Some(back) = use_context::<BackSwipe>() {
@@ -713,6 +899,57 @@ pub fn menu_editor(
                 on_action: move |_| save.call(),
             )
             KeyboardObserver(on_change: move |height: f32| keyboard.set(height))
+            Show(when: move || importing.get()) {
+                View(
+                    style: css!(
+                        position: PositionKind::Absolute,
+                        top: px(0),
+                        bottom: px(0),
+                        left: px(0),
+                        right: px(0),
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                    )
+                    .z_index(20),
+                ) {
+                    MenuImport(
+                        token: token,
+                        tenant: tenant,
+                        on_close: move |_| importing.set(false),
+                        on_registered: move |saved: Vec<Value>| on_imported.run(saved),
+                    )
+                }
+            }
+            Show(when: move || arranging.get()) {
+                View(
+                    style: css!(
+                        position: PositionKind::Absolute,
+                        top: px(0),
+                        bottom: px(0),
+                        left: px(0),
+                        right: px(0),
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                    )
+                    .z_index(20),
+                ) {
+                    CategoryEditor(
+                        token: token,
+                        tenant: tenant,
+                        on_close: move |_| arranging.set(false),
+                        on_saved: move |saved: SavedCategories| {
+                            // 開いているメニューのカテゴリも新しい名前にする。古い名前のまま保存すると、
+                            // 古い名前のカテゴリが作り直される。
+                            let typed = category.get_untracked();
+                            if let Some((_, new)) = saved.renamed.iter().find(|(old, _)| old == typed.trim()) {
+                                category.set(new.clone());
+                            }
+                            categories.set(saved.names);
+                            arranging.set(false);
+                        },
+                    )
+                }
+            }
             ScrollView(style: scroll_style()) {
                 View(style: scroll_content_style()) {
                     Show(when: move || busy.get()) {
@@ -757,6 +994,15 @@ pub fn menu_editor(
                             style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), padding: (px(6), px(16), px(0), px(16))),
                         )
                     }
+                    Show(when: move || is_new) {
+                        View(
+                            style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(16), px(16), px(0), px(16))),
+                        ) {
+                            View(style: chip_style(false), on_tap: move |_| importing.set(true)) {
+                                Text(value: "メニュー表の写真からまとめて追加", style: chip_text_style(false))
+                            }
+                        }
+                    }
                     SectionHeader(title: "メニュー名・価格")
                     View(style: group_style()) {
                         View(style: form_row_style().border_bottom(hairline())) {
@@ -777,6 +1023,27 @@ pub fn menu_editor(
                             )
                         }
                     }
+                    SectionHeader(title: "写真")
+                    Show(when: move || !photo_error.get().is_empty()) {
+                        ErrorNotice(message: computed(move || photo_error.get()))
+                    }
+                    View(style: choice_row_style().gap(px(12)).padding((px(8), px(16)))) {
+                        Show(when: move || !is_new) {
+                            AttachButton(
+                                on_pick: move |file: field_glass::PickedFile| on_photo.run(file),
+                                style: css!(width: px(40), height: px(40), flex_shrink: 0.0),
+                            )
+                        }
+                        Text(
+                            value: computed(move || match (is_new, photo_busy.get(), photo_count.get()) {
+                                (true, _, _) => "いちど保存すると、写真を付けられます".to_owned(),
+                                (false, true, _) => "写真を上げています…".to_owned(),
+                                (false, false, 0) => "写真なし。＋で撮るか選ぶと、すぐ付きます".to_owned(),
+                                (false, false, _) => "写真あり。＋で選び直すと差し替わります".to_owned(),
+                            }),
+                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(15), flex_grow: 1.0),
+                        )
+                    }
                     SectionHeader(title: "カテゴリ")
                     View(style: group_style()) {
                         View(style: form_row_style()) {
@@ -788,7 +1055,14 @@ pub fn menu_editor(
                             )
                         }
                     }
-                    Show(when: move || has_categories) {
+                    View(
+                        style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(8), px(16), px(0), px(16))),
+                    ) {
+                        View(style: chip_style(false), on_tap: move |_| arranging.set(true)) {
+                            Text(value: "カテゴリを足す・名前や順番を変える", style: chip_text_style(false))
+                        }
+                    }
+                    Show(when: move || has_categories.get()) {
                         ScrollView(
                             axis: ScrollAxis::Horizontal,
                             style: css!(height: px(32), flex_shrink: 0.0, margin_top: px(8)),
@@ -838,6 +1112,42 @@ pub fn menu_editor(
                                 placeholder: "説明（空でもよい）",
                                 return_key: ReturnKey::Done,
                                 style: field_style(),
+                            )
+                        }
+                    }
+                    Show(when: move || has_others) {
+                        SectionHeader(title: "ほかのメニューから種類・選択肢を写す")
+                        ScrollView(
+                            axis: ScrollAxis::Horizontal,
+                            style: css!(height: px(32), flex_shrink: 0.0),
+                        ) {
+                            View(
+                                style: css!(
+                                    display: Display::Flex,
+                                    flex_direction: FlexDirection::Row,
+                                    gap: px(8),
+                                    padding: (px(0), px(16)),
+                                ),
+                            ) {
+                                ForEach(
+                                    each: move || others.get(),
+                                    key: |other: &(String, String, Option<i64>)| other.0.clone(),
+                                    children: move |other: ReadSignal<(String, String, Option<i64>)>| {
+                                        let other = other.get_untracked();
+                                        let label = other.1.clone();
+                                        render! {
+                                            View(style: chip_style(false), on_tap: move |_| copy_from.run(other.clone())) {
+                                                Text(value: label, max_lines: 1u32, style: chip_text_style(false))
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        Show(when: move || !copy_note.get().is_empty()) {
+                            Text(
+                                value: computed(move || copy_note.get()),
+                                style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), padding: (px(6), px(16), px(0), px(16))),
                             )
                         }
                     }
@@ -1209,6 +1519,26 @@ fn choice_group_card(choices: RwSignal<Option<Vec<ChoiceGroup>>>, group: ChoiceG
                     style: field_style().flex_grow(1.0).flex_basis(px(0)),
                 )
                 View(
+                    style: choice_remove_style().width(px(40)),
+                    on_tap: move |_| choices.update(|groups| {
+                        if let Some(groups) = groups {
+                            shift(groups, key, -1, |group| group.key);
+                        }
+                    }),
+                ) {
+                    Text(value: "↑", style: css!(color: hex(TINT), font_size: px(20)))
+                }
+                View(
+                    style: choice_remove_style().width(px(40)),
+                    on_tap: move |_| choices.update(|groups| {
+                        if let Some(groups) = groups {
+                            shift(groups, key, 1, |group| group.key);
+                        }
+                    }),
+                ) {
+                    Text(value: "↓", style: css!(color: hex(TINT), font_size: px(20)))
+                }
+                View(
                     style: choice_remove_style(),
                     on_tap: move |_| choices.update(|groups| {
                         if let Some(groups) = groups {
@@ -1302,8 +1632,16 @@ fn choice_option_row(
                 text: delta,
                 placeholder: "＋0円",
                 keyboard_type: KeyboardType::Number,
-                style: field_style().width(px(88)).flex_shrink(0.0),
+                style: field_style().width(px(80)).flex_shrink(0.0),
             )
+            View(
+                style: choice_remove_style().width(px(40)),
+                on_tap: move |_| edit_group(choices, group_key, |group| {
+                    shift(&mut group.options, key, -1, |option| option.key);
+                }),
+            ) {
+                Text(value: "↑", style: css!(color: hex(TINT), font_size: px(20)))
+            }
             View(
                 style: choice_remove_style(),
                 on_tap: move |_| edit_group(choices, group_key, |group| {
@@ -1586,6 +1924,9 @@ mod tests {
         let (_, end) = sale_period_body("2027/12/20", "2/29", today).unwrap();
         assert_eq!(end, "2028-03-01T00:00:00+09:00");
         assert!(sale_period_body("2026/12/20", "2/30", today).is_err());
+        // 年を書けば、2 年先までの期間も入れられる。
+        let (_, end) = sale_period_body("2026/12/20", "2028/1/10", today).unwrap();
+        assert_eq!(end, "2028-01-11T00:00:00+09:00");
     }
 
     #[test]
@@ -1596,6 +1937,62 @@ mod tests {
             "2027/1/10"
         );
         assert_eq!(sale_start_day(&Value::Null), "");
+    }
+
+    #[test]
+    fn only_photos_the_api_takes_are_sent() {
+        assert_eq!(photo_problem("image/jpeg", 2_000_000), None);
+        assert!(photo_problem("image/heic", 2_000_000).is_some());
+        assert!(photo_problem("application/pdf", 10).is_some());
+        assert!(photo_problem("image/png", 0).is_some());
+        assert!(photo_problem("image/png", 11 * 1024 * 1024).is_some());
+    }
+
+    #[test]
+    fn rows_shift_but_not_past_the_ends() {
+        let mut keys = vec![1, 2, 3];
+        shift(&mut keys, 3, -1, |k| *k);
+        assert_eq!(keys, [1, 3, 2]);
+        shift(&mut keys, 1, -1, |k| *k);
+        assert_eq!(keys, [1, 3, 2]);
+        shift(&mut keys, 2, 1, |k| *k);
+        assert_eq!(keys, [1, 3, 2]);
+    }
+
+    #[test]
+    fn copied_choices_become_new_rows_that_keep_their_rules() {
+        let groups = copied_choices(&saved_latte()).unwrap();
+        let body = choices_body(&groups).unwrap();
+        // 写し元の id は持ってこない（同じ行を 2 つの商品で取り合わない）。
+        assert_eq!(body[0]["id"], Value::Null);
+        assert_eq!(body[0]["options"][0]["id"], Value::Null);
+        assert_eq!(body[0]["status"], Value::Null);
+        // 「2 つまで」は残す。
+        assert_eq!(body[0]["maxSelect"], 2);
+        assert_eq!(body[0]["options"][2]["priceDelta"], -30);
+    }
+
+    #[test]
+    fn copied_variants_are_new_and_follow_this_menus_price() {
+        let rows = copied_variants(&saved_smoothie(), Some(650)).unwrap();
+        let body = variants_body(&rows, &[]).unwrap();
+        assert_eq!(
+            body[0],
+            json!({ "id": null, "code": null, "name": "ブルーベリー", "price": null, "status": "ACTIVE" })
+        );
+        assert_eq!(body[1]["price"], 700);
+        assert_eq!(body.as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn copying_twice_does_not_double_up() {
+        let mut rows = copied_variants(&saved_smoothie(), Some(650)).unwrap();
+        merge_by_name(
+            &mut rows,
+            copied_variants(&saved_smoothie(), Some(650)).unwrap(),
+            |row| row.name.clone(),
+        );
+        assert_eq!(rows.len(), 2);
     }
 
     #[test]

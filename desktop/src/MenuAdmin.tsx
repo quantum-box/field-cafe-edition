@@ -6,11 +6,13 @@ import MenuProductPhoto from './MenuProductPhoto'
 import ProductAvailabilityControl from './ProductAvailabilityControl'
 import { navigatePath, usePathname, viewPath } from './routing'
 import { matchesSearch } from './searchText'
+import { draftVariants, variantsInput, variantsNeedSaving, type DraftVariant } from './menuVariants'
 import { saleEndDate, saleEndsAtFromDate, salePeriodHint, saleStartDate, saleStartsAtFromDate } from './salePeriod'
 import {
   createMenuItem,
   deleteMenuItem,
   fetchMenuItemSelections,
+  fetchMenuItemVariants,
   fetchMenuItems,
   updateMenuItem,
   type MenuItem,
@@ -38,6 +40,8 @@ interface Draft {
    * mention them — that is how a price change leaves the toppings alone.
    */
   optionGroupsTouched: boolean
+  /** 種類（ブルーベリー・キウイなど）。 */
+  variants: DraftVariant[]
   /** 販売開始日 (YYYY-MM-DD, 日本時間)。空は制限なし。 */
   saleStartDate: string
   /** 販売終了日 (この日まで販売)。空は制限なし。 */
@@ -52,6 +56,7 @@ const EMPTY_DRAFT: Draft = {
   published: true,
   optionGroups: [],
   optionGroupsTouched: false,
+  variants: [],
   saleStartDate: '',
   saleEndDate: '',
 }
@@ -99,6 +104,10 @@ export default function MenuAdmin() {
   const [uploadingPhoto, setUploadingPhoto] = useState(false)
   const [loadingChoices, setLoadingChoices] = useState(false)
   const [choicesFailed, setChoicesFailed] = useState(false)
+  // 読み込んだ種類。保存のとき、外した行を ARCHIVED で送るのと、変えたかどうかを見るのに使う。
+  // 読み込みに失敗したら null のまま、種類は送らない（Field の種類はそのまま残る）。
+  const [savedVariants, setSavedVariants] = useState<DraftVariant[] | null>(null)
+  const [savedPrice, setSavedPrice] = useState<number | null>(null)
   const editingRequest = useRef(0)
   const [query, setQuery] = useState('')
   const [activeCategory, setActiveCategory] = useState<string | null>(null)
@@ -212,6 +221,16 @@ export default function MenuAdmin() {
       setError(`「${empty.name}」に選択肢を1つ以上入力してください。`)
       return
     }
+    let variants: MenuItemInput['variants']
+    const loadedVariants = editingId ? savedVariants : []
+    if (loadedVariants && variantsNeedSaving(draft.variants, loadedVariants, editingId ? savedPrice : null, price)) {
+      try {
+        variants = variantsInput(draft.variants, loadedVariants)
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : '種類を確かめてください。')
+        return
+      }
+    }
     if (draft.saleStartDate && draft.saleEndDate && draft.saleEndDate < draft.saleStartDate) {
       setError('販売終了日は販売開始日以降の日付にしてください。')
       return
@@ -225,6 +244,7 @@ export default function MenuAdmin() {
       category: draft.category.trim() || null,
       published: draft.published,
       ...(draft.optionGroupsTouched ? { optionGroups: groups } : {}),
+      ...(variants && variants.length > 0 ? { variants } : {}),
       // 空欄は null で送り、Field 側の期間を外す。
       saleStartsAt: saleStartsAtFromDate(draft.saleStartDate),
       saleEndsAt: saleEndsAtFromDate(draft.saleEndDate),
@@ -260,11 +280,24 @@ export default function MenuAdmin() {
       published: item.published,
       optionGroups: [],
       optionGroupsTouched: false,
+      variants: [],
       saleStartDate: saleStartDate(item.saleStartsAt),
       saleEndDate: saleEndDate(item.saleEndsAt),
     })
     setError(null)
     setLoadingChoices(true)
+    setSavedVariants(null)
+    setSavedPrice(item.price)
+    // 種類は選択肢と別に読む。読めなくても選択肢とほかの項目は直せる（種類は送らない）。
+    void fetchMenuItemVariants(item.id).then(
+      (variants) => {
+        if (requestId !== editingRequest.current) return
+        const rows = draftVariants(variants, item.price)
+        setSavedVariants(rows)
+        setDraft((current) => ({ ...current, variants: rows }))
+      },
+      () => undefined,
+    )
     try {
       const selections = await fetchMenuItemSelections(item.id)
       if (requestId === editingRequest.current) {
@@ -323,6 +356,9 @@ export default function MenuAdmin() {
       setError(caught instanceof Error ? caught.message : 'メニューを削除できませんでした')
     }
   }
+
+  const updateVariants = (change: (rows: DraftVariant[]) => DraftVariant[]) =>
+    setDraft((current) => ({ ...current, variants: change(current.variants) }))
 
   const updateGroups = (change: (groups: OptionGroupInput[]) => OptionGroupInput[]) => {
     setDraft((current) => ({
@@ -504,6 +540,58 @@ export default function MenuAdmin() {
           onBusyChange={setUploadingPhoto}
           onUploaded={saved => setItems(current => current.map(item => item.id === saved.id ? saved : item))}
         />
+
+        <fieldset className="option-editor" disabled={editingId !== null && savedVariants === null}>
+          <legend>
+            種類 <em>任意</em>
+          </legend>
+          <p className="option-editor-hint">
+            ブルーベリー・キウイのように、注文で 1 つだけ選ぶものです。価格が空なら、メニューの価格と同じです。
+            {editingId !== null && savedVariants === null && ' 登録済みの種類を読み込んでいます…'}
+          </p>
+          <ul className="option-rows">
+            {draft.variants.map((variant, index) => (
+              <li key={variant.id ?? `new-${index}`}>
+                <input
+                  aria-label={`種類${index + 1}の名前`}
+                  value={variant.name}
+                  placeholder="キウイ"
+                  onChange={(event) =>
+                    updateVariants((rows) => rows.map((row, at) => (at === index ? { ...row, name: event.target.value } : row)))
+                  }
+                />
+                <span className="input-suffix">
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    aria-label={`種類${index + 1}の価格`}
+                    value={variant.price}
+                    placeholder="同じ価格"
+                    onChange={(event) =>
+                      updateVariants((rows) => rows.map((row, at) => (at === index ? { ...row, price: event.target.value } : row)))
+                    }
+                  />
+                  円
+                </span>
+                <button
+                  type="button"
+                  className="back-button"
+                  aria-label={`${variant.name || '種類'}を外す`}
+                  onClick={() => updateVariants((rows) => rows.filter((_, at) => at !== index))}
+                >
+                  外す
+                </button>
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="retry-api option-add-group"
+            onClick={() => updateVariants((rows) => [...rows, { name: '', price: '' }])}
+          >
+            種類を追加
+          </button>
+        </fieldset>
 
         <fieldset className="option-editor" disabled={loadingChoices || choicesFailed}>
           <legend>

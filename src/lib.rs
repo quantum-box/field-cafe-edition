@@ -27,6 +27,7 @@ pub mod gateway;
 pub mod limits;
 pub mod member_number_reception;
 pub mod menu;
+pub mod menu_categories;
 pub mod order_appearance;
 pub mod order_board;
 pub mod order_customers;
@@ -190,6 +191,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         )
         // The manager's view of the same menu, plus its ERP master edits.
         .route("/v1/menu/recommendations", post(recommendations::recommend))
+        .route(
+            "/v1/menu/categories",
+            get(menu_categories::list_categories).put(menu_categories::put_categories),
+        )
         .route("/v1/menu/items", get(menu::list_menu_items))
         .route("/v1/menu/items", post(menu::create_menu_item))
         .route(

@@ -11,9 +11,11 @@ mod api;
 mod attachments;
 mod board;
 mod cache;
+mod category_editor;
 mod features;
 mod markdown;
 mod menu_editor;
+mod menu_import;
 mod order_store;
 mod search;
 mod staff;
@@ -1809,9 +1811,20 @@ fn feature_list(
                         tenant: tenant,
                         item: editing.get_untracked().unwrap_or_default(),
                         categories: items.with_untracked(|all| menu_editor::categories(all)),
+                        others: items.get_untracked(),
                         on_close: move |_| editing.set(None),
                         on_saved: move |saved: Value| {
                             items.update(|all| menu_editor::upsert(all, saved));
+                            remember_list(tenant, feature, items);
+                            selected.set(None);
+                            editing.set(None);
+                        },
+                        on_imported: move |saved: Vec<Value>| {
+                            items.update(|all| {
+                                for one in saved {
+                                    menu_editor::upsert(all, one);
+                                }
+                            });
                             remember_list(tenant, feature, items);
                             selected.set(None);
                             editing.set(None);

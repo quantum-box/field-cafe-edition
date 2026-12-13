@@ -358,6 +358,83 @@ pub fn set_sold_out(
         .ok_or_else(|| "売り切れかどうかを読み取れませんでした".to_owned())
 }
 
+/// メニューの写真を付ける・差し替える。預け先をもらって中身を上げ、最後に確定する
+/// （desktop の uploadMenuPhoto と同じ手順）。写真の付いた 1 件が返る。
+pub fn upload_menu_photo(
+    token: &str,
+    tenant: &Tenant,
+    item_id: &str,
+    content_type: &str,
+    bytes: &[u8],
+) -> Result<Value, String> {
+    let base = format!("/v1/menu/items/{item_id}/images");
+    let pending: Value = cafe_request(
+        "POST",
+        &format!("{base}/upload-url"),
+        token,
+        Some(&tenant.id),
+    )
+    .send_json(json!({ "contentType": content_type, "size": bytes.len() }))
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))?;
+    let (Some(url), Some(key)) = (
+        pending["uploadUrl"].as_str(),
+        pending["storageKey"].as_str(),
+    ) else {
+        return Err("写真の預け先が返ってきませんでした".into());
+    };
+    // 署名付きの預け先なので、サインインの資格は付けない。
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .put(url)
+        .set("Content-Type", content_type)
+        .send_bytes(bytes)
+        .map_err(|e| format!("写真を上げられませんでした: {e}"))?;
+    cafe_request("POST", &format!("{base}/confirm"), token, Some(&tenant.id))
+        .send_json(json!({ "storageKey": key }))
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// 並び順のカテゴリ（GET /v1/menu/categories）。
+pub fn fetch_categories(token: &str, tenant: &Tenant) -> Result<Value, String> {
+    cafe_request("GET", "/v1/menu/categories", token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// 並べたい順にカテゴリを送り、足す・名前を変える・並べ替えるをまとめて行う
+/// （PUT /v1/menu/categories）。保存したあとの一覧が返る。
+pub fn save_categories(token: &str, tenant: &Tenant, body: &Value) -> Result<Value, String> {
+    cafe_request("PUT", "/v1/menu/categories", token, Some(&tenant.id))
+        .send_json(body.clone())
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// メニュー表の写真から、メニューの候補を読み取る（POST /v1/menu/extract）。
+/// 何も登録しない。候補（name・price・category・description）が返る。
+pub fn extract_menu(
+    token: &str,
+    tenant: &Tenant,
+    content_type: &str,
+    bytes: &[u8],
+) -> Result<Value, String> {
+    cafe_request("POST", "/v1/menu/extract", token, Some(&tenant.id))
+        .timeout(Duration::from_secs(120))
+        .set("Content-Type", content_type)
+        .send_bytes(bytes)
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 /// メニューを 1 件消す（DELETE /v1/menu/items/{id}）。応答に本文は無い。
 pub fn delete_menu_item(token: &str, tenant: &Tenant, item_id: &str) -> Result<(), String> {
     cafe_request(
