@@ -680,6 +680,8 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
     // 進行中の注文。iPad では左の一覧と右の詳細が同じものを見るので、ホームが持つ。
     // 働いているお店。注文入力・注文ボード・今日の件数が同じお店を見る。
     let store = order_store::OrderStore::new(token, tenant);
+    // 注文履歴も同じお店の注文だけ出すので配る。
+    provide_context(store);
     let board = staff::Board::new(token, tenant, store);
     // 注文履歴からも、注文ボードと同じ訂正・入力を開けるように配る。
     provide_context(board);
@@ -1672,11 +1674,15 @@ fn feature_list(
     // メニューの追加・編集の画面。`Null` は新しく足す、それ以外は直す 1 件。None なら閉じている。
     let editing = signal(None::<Value>);
     let editable = features::is_menu(&feature);
+    // 注文履歴は、注文ボードと同じく選んだお店の注文（とお店の入っていない注文）だけ出す。
+    let store = use_context::<order_store::OrderStore>().filter(|_| features::is_order(&feature));
 
     let visible = computed(move || {
         let q = query.get().trim().to_lowercase();
+        let shop = store.and_then(|store| store.current()).map(|shop| shop.id);
         items.with(|all| {
             all.iter()
+                .filter(|item| order_store::shows_order(item, shop.as_deref()))
                 .filter(|item| {
                     q.is_empty()
                         || format!(
@@ -1742,6 +1748,10 @@ fn feature_list(
                         }
                     },
                 )
+                // 注文履歴では、どのお店の注文か分かるように今のお店を出す（2 つ以上ある会社だけ）。
+                Show(when: move || store.is_some()) {
+                    order_store::StoreChip(store: store.expect("order history has a store"))
+                }
                 ListBody(
                     feature: feature,
                     query: query,
