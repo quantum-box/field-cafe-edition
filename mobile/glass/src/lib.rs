@@ -443,10 +443,8 @@ pub fn sheet(
     title: Signal<String>,
     sections: Signal<String>,
     search: Signal<String>,
-    #[prop(default = String::new().into())]
-    action: Signal<String>,
-    #[prop(default = false.into())]
-    action_enabled: Signal<bool>,
+    #[prop(default = String::new().into())] action: Signal<String>,
+    #[prop(default = false.into())] action_enabled: Signal<bool>,
     on_select: Callback<String>,
     on_dismiss: Callback<()>,
 ) -> Element {

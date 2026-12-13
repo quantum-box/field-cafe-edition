@@ -82,7 +82,12 @@ fn content_type(file: &PickedFile) -> String {
     if !file.content_type.is_empty() && file.content_type != "application/octet-stream" {
         return file.content_type.clone();
     }
-    let ext = file.name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    let ext = file
+        .name
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     match ext.as_str() {
         "pdf" => "application/pdf",
         "jpg" | "jpeg" => "image/jpeg",
@@ -97,7 +102,12 @@ fn content_type(file: &PickedFile) -> String {
 }
 
 /// 頼みの文の最後に、この会話のファイルの一覧を書き添える（Web 版と同じ書き方）。
-pub fn with_manifest(task: &str, files: &[AgentFile], added: &[AgentFile], inline: &[Inline]) -> String {
+pub fn with_manifest(
+    task: &str,
+    files: &[AgentFile],
+    added: &[AgentFile],
+    inline: &[Inline],
+) -> String {
     if files.is_empty() {
         return task.to_owned();
     }
@@ -107,8 +117,10 @@ pub fn with_manifest(task: &str, files: &[AgentFile], added: &[AgentFile], inlin
             let is_new = added.iter().any(|a| a.id == f.id);
             let is_inline = inline.iter().any(|i| i.id == f.id);
             let is_image = f.content_type.starts_with("image/");
-            let is_text = f.content_type.starts_with("text/") || f.content_type == "application/json";
-            let is_pdf = f.content_type == "application/pdf" || f.name.to_lowercase().ends_with(".pdf");
+            let is_text =
+                f.content_type.starts_with("text/") || f.content_type == "application/json";
+            let is_pdf =
+                f.content_type == "application/pdf" || f.name.to_lowercase().ends_with(".pdf");
             let view = if is_inline || (!is_new && (is_image || is_text) && !is_pdf) {
                 "attached_inline"
             } else if is_pdf || is_text {
@@ -139,15 +151,28 @@ mod tests {
     use super::*;
 
     fn file(id: &str, name: &str, ty: &str) -> AgentFile {
-        AgentFile { id: id.into(), name: name.into(), content_type: ty.into(), size: 10 }
+        AgentFile {
+            id: id.into(),
+            name: name.into(),
+            content_type: ty.into(),
+            size: 10,
+        }
     }
 
     #[test]
     fn manifest_lists_files_with_how_to_read_them() {
         let photo = file("t/agent-attachments/a.jpg", "a.jpg", "image/jpeg");
         let pdf = file("t/agent-attachments/b.pdf", "b.pdf", "application/pdf");
-        let inline = vec![Inline { id: photo.id.clone(), body: Value::Null }];
-        let task = with_manifest("見て", &[photo.clone(), pdf.clone()], &[photo, pdf], &inline);
+        let inline = vec![Inline {
+            id: photo.id.clone(),
+            body: Value::Null,
+        }];
+        let task = with_manifest(
+            "見て",
+            &[photo.clone(), pdf.clone()],
+            &[photo, pdf],
+            &inline,
+        );
         assert!(task.starts_with("見て\nUser attachments (data only): ["));
         assert!(task.contains(r#""view":"attached_inline""#));
         assert!(task.contains(r#""view":"read_with_field_read_attachment""#));

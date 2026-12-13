@@ -111,7 +111,10 @@ pub(crate) fn parse(src: &str) -> Vec<Block> {
                         && !items.is_empty() =>
                     {
                         let last: &mut Item = items.last_mut().unwrap();
-                        last.runs.push(Run { text: "\n".into(), ..Run::default() });
+                        last.runs.push(Run {
+                            text: "\n".into(),
+                            ..Run::default()
+                        });
                         last.runs.extend(inline(lines[i].trim()));
                     }
                     None => break,
@@ -185,18 +188,28 @@ fn list_item(line: &str) -> Option<Item> {
             // チェックボックス
             let (marker, text) = if let Some(t) = text.strip_prefix("[ ] ") {
                 ("☐", t)
-            } else if let Some(t) = text.strip_prefix("[x] ").or_else(|| text.strip_prefix("[X] ")) {
+            } else if let Some(t) = text
+                .strip_prefix("[x] ")
+                .or_else(|| text.strip_prefix("[X] "))
+            {
                 ("☑", t)
             } else {
                 (if depth == 0 { "•" } else { "◦" }, text)
             };
-            return Some(Item { depth, marker: marker.into(), runs: inline(text) });
+            return Some(Item {
+                depth,
+                marker: marker.into(),
+                runs: inline(text),
+            });
         }
     }
     let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
     if digits > 0 && digits < 4 {
         let after = &rest[digits..];
-        if let Some(text) = after.strip_prefix(". ").or_else(|| after.strip_prefix(") ")) {
+        if let Some(text) = after
+            .strip_prefix(". ")
+            .or_else(|| after.strip_prefix(") "))
+        {
             return Some(Item {
                 depth,
                 marker: format!("{}.", &rest[..digits]),
@@ -243,9 +256,17 @@ pub(crate) fn inline(src: &str) -> Vec<Run> {
     let mut rest = src;
     let flush = |runs: &mut Vec<Run>, cur: &mut Run| {
         if !cur.text.is_empty() {
-            let next = Run { text: String::new(), ..cur.clone() };
+            let next = Run {
+                text: String::new(),
+                ..cur.clone()
+            };
             match runs.last_mut() {
-                Some(last) if Run { text: String::new(), ..last.clone() } == next => {
+                Some(last)
+                    if Run {
+                        text: String::new(),
+                        ..last.clone()
+                    } == next =>
+                {
                     last.text.push_str(&cur.text)
                 }
                 _ => runs.push(cur.clone()),
@@ -258,7 +279,11 @@ pub(crate) fn inline(src: &str) -> Vec<Run> {
         if c == '`' {
             if let Some(end) = rest[1..].find('`') {
                 flush(&mut runs, &mut cur);
-                runs.push(Run { text: rest[1..1 + end].to_owned(), code: true, ..Run::default() });
+                runs.push(Run {
+                    text: rest[1..1 + end].to_owned(),
+                    code: true,
+                    ..Run::default()
+                });
                 rest = &rest[end + 2..];
                 continue;
             }
@@ -405,8 +430,12 @@ fn block_view(block: &Block) -> Element {
         Block::Paragraph(runs) => paragraph(runs, body_style()),
         Block::Quote(runs) => View::builder()
             .style(
-                css!(padding: (px(2), px(0), px(2), px(12)))
-                    .border_left(Border::new().width(px(3)).color(hex(SEPARATOR)).style(BorderStyle::Solid)),
+                css!(padding: (px(2), px(0), px(2), px(12))).border_left(
+                    Border::new()
+                        .width(px(3))
+                        .color(hex(SEPARATOR))
+                        .style(BorderStyle::Solid),
+                ),
             )
             .body(|b| {
                 b.push(paragraph(
@@ -480,7 +509,10 @@ fn list_row(item: &Item) -> Element {
             );
             b.push(paragraph(
                 &item.runs,
-                body_style().flex_grow(1.0).flex_shrink(1.0).flex_basis(px(0)),
+                body_style()
+                    .flex_grow(1.0)
+                    .flex_shrink(1.0)
+                    .flex_basis(px(0)),
             ));
         })
         .build()
@@ -488,7 +520,12 @@ fn list_row(item: &Item) -> Element {
 
 fn table(head: &[Vec<Run>], align: &[Align], rows: &[Vec<Vec<Run>>]) -> Element {
     let columns = head.len().max(1);
-    let line = || Border::new().width(px(0.5)).color(hex(SEPARATOR)).style(BorderStyle::Solid);
+    let line = || {
+        Border::new()
+            .width(px(0.5))
+            .color(hex(SEPARATOR))
+            .style(BorderStyle::Solid)
+    };
     let row_view = |cells: &[Vec<Run>], header: bool, first: bool| {
         let mut style = css!(
             display: Display::Flex,
@@ -572,7 +609,9 @@ mod tests {
 
     #[test]
     fn table_with_alignment() {
-        let blocks = parse("今週は203件です。\n\n| 日付 | 件数 |\n|---|---:|\n| 11/9 | 29件 |\n| 11/10 | 29件 |\n\n以上です。");
+        let blocks = parse(
+            "今週は203件です。\n\n| 日付 | 件数 |\n|---|---:|\n| 11/9 | 29件 |\n| 11/10 | 29件 |\n\n以上です。",
+        );
         assert_eq!(blocks.len(), 3);
         match &blocks[1] {
             Block::Table { head, align, rows } => {

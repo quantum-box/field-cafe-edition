@@ -24,7 +24,10 @@ fn draft_of(item: &Value) -> Draft {
     let text = |key: &str| item[key].as_str().unwrap_or_default().trim().to_owned();
     Draft {
         name: text("name"),
-        price: item["price"].as_i64().map(|yen| yen.to_string()).unwrap_or_default(),
+        price: item["price"]
+            .as_i64()
+            .map(|yen| yen.to_string())
+            .unwrap_or_default(),
         category: text("category"),
         description: text("description"),
         published: item["published"].as_bool().unwrap_or(true),
@@ -115,7 +118,11 @@ fn new_group(name: &str, required: bool, options: &[&str]) -> ChoiceGroup {
         required,
         options: options
             .iter()
-            .map(|name| ChoiceOption { key: new_key(), name: (*name).to_owned(), ..ChoiceOption::default() })
+            .map(|name| ChoiceOption {
+                key: new_key(),
+                name: (*name).to_owned(),
+                ..ChoiceOption::default()
+            })
             .collect(),
         ..ChoiceGroup::default()
     }
@@ -271,8 +278,10 @@ pub fn menu_editor(
         choices_error.set(String::new());
         let id = choices_id.clone();
         spawn_local(async move {
-            let result =
-                authed(token, move |access| api::fetch_menu_item_choices(access, &current, &id)).await;
+            let result = authed(token, move |access| {
+                api::fetch_menu_item_choices(access, &current, &id)
+            })
+            .await;
             match result.and_then(|saved| choice_groups(&saved)) {
                 Ok(groups) => {
                     saved_choices.set(groups.clone());
@@ -356,8 +365,10 @@ pub fn menu_editor(
         let id = delete_id.clone();
         spawn_local(async move {
             let for_call = id.clone();
-            let result =
-                authed(token, move |access| api::delete_menu_item(access, &current, &for_call)).await;
+            let result = authed(token, move |access| {
+                api::delete_menu_item(access, &current, &for_call)
+            })
+            .await;
             busy.set(false);
             match result {
                 Ok(()) => on_deleted.run(id),
@@ -602,7 +613,11 @@ pub fn menu_editor(
 }
 
 /// 選択肢のまとまり 1 つを書き換える。
-fn edit_group(choices: RwSignal<Option<Vec<ChoiceGroup>>>, key: usize, edit: impl FnOnce(&mut ChoiceGroup)) {
+fn edit_group(
+    choices: RwSignal<Option<Vec<ChoiceGroup>>>,
+    key: usize,
+    edit: impl FnOnce(&mut ChoiceGroup),
+) {
     choices.update(|groups| {
         if let Some(group) = groups.iter_mut().flatten().find(|group| group.key == key) {
             edit(group);
@@ -614,7 +629,12 @@ fn edit_group(choices: RwSignal<Option<Vec<ChoiceGroup>>>, key: usize, edit: imp
 #[component]
 fn choice_groups_form(choices: RwSignal<Option<Vec<ChoiceGroup>>>) -> Element {
     let has_temperature = computed(move || {
-        choices.with(|groups| groups.iter().flatten().any(|group| group.name.trim() == TEMPERATURE))
+        choices.with(|groups| {
+            groups
+                .iter()
+                .flatten()
+                .any(|group| group.name.trim() == TEMPERATURE)
+        })
     });
     let add = move |group: ChoiceGroup| {
         choices.update(|groups| groups.get_or_insert_with(Vec::new).push(group));
@@ -656,7 +676,9 @@ fn choice_groups_form(choices: RwSignal<Option<Vec<ChoiceGroup>>>) -> Element {
 }
 
 fn choice_row_style() -> Css {
-    form_row_style().flex_direction(FlexDirection::Row).align_items(AlignItems::Center)
+    form_row_style()
+        .flex_direction(FlexDirection::Row)
+        .align_items(AlignItems::Center)
 }
 
 fn choice_remove_style() -> Css {
@@ -803,7 +825,12 @@ mod tests {
     use super::*;
 
     fn draft(name: &str, price: &str) -> Draft {
-        Draft { name: name.to_owned(), price: price.to_owned(), published: true, ..Draft::default() }
+        Draft {
+            name: name.to_owned(),
+            price: price.to_owned(),
+            published: true,
+            ..Draft::default()
+        }
     }
 
     #[test]
@@ -862,15 +889,27 @@ mod tests {
                 published: false,
             }
         );
-        assert_eq!(draft_of(&Value::Null), Draft { published: true, ..Draft::default() });
+        assert_eq!(
+            draft_of(&Value::Null),
+            Draft {
+                published: true,
+                ..Draft::default()
+            }
+        );
     }
 
     #[test]
     fn a_saved_item_replaces_its_row_or_joins_the_list() {
-        let mut items = vec![json!({ "id": "a", "name": "旧" }), json!({ "id": "b", "name": "B" })];
+        let mut items = vec![
+            json!({ "id": "a", "name": "旧" }),
+            json!({ "id": "b", "name": "B" }),
+        ];
         upsert(&mut items, json!({ "id": "a", "name": "新" }));
         upsert(&mut items, json!({ "id": "c", "name": "C" }));
-        let names: Vec<&str> = items.iter().filter_map(|item| item["name"].as_str()).collect();
+        let names: Vec<&str> = items
+            .iter()
+            .filter_map(|item| item["name"].as_str())
+            .collect();
         assert_eq!(names, ["新", "B", "C"]);
     }
 

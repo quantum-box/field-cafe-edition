@@ -27,13 +27,17 @@ fn fold_char(c: char) -> Option<char> {
         '！'..='～' => shifted(c, 0xFEE0),
         'ァ'..='ヶ' => shifted(c, 0x60),
         'ｦ' => 'を',
-        'ｧ'..='ｯ' => HALF_WIDTH_SMALL_KANA.chars().nth((c as u32 - 0xFF67) as usize)?,
+        'ｧ'..='ｯ' => HALF_WIDTH_SMALL_KANA
+            .chars()
+            .nth((c as u32 - 0xFF67) as usize)?,
         'ｱ'..='ﾝ' => HALF_WIDTH_KANA.chars().nth((c as u32 - 0xFF71) as usize)?,
         other => other,
     };
     // 小さいかなを大きくし、濁点・半濁点を落とす。
     let c = match c {
-        'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' => char::from_u32(c as u32 + 1).unwrap_or(c),
+        'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' => {
+            char::from_u32(c as u32 + 1).unwrap_or(c)
+        }
         'ゕ' => 'か',
         'ゖ' => 'け',
         'ゔ' => 'う',
@@ -44,7 +48,9 @@ fn fold_char(c: char) -> Option<char> {
     };
     match c {
         // 長音・ハイフン・中黒・濁点記号（結合文字と単独、半角）は比べない。
-        'ー' | 'ｰ' | '-' | '‐' | '・' | '･' | '\u{3099}' | '\u{309A}' | '゛' | '゜' | 'ﾞ' | 'ﾟ' => None,
+        'ー' | 'ｰ' | '-' | '‐' | '・' | '･' | '\u{3099}' | '\u{309A}' | '゛' | '゜' | 'ﾞ' | 'ﾟ' => {
+            None
+        }
         c if c.is_whitespace() => None,
         c => Some(c),
     }

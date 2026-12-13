@@ -158,7 +158,9 @@ fn describe_error(error: ureq::Error) -> String {
         ureq::Error::Status(403, response) => {
             let body: Value = response.into_json().unwrap_or(Value::Null);
             match (body["code"].as_str(), body["message"].as_str()) {
-                (Some(code), Some(message)) => format!("この操作の権限がありません（{code}: {message}）"),
+                (Some(code), Some(message)) => {
+                    format!("この操作の権限がありません（{code}: {message}）")
+                }
                 _ => "この操作の権限がありません".into(),
             }
         }
@@ -220,21 +222,35 @@ pub fn fetch_menu(token: &str, tenant: &Tenant) -> Result<Value, String> {
 }
 
 pub fn fetch_product_selections(token: &str, tenant: &Tenant, id: &str) -> Result<Value, String> {
-    cafe_request("GET", &format!("/v1/menu/selections/{id}"), token, Some(&tenant.id))
-        .call()
-        .map_err(describe_error)?
-        .into_json()
-        .map_err(|e| format!("応答を読めません: {e}"))
+    cafe_request(
+        "GET",
+        &format!("/v1/menu/selections/{id}"),
+        token,
+        Some(&tenant.id),
+    )
+    .call()
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
 }
 
 /// 1 品に付いている選択肢（HOT・ICE など）を、直せる形で読む
 /// （GET /v1/menu/items/{id}/selections）。
-pub fn fetch_menu_item_choices(token: &str, tenant: &Tenant, item_id: &str) -> Result<Value, String> {
-    cafe_request("GET", &format!("/v1/menu/items/{item_id}/selections"), token, Some(&tenant.id))
-        .call()
-        .map_err(describe_error)?
-        .into_json()
-        .map_err(|e| format!("応答を読めません: {e}"))
+pub fn fetch_menu_item_choices(
+    token: &str,
+    tenant: &Tenant,
+    item_id: &str,
+) -> Result<Value, String> {
+    cafe_request(
+        "GET",
+        &format!("/v1/menu/items/{item_id}/selections"),
+        token,
+        Some(&tenant.id),
+    )
+    .call()
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
 }
 
 /// メニューを 1 件足す・直す（desktop の MenuAdmin と同じ POST /v1/menu/items、
@@ -246,7 +262,12 @@ pub fn save_menu_item(
     body: &Value,
 ) -> Result<Value, String> {
     let request = match item_id {
-        Some(id) => cafe_request("PATCH", &format!("/v1/menu/items/{id}"), token, Some(&tenant.id)),
+        Some(id) => cafe_request(
+            "PATCH",
+            &format!("/v1/menu/items/{id}"),
+            token,
+            Some(&tenant.id),
+        ),
         None => cafe_request("POST", "/v1/menu/items", token, Some(&tenant.id)),
     };
     request
@@ -258,9 +279,14 @@ pub fn save_menu_item(
 
 /// メニューを 1 件消す（DELETE /v1/menu/items/{id}）。応答に本文は無い。
 pub fn delete_menu_item(token: &str, tenant: &Tenant, item_id: &str) -> Result<(), String> {
-    cafe_request("DELETE", &format!("/v1/menu/items/{item_id}"), token, Some(&tenant.id))
-        .call()
-        .map_err(describe_error)?;
+    cafe_request(
+        "DELETE",
+        &format!("/v1/menu/items/{item_id}"),
+        token,
+        Some(&tenant.id),
+    )
+    .call()
+    .map_err(describe_error)?;
     Ok(())
 }
 
@@ -287,21 +313,36 @@ pub fn place_order(token: &str, tenant: &Tenant, body: &Value) -> Result<Value, 
 }
 
 /// 注文を次の段階へ進める（desktop の OrderQueue と同じ POST /v1/orders/{id}/{transition}）。
-pub fn advance_order(token: &str, tenant: &Tenant, order_id: &str, transition: &str) -> Result<Value, String> {
-    cafe_request("POST", &format!("/v1/orders/{order_id}/{transition}"), token, Some(&tenant.id))
-        .send_json(json!({}))
-        .map_err(describe_error)?
-        .into_json()
-        .map_err(|e| format!("応答を読めません: {e}"))
+pub fn advance_order(
+    token: &str,
+    tenant: &Tenant,
+    order_id: &str,
+    transition: &str,
+) -> Result<Value, String> {
+    cafe_request(
+        "POST",
+        &format!("/v1/orders/{order_id}/{transition}"),
+        token,
+        Some(&tenant.id),
+    )
+    .send_json(json!({}))
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
 }
 
 /// その日に受けた注文の集計（GET /v1/counter/day）。`date` は `YYYY-MM-DD`。
 pub fn fetch_day(token: &str, tenant: &Tenant, date: &str) -> Result<Value, String> {
-    cafe_request("GET", &format!("/v1/counter/day?date={date}"), token, Some(&tenant.id))
-        .call()
-        .map_err(describe_error)?
-        .into_json()
-        .map_err(|e| format!("応答を読めません: {e}"))
+    cafe_request(
+        "GET",
+        &format!("/v1/counter/day?date={date}"),
+        token,
+        Some(&tenant.id),
+    )
+    .call()
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
 }
 
 /// 店の注文ボードの段階（GET /v1/order-board）。
@@ -315,51 +356,92 @@ pub fn fetch_order_board(token: &str, tenant: &Tenant) -> Result<Value, String> 
 
 /// 注文を次の段階へ進める（POST /v1/orders/{id}/board-advance）。`from_stage_id` は
 /// 画面に出ていた段階。ほかの端末が先に進めていたら、進めずに今の注文を返す。
-pub fn advance_board_stage(token: &str, tenant: &Tenant, order_id: &str, from_stage_id: &str) -> Result<Value, String> {
-    cafe_request("POST", &format!("/v1/orders/{order_id}/board-advance"), token, Some(&tenant.id))
-        .send_json(json!({ "fromStageId": from_stage_id }))
-        .map_err(describe_error)?
-        .into_json()
-        .map_err(|e| format!("応答を読めません: {e}"))
+pub fn advance_board_stage(
+    token: &str,
+    tenant: &Tenant,
+    order_id: &str,
+    from_stage_id: &str,
+) -> Result<Value, String> {
+    cafe_request(
+        "POST",
+        &format!("/v1/orders/{order_id}/board-advance"),
+        token,
+        Some(&tenant.id),
+    )
+    .send_json(json!({ "fromStageId": from_stage_id }))
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
 }
 
 /// 注文の品目 1 つを「出した」にする、または取り消す（POST /v1/orders/{id}/board-served）。
 /// 今の「出した」品目を `servedItemIds` で返す。
-pub fn mark_item_served(token: &str, tenant: &Tenant, order_id: &str, item_id: &str, served: bool) -> Result<Value, String> {
-    cafe_request("POST", &format!("/v1/orders/{order_id}/board-served"), token, Some(&tenant.id))
-        .send_json(json!({ "itemId": item_id, "served": served }))
-        .map_err(describe_error)?
-        .into_json()
-        .map_err(|e| format!("応答を読めません: {e}"))
+pub fn mark_item_served(
+    token: &str,
+    tenant: &Tenant,
+    order_id: &str,
+    item_id: &str,
+    served: bool,
+) -> Result<Value, String> {
+    cafe_request(
+        "POST",
+        &format!("/v1/orders/{order_id}/board-served"),
+        token,
+        Some(&tenant.id),
+    )
+    .send_json(json!({ "itemId": item_id, "served": served }))
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
 }
 
 /// 注文の明細を、訂正に使う形で読む（desktop の CounterOrderEditor と同じ
 /// GET /v1/orders/{id}/counter）。明細の `itemId` と、同時編集を見分ける `version` が入る。
 pub fn fetch_counter_order(token: &str, tenant: &Tenant, order_id: &str) -> Result<Value, String> {
-    cafe_request("GET", &format!("/v1/orders/{order_id}/counter"), token, Some(&tenant.id))
-        .call()
-        .map_err(describe_error)?
-        .into_json()
-        .map_err(|e| format!("応答を読めません: {e}"))
+    cafe_request(
+        "GET",
+        &format!("/v1/orders/{order_id}/counter"),
+        token,
+        Some(&tenant.id),
+    )
+    .call()
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
 }
 
 /// 確定した注文のテーブル番号・来店区分・客層を読む（GET /v1/orders/{id}/details）。
 pub fn fetch_order_details(token: &str, tenant: &Tenant, order_id: &str) -> Result<Value, String> {
-    cafe_request("GET", &format!("/v1/orders/{order_id}/details"), token, Some(&tenant.id))
-        .call()
-        .map_err(describe_error)?
-        .into_json()
-        .map_err(|e| format!("応答を読めません: {e}"))
+    cafe_request(
+        "GET",
+        &format!("/v1/orders/{order_id}/details"),
+        token,
+        Some(&tenant.id),
+    )
+    .call()
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
 }
 
 /// 確定した注文のテーブル番号・来店区分・客層・メモを置き換える（PUT /v1/orders/{id}/details）。
 /// 同じ内容を何度送っても結果は同じ。
-pub fn save_order_details(token: &str, tenant: &Tenant, order_id: &str, body: &Value) -> Result<Value, String> {
-    cafe_request("PUT", &format!("/v1/orders/{order_id}/details"), token, Some(&tenant.id))
-        .send_json(body.clone())
-        .map_err(describe_error)?
-        .into_json()
-        .map_err(|e| format!("応答を読めません: {e}"))
+pub fn save_order_details(
+    token: &str,
+    tenant: &Tenant,
+    order_id: &str,
+    body: &Value,
+) -> Result<Value, String> {
+    cafe_request(
+        "PUT",
+        &format!("/v1/orders/{order_id}/details"),
+        token,
+        Some(&tenant.id),
+    )
+    .send_json(body.clone())
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
 }
 
 /// 訂正が失敗したときの中身。`uncertain` は「Field に届いて成立したかもしれない」失敗
@@ -389,8 +471,13 @@ pub fn amend_order(
     order_id: &str,
     body: &Value,
 ) -> Result<Result<Value, AmendFailure>, String> {
-    let response = cafe_request("POST", &format!("/v1/orders/{order_id}/amend"), token, Some(&tenant.id))
-        .send_json(body.clone());
+    let response = cafe_request(
+        "POST",
+        &format!("/v1/orders/{order_id}/amend"),
+        token,
+        Some(&tenant.id),
+    )
+    .send_json(body.clone());
     match response {
         Ok(response) => Ok(response.into_json().map_err(|e| AmendFailure {
             // 応答が読めないだけで、訂正は成立しているかもしれない。
@@ -400,7 +487,10 @@ pub fn amend_order(
         Err(ureq::Error::Status(401, _)) => Err(EXPIRED.into()),
         Err(error) => {
             let uncertain = outcome_is_uncertain(&error);
-            Ok(Err(AmendFailure { message: describe_error(error), uncertain }))
+            Ok(Err(AmendFailure {
+                message: describe_error(error),
+                uncertain,
+            }))
         }
     }
 }

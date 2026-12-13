@@ -301,7 +301,10 @@ fn guest_row(gender: usize, guests: RwSignal<GuestTally>) -> Element {
 
 /// 来店区分と客層の入力。送信のダイアログと、確定したあとの入力で同じものを使う。
 #[component]
-fn visit_and_guests(visit: RwSignal<Option<&'static str>>, guests: RwSignal<GuestTally>) -> Element {
+fn visit_and_guests(
+    visit: RwSignal<Option<&'static str>>,
+    guests: RwSignal<GuestTally>,
+) -> Element {
     render! {
         View(
             style: css!(
@@ -458,7 +461,9 @@ fn with_categories(mut menu: Vec<MenuEntry>, admin: &[Value]) -> Vec<MenuEntry> 
             entry.category = admin
                 .iter()
                 .find(|item| {
-                    [&item["storefrontProductId"], &item["id"]].iter().any(|id| id.as_str() == Some(entry.id.as_str()))
+                    [&item["storefrontProductId"], &item["id"]]
+                        .iter()
+                        .any(|id| id.as_str() == Some(entry.id.as_str()))
                 })
                 .and_then(|item| item["category"].as_str())
                 .map(str::trim)
@@ -490,7 +495,9 @@ fn category_names(menu: &[MenuEntry]) -> Vec<String> {
 fn filter_menu(menu: &[MenuEntry], query: &str, category: Option<&str>) -> Vec<MenuEntry> {
     menu.iter()
         .filter(|entry| category.is_none_or(|name| entry.category == name))
-        .filter(|entry| search::matches(query, &entry.name) || search::matches(query, &entry.category))
+        .filter(|entry| {
+            search::matches(query, &entry.name) || search::matches(query, &entry.category)
+        })
         .cloned()
         .collect()
 }
@@ -535,15 +542,18 @@ fn option_picker(
     let has_variants = !selections.variants.is_empty();
     let mut groups = selections.option_groups;
     if has_variants {
-        groups.insert(0, ChoiceGroup {
-            id: String::new(),
-            name: "サイズ・種類".into(),
-            selection_type: "single".into(),
-            required: true,
-            min_select: 1,
-            max_select: 1,
-            options: selections.variants,
-        });
+        groups.insert(
+            0,
+            ChoiceGroup {
+                id: String::new(),
+                name: "サイズ・種類".into(),
+                selection_type: "single".into(),
+                required: true,
+                min_select: 1,
+                max_select: 1,
+                options: selections.variants,
+            },
+        );
     }
     let groups = required_first(groups);
     let selected = signal(vec![Vec::<String>::new(); groups.len()]);
@@ -551,11 +561,14 @@ fn option_picker(
     let for_rows = groups.clone();
     let for_confirm = groups.clone();
     let for_validation = groups.clone();
-    let complete = computed(move || selected.with(|ids| {
-        for_validation.iter().zip(ids).all(|(group, choices)| {
-            choices.len() >= group.minimum()
+    let complete = computed(move || {
+        selected.with(|ids| {
+            for_validation
+                .iter()
+                .zip(ids)
+                .all(|(group, choices)| choices.len() >= group.minimum())
         })
-    }));
+    });
     let title = entry.name.clone();
     let confirm = move || {
         if !complete.get_untracked() {
@@ -570,7 +583,11 @@ fn option_picker(
             ..CartLine::default()
         };
         for (index, (group, ids)) in for_confirm.iter().zip(ids).enumerate() {
-            for choice in group.options.iter().filter(|choice| ids.contains(&choice.id)) {
+            for choice in group
+                .options
+                .iter()
+                .filter(|choice| ids.contains(&choice.id))
+            {
                 if has_variants && index == 0 {
                     line.variant_id = Some(choice.id.clone());
                 } else {
@@ -586,7 +603,8 @@ fn option_picker(
 
     #[cfg(target_os = "ios")]
     {
-        let sections = computed(move || selected.with(|ids| {
+        let sections = computed(move || {
+            selected.with(|ids| {
             let sections: Vec<Value> = for_rows.iter().zip(ids).enumerate().map(|(index, (group, selected))| {
                 let title = if group.minimum() > 0 {
                     format!("{}（必須）", group.name)
@@ -609,7 +627,8 @@ fn option_picker(
                 json!({ "title": title, "rows": rows })
             }).collect();
             Value::Array(sections).to_string()
-        }));
+        })
+        });
         render! {
             SystemSheet(
                 open: computed(|| true),
@@ -773,7 +792,53 @@ pub struct Pad {
     owner: Option<whisker::Owner>,
 }
 
+/// 「追加注文」：同じ席の注文を、注文入力の画面で新しく始める。ホームが用意する。
+/// Field の注文は確定したあとに品目を足せないので、同じテーブル番号の別の注文にする。
+#[derive(Clone, Copy)]
+pub struct AddOnOrder(pub Callback<String>);
+
+/// 追加注文のボタン。注文ボードと注文履歴で同じものを使う。
+#[component]
+pub fn add_on_button(order: Value) -> Element {
+    let table = order["tableNumber"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let label = if table.is_empty() {
+        "追加注文".to_owned()
+    } else {
+        format!("テーブル {table} に追加注文")
+    };
+    let start = use_context::<AddOnOrder>();
+    render! {
+        View(
+            style: on_card_button_style(),
+            on_tap: move |_| {
+                if let Some(AddOnOrder(start)) = start {
+                    start.run(table.clone());
+                }
+            },
+        ) {
+            Text(value: label, style: css!(color: hex(TINT), font_size: px(17), font_weight: FontWeight::Numeric(600)))
+        }
+    }
+}
+
 impl Pad {
+    /// 追加注文を始める。入れかけの品目は残し、テーブル番号だけ元の注文にそろえる。
+    /// 来店区分と客層は元の注文で数えてあるので、二重に数えないよう空にする。
+    pub fn start_add_on(self, table: String) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.table.set(table);
+        self.visit.set(None);
+        self.guests.set(GuestTally::default());
+        self.placed.set(String::new());
+        self.error.set(String::new());
+    }
+
     /// ホームの中で 1 回だけ呼ぶ。
     pub fn new(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> Self {
         let pad = Self {
@@ -828,11 +893,15 @@ impl Pad {
         });
         let today = today_jst();
         // 送っている途中の注文は、日をまたいでも返事が来るまで触らない。
-        if same && (self.busy.get_untracked() || self.started_on.with_untracked(|day| *day == today)) {
+        if same
+            && (self.busy.get_untracked() || self.started_on.with_untracked(|day| *day == today))
+        {
             return;
         }
         self.loaded_for.set(None);
-        let saved = current.as_ref().and_then(|tenant| cache::get(tenant, DRAFT_KEY));
+        let saved = current
+            .as_ref()
+            .and_then(|tenant| cache::get(tenant, DRAFT_KEY));
         let draft = Draft::read(saved, &today);
         self.error.set(if draft.sending && !draft.cart.is_empty() {
             "送信中にアプリが閉じました。注文の一覧に出ていれば受け付け済みです。出ていなければ、もう一度送ってください。"
@@ -863,7 +932,21 @@ impl Pad {
 
     /// 注文を出す。送っている間にほかの画面へ移っても、最後まで終わる。
     fn submit(self) {
-        let Pad { token, tenant, cart, table, memo, visit, guests, busy, error, placed, loaded_for, owner, .. } = self;
+        let Pad {
+            token,
+            tenant,
+            cart,
+            table,
+            memo,
+            visit,
+            guests,
+            busy,
+            error,
+            placed,
+            loaded_for,
+            owner,
+            ..
+        } = self;
         if busy.get_untracked() || cart.with_untracked(Vec::is_empty) {
             return;
         }
@@ -882,7 +965,10 @@ impl Pad {
         error.set(String::new());
         spawn_owned_by(owner, async move {
             let tenant_id = current.id.clone();
-            let result = authed(token, move |access| api::place_order(access, &current, &body)).await;
+            let result = authed(token, move |access| {
+                api::place_order(access, &current, &body)
+            })
+            .await;
             busy.set(false);
             // 待っている間に店を切り替えたら、切り替えた先の入力には触らない。
             if loaded_for.with_untracked(|now| now.as_ref().map(|t| &t.id) != Some(&tenant_id)) {
@@ -905,10 +991,17 @@ impl Pad {
 fn guest_tally(counts: &Value) -> GuestTally {
     let mut tally = GuestTally::default();
     for entry in counts.as_array().into_iter().flatten() {
-        let gender = GUEST_GENDERS.iter().position(|gender| entry["gender"].as_str() == Some(gender.0));
-        let band = GUEST_AGE_BANDS.iter().position(|band| entry["ageBand"].as_str() == Some(band.0));
+        let gender = GUEST_GENDERS
+            .iter()
+            .position(|gender| entry["gender"].as_str() == Some(gender.0));
+        let band = GUEST_AGE_BANDS
+            .iter()
+            .position(|band| entry["ageBand"].as_str() == Some(band.0));
         if let (Some(gender), Some(band)) = (gender, band) {
-            tally[gender][band] = entry["count"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or_default();
+            tally[gender][band] = entry["count"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or_default();
         }
     }
     tally
@@ -918,11 +1011,20 @@ fn guest_tally(counts: &Value) -> GuestTally {
 fn shared_memo(order: &Value) -> String {
     let mut notes = order_items(order).map(|item| item["note"].as_str().unwrap_or_default());
     let first = notes.next().unwrap_or_default();
-    if notes.all(|note| note == first) { first.to_owned() } else { String::new() }
+    if notes.all(|note| note == first) {
+        first.to_owned()
+    } else {
+        String::new()
+    }
 }
 
 /// 確定した注文に入れ直す本文（PUT /v1/orders/{id}/details）。`memo` は変えたときだけ渡す。
-fn details_body(table: &str, visit: Option<&str>, guests: &GuestTally, memo: Option<&str>) -> Value {
+fn details_body(
+    table: &str,
+    visit: Option<&str>,
+    guests: &GuestTally,
+    memo: Option<&str>,
+) -> Value {
     let table = table.trim();
     let mut body = json!({
         "tableNumber": if table.is_empty() { Value::Null } else { json!(table) },
@@ -937,12 +1039,30 @@ fn details_body(table: &str, visit: Option<&str>, guests: &GuestTally, memo: Opt
 
 /// 来店区分の値。知らない値は「入力なし」にする。
 fn visit_value(value: Option<&str>) -> Option<&'static str> {
-    VISIT_TYPES.iter().map(|visit| visit.0).find(|known| Some(*known) == value)
+    VISIT_TYPES
+        .iter()
+        .map(|visit| visit.0)
+        .find(|known| Some(*known) == value)
 }
 
 #[component]
 pub fn order_pad(pad: Pad) -> Element {
-    let Pad { token, tenant, cart, table, memo, visit, guests, confirming, busy, error, placed, query, category, .. } = pad;
+    let Pad {
+        token,
+        tenant,
+        cart,
+        table,
+        memo,
+        visit,
+        guests,
+        confirming,
+        busy,
+        error,
+        placed,
+        query,
+        category,
+        ..
+    } = pad;
     pad.open();
     // 受け付けた知らせは、次に開いたときまで残さない。
     on_cleanup(move || {
@@ -1033,10 +1153,13 @@ pub fn order_pad(pad: Pad) -> Element {
                 let body = api::fetch_product_selections(access, &current, &id)?;
                 serde_json::from_value::<ProductSelections>(body)
                     .map_err(|e| format!("商品の選択肢を読み込めません: {e}"))
-            }).await;
+            })
+            .await;
             loading_choices.set(false);
             match result {
-                Ok(selections) if selections.variants.is_empty() && selections.option_groups.is_empty() => {
+                Ok(selections)
+                    if selections.variants.is_empty() && selections.option_groups.is_empty() =>
+                {
                     append(CartLine {
                         name: entry.name,
                         product_id: entry.id,
@@ -1061,9 +1184,16 @@ pub fn order_pad(pad: Pad) -> Element {
             }
         });
     };
-    let total = computed(move || cart.with(|lines| lines.iter()
-        .map(|line| line.unit_price * i64::from(line.quantity)).sum::<i64>()));
-    let count = computed(move || cart.with(|lines| lines.iter().map(|line| line.quantity).sum::<u32>()));
+    let total = computed(move || {
+        cart.with(|lines| {
+            lines
+                .iter()
+                .map(|line| line.unit_price * i64::from(line.quantity))
+                .sum::<i64>()
+        })
+    });
+    let count =
+        computed(move || cart.with(|lines| lines.iter().map(|line| line.quantity).sum::<u32>()));
 
     let submit = move || pad.submit();
 
@@ -1604,7 +1734,11 @@ fn default_board_stages() -> Vec<BoardStage> {
         ("picked_up", "お渡し済み", "picked_up"),
     ]
     .into_iter()
-    .map(|(id, label, status)| BoardStage { id: id.to_owned(), label: label.to_owned(), status: status.to_owned() })
+    .map(|(id, label, status)| BoardStage {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        status: status.to_owned(),
+    })
     .collect()
 }
 
@@ -1636,17 +1770,27 @@ fn board_index(stages: &[BoardStage], order: &Value) -> Option<usize> {
     let status = order["status"].as_str()?;
     let rank = status_rank(status)?;
     let recorded = order["boardStageId"].as_str();
-    if let Some(index) = recorded.and_then(|id| stages.iter().position(|s| s.id == id && s.status == status)) {
+    if let Some(index) =
+        recorded.and_then(|id| stages.iter().position(|s| s.id == id && s.status == status))
+    {
         return Some(index);
     }
     if let Some(index) = stages.iter().position(|s| s.status == status) {
         return Some(index);
     }
-    Some(stages.iter().rposition(|s| status_rank(&s.status).is_some_and(|r| r < rank)).unwrap_or(0))
+    Some(
+        stages
+            .iter()
+            .rposition(|s| status_rank(&s.status).is_some_and(|r| r < rank))
+            .unwrap_or(0),
+    )
 }
 
 /// 今の段階と次の段階。最後の段階にいれば次は None。
-fn board_step<'a>(stages: &'a [BoardStage], order: &Value) -> Option<(&'a BoardStage, Option<&'a BoardStage>)> {
+fn board_step<'a>(
+    stages: &'a [BoardStage],
+    order: &Value,
+) -> Option<(&'a BoardStage, Option<&'a BoardStage>)> {
     let index = board_index(stages, order)?;
     Some((&stages[index], stages.get(index + 1)))
 }
@@ -1663,7 +1807,10 @@ fn stage_color(status: &str) -> u32 {
 
 /// `owner` の下で仕事を始める。始めた場所（注文カードなど）が作り直されて
 /// 捨てられても、`owner` が残っている間は最後まで動く。
-fn spawn_owned_by(owner: Option<whisker::Owner>, task: impl std::future::Future<Output = ()> + 'static) {
+fn spawn_owned_by(
+    owner: Option<whisker::Owner>,
+    task: impl std::future::Future<Output = ()> + 'static,
+) {
     match owner {
         Some(owner) => owner.with(|| spawn_local(task)),
         None => spawn_local(task),
@@ -1672,12 +1819,19 @@ fn spawn_owned_by(owner: Option<whisker::Owner>, task: impl std::future::Future<
 
 /// お渡しまで終わったか、取り消した注文。
 fn is_closed(order: &Value) -> bool {
-    matches!(order["status"].as_str(), Some("picked_up" | "delivered" | "cancelled" | "completed"))
+    matches!(
+        order["status"].as_str(),
+        Some("picked_up" | "delivered" | "cancelled" | "completed")
+    )
 }
 
 /// 進行中の注文だけ。
 fn in_progress(orders: &[Value]) -> Vec<Value> {
-    orders.iter().filter(|order| !is_closed(order)).cloned().collect()
+    orders
+        .iter()
+        .filter(|order| !is_closed(order))
+        .cloned()
+        .collect()
 }
 
 /// 今日（日本時間）受けた注文か。
@@ -1686,7 +1840,10 @@ fn placed_today(order: &Value, today: &str) -> bool {
         .as_str()
         .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
         .is_some_and(|t| {
-            t.with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).unwrap()).format("%Y-%m-%d").to_string() == today
+            t.with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).unwrap())
+                .format("%Y-%m-%d")
+                .to_string()
+                == today
         })
 }
 
@@ -1753,7 +1910,10 @@ fn order_items(order: &Value) -> impl Iterator<Item = &Value> {
 
 #[cfg(test)]
 fn order_lines(order: &Value) -> String {
-    order_items(order).map(item_line).collect::<Vec<_>>().join("\n")
+    order_items(order)
+        .map(item_line)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// 店が作った品目のまとめ（例: ドリンク・フード）。割り当てたカテゴリの品目を
@@ -1789,7 +1949,9 @@ fn item_groups(settings: &Value) -> Vec<ItemGroup> {
 fn product_categories(menu: &[MenuEntry]) -> HashMap<String, String> {
     menu.iter()
         .flat_map(|entry| {
-            std::iter::once(&entry.id).chain(&entry.sold_as).map(|id| (id.clone(), entry.category.clone()))
+            std::iter::once(&entry.id)
+                .chain(&entry.sold_as)
+                .map(|id| (id.clone(), entry.category.clone()))
         })
         .collect()
 }
@@ -1806,15 +1968,27 @@ struct CardRow {
 
 /// 注文で「出した」にした品目の ID。
 fn served_item_ids(order: &Value) -> Vec<&str> {
-    order["servedItemIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+    order["servedItemIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
 }
 
 /// 品目をまとめの見出しごとに分けた行。まとめが無ければ分けずに並べる。
 /// どのまとめにも入らない品目は最後に「その他」として出す。品目の無いまとめは出さない。
-fn card_rows(order: &Value, groups: &[ItemGroup], categories: &HashMap<String, String>) -> Vec<CardRow> {
+fn card_rows(
+    order: &Value,
+    groups: &[ItemGroup],
+    categories: &HashMap<String, String>,
+) -> Vec<CardRow> {
     let served = served_item_ids(order);
     let row = |index: usize, item: &Value, indent: &str| {
-        let item_id = item["itemId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+        let item_id = item["itemId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
         CardRow {
             key: format!("item-{index}"),
             text: format!("{indent}{}", item_line(item)),
@@ -1823,17 +1997,27 @@ fn card_rows(order: &Value, groups: &[ItemGroup], categories: &HashMap<String, S
         }
     };
     if groups.is_empty() {
-        return order_items(order).enumerate().map(|(index, item)| row(index, item, "")).collect();
+        return order_items(order)
+            .enumerate()
+            .map(|(index, item)| row(index, item, ""))
+            .collect();
     }
     let group_of = |item: &Value| {
-        let category = item["productId"].as_str().and_then(|id| categories.get(id))?;
-        groups.iter().position(|group| group.categories.iter().any(|name| name == category))
+        let category = item["productId"]
+            .as_str()
+            .and_then(|id| categories.get(id))?;
+        groups
+            .iter()
+            .position(|group| group.categories.iter().any(|name| name == category))
     };
     let mut sections: Vec<Vec<CardRow>> = vec![Vec::new(); groups.len() + 1];
     for (index, item) in order_items(order).enumerate() {
         sections[group_of(item).unwrap_or(groups.len())].push(row(index, item, "　"));
     }
-    let labels = groups.iter().map(|group| group.label.as_str()).chain(std::iter::once(UNCATEGORISED));
+    let labels = groups
+        .iter()
+        .map(|group| group.label.as_str())
+        .chain(std::iter::once(UNCATEGORISED));
     labels
         .zip(sections)
         .enumerate()
@@ -1851,8 +2035,16 @@ fn card_rows(order: &Value, groups: &[ItemGroup], categories: &HashMap<String, S
 }
 
 #[cfg(test)]
-fn grouped_order_lines(order: &Value, groups: &[ItemGroup], categories: &HashMap<String, String>) -> String {
-    card_rows(order, groups, categories).into_iter().map(|row| row.text).collect::<Vec<_>>().join("\n")
+fn grouped_order_lines(
+    order: &Value,
+    groups: &[ItemGroup],
+    categories: &HashMap<String, String>,
+) -> String {
+    card_rows(order, groups, categories)
+        .into_iter()
+        .map(|row| row.text)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn placed_time(order: &Value) -> String {
@@ -1883,7 +2075,8 @@ fn count_fresh(seen: &mut HashSet<String>, orders: &[Value]) -> usize {
 /// 数量を訂正できる注文か。Field が受けるのは、未入金で調理を始める前の注文だけ
 /// （desktop の CounterOrderEditor と同じ条件）。
 fn can_amend(order: &Value) -> bool {
-    matches!(order["status"].as_str(), Some("placed" | "confirmed")) && order["paymentStatus"] == "unpaid"
+    matches!(order["status"].as_str(), Some("placed" | "confirmed"))
+        && order["paymentStatus"] == "unpaid"
 }
 
 /// 訂正ダイアログの 1 行。`original` は読んだときの数量、`quantity` は直したあとの数量。
@@ -1959,7 +2152,12 @@ fn now_jst() -> String {
         .unwrap_or_default()
         + 9 * 3600;
     let day = secs % 86_400;
-    format!("{:02}:{:02}:{:02} 更新", day / 3600, day % 3600 / 60, day % 60)
+    format!(
+        "{:02}:{:02}:{:02} 更新",
+        day / 3600,
+        day % 3600 / 60,
+        day % 60
+    )
 }
 
 /// 進行中の注文と、その操作（進める・出した・数量の訂正）。
@@ -2056,7 +2254,10 @@ impl Board {
     }
 
     fn edit_changed(self) -> bool {
-        self.edit_lines.get().iter().any(|line| line.quantity != line.original)
+        self.edit_lines
+            .get()
+            .iter()
+            .any(|line| line.quantity != line.original)
     }
 
     /// 全部を 0 にしたら、数量の訂正ではなく注文の取り消しになる。
@@ -2067,14 +2268,28 @@ impl Board {
 
     /// 進行中の注文を読み直す。
     fn reload(self) {
-        let Board { token, tenant, orders, loaded, error, updated, seen, chime, owner, .. } = self;
+        let Board {
+            token,
+            tenant,
+            orders,
+            loaded,
+            error,
+            updated,
+            seen,
+            chime,
+            owner,
+            ..
+        } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
         let tenant_id = current.id.clone();
         spawn_owned_by(owner, async move {
             let for_cache = current.clone();
-            let result = authed(token, move |access| api::fetch_todays_orders(access, &current)).await;
+            let result = authed(token, move |access| {
+                api::fetch_todays_orders(access, &current)
+            })
+            .await;
             loaded.set(true);
             match result {
                 Ok(list) => {
@@ -2108,7 +2323,13 @@ impl Board {
 
     /// 今日の集計を読む。読めなければ前の数字のまま出す。
     fn load_today(self) {
-        let Board { token, tenant, today, owner, .. } = self;
+        let Board {
+            token,
+            tenant,
+            today,
+            owner,
+            ..
+        } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
@@ -2128,13 +2349,25 @@ impl Board {
 
     /// 店の段階を読む。読めなければこれまでの段階のまま出す（注文は進められる）。
     fn load_stages(self) {
-        let Board { token, tenant, stages, groups, categories, owner, .. } = self;
+        let Board {
+            token,
+            tenant,
+            stages,
+            groups,
+            categories,
+            owner,
+            ..
+        } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
         spawn_owned_by(owner, async move {
             let for_board = current.clone();
-            let Ok(settings) = authed(token, move |access| api::fetch_order_board(access, &for_board)).await else {
+            let Ok(settings) = authed(token, move |access| {
+                api::fetch_order_board(access, &for_board)
+            })
+            .await
+            else {
                 return;
             };
             stages.set(board_stages(&settings));
@@ -2150,7 +2383,10 @@ impl Board {
                 _ => Vec::new(),
             };
             if let Some(body) = cache::get(&current, MENU_PATH) {
-                categories.set(product_categories(&with_categories(parse_menu(&body), &cached_admin)));
+                categories.set(product_categories(&with_categories(
+                    parse_menu(&body),
+                    &cached_admin,
+                )));
             }
             let loaded = authed(token, move |access| {
                 let body = api::fetch_menu(access, &current)?;
@@ -2174,7 +2410,15 @@ impl Board {
 
     /// 注文を次の段階へ進める。
     fn advance(self, order_id: String, from_stage_id: String) {
-        let Board { token, tenant, orders, error, busy, owner, .. } = self;
+        let Board {
+            token,
+            tenant,
+            orders,
+            error,
+            busy,
+            owner,
+            ..
+        } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
@@ -2185,8 +2429,10 @@ impl Board {
         let run = async move {
             let id = order_id.clone();
             let for_cache = current.clone();
-            let result =
-                authed(token, move |access| api::advance_board_stage(access, &current, &id, &from_stage_id)).await;
+            let result = authed(token, move |access| {
+                api::advance_board_stage(access, &current, &id, &from_stage_id)
+            })
+            .await;
             busy.set(None);
             match result {
                 Ok(order) if order.is_object() => {
@@ -2211,7 +2457,15 @@ impl Board {
 
     /// 品目 1 つの「出した」を付ける・外す。
     fn toggle_served(self, order_id: String, item_id: String, served: bool) {
-        let Board { token, tenant, orders, error, serving, owner, .. } = self;
+        let Board {
+            token,
+            tenant,
+            orders,
+            error,
+            serving,
+            owner,
+            ..
+        } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
@@ -2222,13 +2476,18 @@ impl Board {
         let run = async move {
             let for_cache = current.clone();
             let id = order_id.clone();
-            let result =
-                authed(token, move |access| api::mark_item_served(access, &current, &id, &item_id, served)).await;
+            let result = authed(token, move |access| {
+                api::mark_item_served(access, &current, &id, &item_id, served)
+            })
+            .await;
             serving.set(None);
             match result {
                 Ok(body) if body["servedItemIds"].is_array() => {
                     orders.update(|list| {
-                        if let Some(order) = list.iter_mut().find(|o| o["orderId"].as_str() == Some(order_id.as_str())) {
+                        if let Some(order) = list
+                            .iter_mut()
+                            .find(|o| o["orderId"].as_str() == Some(order_id.as_str()))
+                        {
                             order["servedItemIds"] = body["servedItemIds"].clone();
                         }
                     });
@@ -2248,7 +2507,17 @@ impl Board {
 
     /// 数量の訂正ダイアログを開く。
     fn open_edit(self, order_id: String, heading: String) {
-        let Board { token, tenant, editing, edit_lines, edit_version, edit_error, edit_pending, owner, .. } = self;
+        let Board {
+            token,
+            tenant,
+            editing,
+            edit_lines,
+            edit_version,
+            edit_error,
+            edit_pending,
+            owner,
+            ..
+        } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
@@ -2259,7 +2528,10 @@ impl Board {
         editing.set(Some((order_id.clone(), heading)));
         spawn_owned_by(owner, async move {
             let id = order_id.clone();
-            let result = authed(token, move |access| api::fetch_counter_order(access, &current, &id)).await;
+            let result = authed(token, move |access| {
+                api::fetch_counter_order(access, &current, &id)
+            })
+            .await;
             // 読んでいる間に閉じたり、別の注文を開いたりしていたら捨てる。
             if editing.get_untracked().map(|(open, _)| open) != Some(order_id) {
                 return;
@@ -2278,14 +2550,21 @@ impl Board {
     }
 
     fn close_edit(self) {
-        let Board { editing, edit_busy, .. } = self;
+        let Board {
+            editing, edit_busy, ..
+        } = self;
         if !edit_busy.get_untracked() {
             editing.set(None);
         }
     }
 
     fn step_line(self, item_id: String, up: bool) {
-        let Board { edit_lines, edit_busy, edit_pending, .. } = self;
+        let Board {
+            edit_lines,
+            edit_busy,
+            edit_pending,
+            ..
+        } = self;
         if edit_busy.get_untracked() || edit_pending.with_untracked(Option::is_some) {
             return;
         }
@@ -2301,10 +2580,24 @@ impl Board {
     }
 
     fn save_edit(self) {
-        let Board { token, tenant, orders, editing, edit_lines, edit_version, edit_busy, edit_error, edit_pending, owner, .. } = self;
-        let (Some(current), Some((order_id, _)), Some(version)) =
-            (tenant.get_untracked(), editing.get_untracked(), edit_version.get_untracked())
-        else {
+        let Board {
+            token,
+            tenant,
+            orders,
+            editing,
+            edit_lines,
+            edit_version,
+            edit_busy,
+            edit_error,
+            edit_pending,
+            owner,
+            ..
+        } = self;
+        let (Some(current), Some((order_id, _)), Some(version)) = (
+            tenant.get_untracked(),
+            editing.get_untracked(),
+            edit_version.get_untracked(),
+        ) else {
             return;
         };
         if edit_busy.get_untracked() || !self.edit_changed() {
@@ -2328,7 +2621,9 @@ impl Board {
                         edit_busy.set(false);
                         match result {
                             Ok(_) => {
-                                orders.update(|list| list.retain(|o| o["orderId"] != order_id.as_str()));
+                                orders.update(|list| {
+                                    list.retain(|o| o["orderId"] != order_id.as_str())
+                                });
                                 editing.set(None);
                                 self.reload();
                             }
@@ -2341,15 +2636,21 @@ impl Board {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_nanos())
                     .unwrap_or_default();
-                amend_body(&format!("mobile-amend-{nanos:x}"), version, &edit_lines.get_untracked())
+                amend_body(
+                    &format!("mobile-amend-{nanos:x}"),
+                    version,
+                    &edit_lines.get_untracked(),
+                )
             }
         };
         edit_pending.set(Some(body.clone()));
         edit_busy.set(true);
         edit_error.set(String::new());
         spawn_owned_by(owner, async move {
-            let result =
-                authed(token, move |access| api::amend_order(access, &current, &order_id, &body)).await;
+            let result = authed(token, move |access| {
+                api::amend_order(access, &current, &order_id, &body)
+            })
+            .await;
             edit_busy.set(false);
             match result {
                 Ok(Ok(_)) => {
@@ -2376,7 +2677,17 @@ impl Board {
 
     /// 確定した注文の、テーブル番号・来店・客層・メモの入力を開く。
     fn open_details(self, order_id: String, heading: String) {
-        let Board { token, tenant, orders, detailing, detail_ready, detail_error, detail_busy, owner, .. } = self;
+        let Board {
+            token,
+            tenant,
+            orders,
+            detailing,
+            detail_ready,
+            detail_error,
+            detail_busy,
+            owner,
+            ..
+        } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
@@ -2384,7 +2695,10 @@ impl Board {
             return;
         }
         let memo = orders.with_untracked(|list| {
-            list.iter().find(|o| o["orderId"].as_str() == Some(order_id.as_str())).map(shared_memo).unwrap_or_default()
+            list.iter()
+                .find(|o| o["orderId"].as_str() == Some(order_id.as_str()))
+                .map(shared_memo)
+                .unwrap_or_default()
         });
         self.detail_table.set(String::new());
         self.detail_visit.set(None);
@@ -2396,15 +2710,24 @@ impl Board {
         detailing.set(Some((order_id.clone(), heading)));
         spawn_owned_by(owner, async move {
             let id = order_id.clone();
-            let result = authed(token, move |access| api::fetch_order_details(access, &current, &id)).await;
+            let result = authed(token, move |access| {
+                api::fetch_order_details(access, &current, &id)
+            })
+            .await;
             // 読んでいる間に閉じたり、別の注文を開いたりしていたら捨てる。
             if detailing.get_untracked().map(|(open, _)| open) != Some(order_id) {
                 return;
             }
             match result {
                 Ok(details) => {
-                    self.detail_table.set(details["tableNumber"].as_str().unwrap_or_default().to_owned());
-                    self.detail_visit.set(visit_value(details["visitType"].as_str()));
+                    self.detail_table.set(
+                        details["tableNumber"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    );
+                    self.detail_visit
+                        .set(visit_value(details["visitType"].as_str()));
                     self.detail_guests.set(guest_tally(&details["guestCounts"]));
                     detail_ready.set(true);
                 }
@@ -2420,8 +2743,20 @@ impl Board {
     }
 
     fn save_details(self) {
-        let Board { token, tenant, orders, detailing, detail_ready, detail_busy, detail_error, owner, .. } = self;
-        let (Some(current), Some((order_id, _))) = (tenant.get_untracked(), detailing.get_untracked()) else {
+        let Board {
+            token,
+            tenant,
+            orders,
+            detailing,
+            detail_ready,
+            detail_busy,
+            detail_error,
+            owner,
+            ..
+        } = self;
+        let (Some(current), Some((order_id, _))) =
+            (tenant.get_untracked(), detailing.get_untracked())
+        else {
             return;
         };
         if detail_busy.get_untracked() || !detail_ready.get_untracked() {
@@ -2438,13 +2773,19 @@ impl Board {
         detail_error.set(String::new());
         spawn_owned_by(owner, async move {
             let id = order_id.clone();
-            let result = authed(token, move |access| api::save_order_details(access, &current, &id, &body)).await;
+            let result = authed(token, move |access| {
+                api::save_order_details(access, &current, &id, &body)
+            })
+            .await;
             detail_busy.set(false);
             match result {
                 Ok(saved) => {
                     // 読み直しを待たずに、席の番号をすぐ一覧へ出す。
                     orders.update(|list| {
-                        if let Some(order) = list.iter_mut().find(|o| o["orderId"].as_str() == Some(order_id.as_str())) {
+                        if let Some(order) = list
+                            .iter_mut()
+                            .find(|o| o["orderId"].as_str() == Some(order_id.as_str()))
+                        {
                             order["tableNumber"] = saved["tableNumber"].clone();
                         }
                     });
@@ -2539,11 +2880,18 @@ pub fn board_sync(board: Board) -> Element {
 /// スマホのカードと iPad の詳細で同じものを使う。
 #[component]
 fn order_items_list(board: Board, order: Value, font: f32) -> Element {
-    let Board { groups, categories, serving, .. } = board;
+    let Board {
+        groups,
+        categories,
+        serving,
+        ..
+    } = board;
     let can_serve = !is_closed(&order);
     let order_id = signal(order["orderId"].as_str().unwrap_or_default().to_owned());
     let order = order.clone();
-    let rows = computed(move || groups.with(|groups| categories.with(|categories| card_rows(&order, groups, categories))));
+    let rows = computed(move || {
+        groups.with(|groups| categories.with(|categories| card_rows(&order, groups, categories)))
+    });
     render! {
         View(
             style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(font * 0.3)),
@@ -2683,7 +3031,12 @@ fn today_totals(board: Board) -> Element {
 fn all_served(order: &Value) -> bool {
     let served = served_item_ids(order);
     let mut items = order_items(order).peekable();
-    items.peek().is_some() && items.all(|item| item["itemId"].as_str().is_some_and(|id| served.contains(&id)))
+    items.peek().is_some()
+        && items.all(|item| {
+            item["itemId"]
+                .as_str()
+                .is_some_and(|id| served.contains(&id))
+        })
 }
 
 /// 注文カードの地の色。全部出し終えた注文はグレーにし、残りが目に入るようにする。
@@ -2705,6 +3058,7 @@ fn order_actions(board: Board, order: Value) -> Element {
     let busy = board.busy;
     let amendable = can_amend(&order);
     let cancelled = order["status"] == "cancelled";
+    let for_add_on = order.clone();
     let heading = signal(order_heading(&order));
     let id_for_busy = order["orderId"].as_str().unwrap_or_default().to_owned();
     let id = signal(id_for_busy.clone());
@@ -2713,7 +3067,11 @@ fn order_actions(board: Board, order: Value) -> Element {
     let step = computed(move || board.step(&order));
     let has_step = computed(move || step.get().is_some_and(|(_, _, _, next)| next.is_some()));
     let color = computed(move || step.get().map_or(TINT, |(_, _, color, _)| color));
-    let label = computed(move || step.get().and_then(|(_, _, _, next)| next).unwrap_or_default());
+    let label = computed(move || {
+        step.get()
+            .and_then(|(_, _, _, next)| next)
+            .unwrap_or_default()
+    });
     let working = computed(move || busy.get().as_deref() == Some(id_for_busy.as_str()));
     render! {
         View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(8))) {
@@ -2744,6 +3102,9 @@ fn order_actions(board: Board, order: Value) -> Element {
                     )
                 }
             }
+            Show(when: move || !cancelled) {
+                AddOnButton(order: for_add_on.clone())
+            }
             // 入れ間違いを直す。調理を始めたあとと入金後は Field が受けないので出さない。
             Show(when: move || amendable) {
                 View(
@@ -2763,13 +3124,24 @@ fn order_actions(board: Board, order: Value) -> Element {
 /// スマホの注文ボード。進行中の注文をカードで縦に並べる。
 #[component]
 pub fn order_board(board: Board) -> Element {
-    let Board { orders, loaded, error, updated, .. } = board;
+    let Board {
+        orders,
+        loaded,
+        error,
+        updated,
+        ..
+    } = board;
     // 「お渡し済み」は、終わった今日の注文を見て、テーブル番号や客層をあとから入れるため。
     let finished = signal(false);
     let open = computed(move || orders.with(|list| in_progress(list)));
     let shown = computed(move || {
         if finished.get() {
-            newest_first(orders.with(|list| list.iter().filter(|order| is_closed(order)).cloned().collect()))
+            newest_first(orders.with(|list| {
+                list.iter()
+                    .filter(|order| is_closed(order))
+                    .cloned()
+                    .collect()
+            }))
         } else {
             open.get()
         }
@@ -2906,12 +3278,19 @@ fn day_totals(day: &Value) -> Option<DayTotals> {
 
 /// 客数の表示。人数を入れた注文が 1 つも無い日は「0名」ではなく「–」。
 fn guests_text(guests: i64) -> String {
-    if guests == 0 { "–".to_owned() } else { format!("{guests}名") }
+    if guests == 0 {
+        "–".to_owned()
+    } else {
+        format!("{guests}名")
+    }
 }
 
 /// 注文の客数。「 · 3名」の形。入れていない注文では空。
 fn guests_suffix(order: &Value) -> String {
-    order["guestCount"].as_u64().map(|n| format!(" · {n}名")).unwrap_or_default()
+    order["guestCount"]
+        .as_u64()
+        .map(|n| format!(" · {n}名"))
+        .unwrap_or_default()
 }
 
 fn time_and_total(order: &Value) -> String {
@@ -2926,7 +3305,10 @@ fn time_and_total(order: &Value) -> String {
 /// 左の一覧に並べる順：新しい注文が上。
 fn newest_first(mut orders: Vec<Value>) -> Vec<Value> {
     let placed = |order: &Value| {
-        order["placedAt"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis())
+        order["placedAt"]
+            .as_str()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.timestamp_millis())
     };
     orders.sort_by_key(|order| std::cmp::Reverse(placed(order)));
     orders
@@ -2934,7 +3316,11 @@ fn newest_first(mut orders: Vec<Value>) -> Vec<Value> {
 
 /// 四角で囲んで出す、注文の行き先。席の番号か、持ち帰り。
 fn order_badge(order: &Value) -> String {
-    order["tableNumber"].as_str().filter(|t| !t.is_empty()).unwrap_or("持帰").to_owned()
+    order["tableNumber"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .unwrap_or("持帰")
+        .to_owned()
 }
 
 /// 左の一覧の 1 枚に出す品目の行の上限。残りは「ほか n 品」にまとめる。
@@ -2946,8 +3332,14 @@ fn rail_lines(order: &Value) -> (Vec<(String, bool)>, usize) {
     let lines: Vec<(String, bool)> = order_items(order)
         .map(|item| {
             (
-                format!("{} × {}", item["name"].as_str().unwrap_or("商品"), item["quantity"].as_u64().unwrap_or(1)),
-                item["itemId"].as_str().is_some_and(|id| served.contains(&id)),
+                format!(
+                    "{} × {}",
+                    item["name"].as_str().unwrap_or("商品"),
+                    item["quantity"].as_u64().unwrap_or(1)
+                ),
+                item["itemId"]
+                    .as_str()
+                    .is_some_and(|id| served.contains(&id)),
             )
         })
         .collect();
@@ -2970,7 +3362,12 @@ fn badge_style(size: f32) -> Css {
         flex_shrink: 0.0,
     )
     .min_width(px(size))
-    .border(Border::new().width(px(2)).color(hex(LABEL)).style(BorderStyle::Solid))
+    .border(
+        Border::new()
+            .width(px(2))
+            .color(hex(LABEL))
+            .style(BorderStyle::Solid),
+    )
 }
 
 /// iPad の左の一覧。どの画面を開いていても、今日の注文が新しい順に見える。お渡しまで
@@ -2978,7 +3375,13 @@ fn badge_style(size: f32) -> Css {
 /// 押すと、右にその注文の詳細を出す。
 #[component]
 pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
-    let Board { orders, loaded, error, selected, .. } = board;
+    let Board {
+        orders,
+        loaded,
+        error,
+        selected,
+        ..
+    } = board;
     render! {
         View(style: screen_style()) {
             View(
@@ -3158,12 +3561,18 @@ fn order_stage(board: Board, order: Value, font: f32) -> Element {
 /// iPad の右に出す、左の一覧で選んだ注文の詳細。
 #[component]
 pub fn order_detail(board: Board) -> Element {
-    let Board { orders, selected, .. } = board;
+    let Board {
+        orders, selected, ..
+    } = board;
     // お渡しまで進めた注文もそのまま出しておく。続けて押しても別の注文を進めて
     // しまわないよう、次の注文は自動では選ばない。
     let shown = computed(move || {
         let id = selected.get();
-        orders.with(|list| list.iter().find(|o| id.is_some() && o["orderId"].as_str() == id.as_deref()).cloned())
+        orders.with(|list| {
+            list.iter()
+                .find(|o| id.is_some() && o["orderId"].as_str() == id.as_deref())
+                .cloned()
+        })
     });
     render! {
         View(style: screen_style()) {
@@ -3245,7 +3654,15 @@ pub fn order_detail(board: Board) -> Element {
 /// 数量の訂正ダイアログ。注文入力の送信ダイアログと同じ見た目にする。
 #[component]
 fn amend_dialog(board: Board) -> Element {
-    let Board { editing, edit_lines, edit_version, edit_busy, edit_error, edit_pending, .. } = board;
+    let Board {
+        editing,
+        edit_lines,
+        edit_version,
+        edit_busy,
+        edit_error,
+        edit_pending,
+        ..
+    } = board;
     // ほかの画面へ移ったら閉じる。開いたままにすると、戻ったときに古い中身が出る。
     on_cleanup(move || board.close_edit());
     let edit_changed = computed(move || board.edit_changed());
@@ -3464,8 +3881,17 @@ fn amend_dialog(board: Board) -> Element {
 /// 入力欄は、注文を送るときのダイアログと同じ。
 #[component]
 fn details_dialog(board: Board) -> Element {
-    let Board { detailing, detail_table, detail_memo, detail_visit, detail_guests, detail_ready, detail_busy, detail_error, .. } =
-        board;
+    let Board {
+        detailing,
+        detail_table,
+        detail_memo,
+        detail_visit,
+        detail_guests,
+        detail_ready,
+        detail_busy,
+        detail_error,
+        ..
+    } = board;
     // ほかの画面へ移ったら閉じる。開いたままにすると、戻ったときに古い中身が出る。
     on_cleanup(move || board.close_details());
     let table_input = InputRef::new();
@@ -3623,28 +4049,53 @@ mod tests {
     #[test]
     fn 店で決めた段階で次の段階を出す() {
         let stages = cafe_stages();
-        let next = |order: Value| board_step(&stages, &order).and_then(|(_, next)| next).map(|n| n.id.clone());
-        assert_eq!(next(json!({ "status": "placed" })).as_deref(), Some("cooking"));
-        assert_eq!(next(json!({ "status": "preparing" })).as_deref(), Some("plating"));
-        assert_eq!(next(json!({ "status": "preparing", "boardStageId": "plating" })).as_deref(), Some("served"));
+        let next = |order: Value| {
+            board_step(&stages, &order)
+                .and_then(|(_, next)| next)
+                .map(|n| n.id.clone())
+        };
+        assert_eq!(
+            next(json!({ "status": "placed" })).as_deref(),
+            Some("cooking")
+        );
+        assert_eq!(
+            next(json!({ "status": "preparing" })).as_deref(),
+            Some("plating")
+        );
+        assert_eq!(
+            next(json!({ "status": "preparing", "boardStageId": "plating" })).as_deref(),
+            Some("served")
+        );
         // 記録した段階と状態が合わない（ほかの画面で進めた）なら状態に従う。
-        assert_eq!(next(json!({ "status": "preparing", "boardStageId": "new" })).as_deref(), Some("plating"));
+        assert_eq!(
+            next(json!({ "status": "preparing", "boardStageId": "new" })).as_deref(),
+            Some("plating")
+        );
         // 飛ばす状態（できあがり）にいる注文は、その手前の段階に置く。
-        assert_eq!(next(json!({ "status": "ready" })).as_deref(), Some("served"));
+        assert_eq!(
+            next(json!({ "status": "ready" })).as_deref(),
+            Some("served")
+        );
         assert!(board_step(&stages, &json!({ "status": "cancelled" })).is_none());
     }
 
     #[test]
     fn 段階を読めなければこれまでの段階で出す() {
         assert_eq!(board_stages(&json!({})), default_board_stages());
-        assert_eq!(board_stages(&json!({ "stages": [{ "id": "x", "label": "X", "status": "shipped" }] })), default_board_stages());
+        assert_eq!(
+            board_stages(&json!({ "stages": [{ "id": "x", "label": "X", "status": "shipped" }] })),
+            default_board_stages()
+        );
     }
 
     /// 1 回目は待ち、2 回目で終わる（返事を待っている送信の代わり）。
     struct Later(bool);
     impl std::future::Future for Later {
         type Output = ();
-        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        fn poll(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<()> {
             if self.0 {
                 return std::task::Poll::Ready(());
             }
@@ -3688,7 +4139,14 @@ mod tests {
     use super::*;
 
     fn entry(id: &str, name: &str, category: &str) -> MenuEntry {
-        MenuEntry { id: id.to_owned(), name: name.to_owned(), price: 500, category: category.to_owned(), orderable: true, sold_as: None }
+        MenuEntry {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            price: 500,
+            category: category.to_owned(),
+            orderable: true,
+            sold_as: None,
+        }
     }
 
     fn menu() -> Vec<MenuEntry> {
@@ -3726,17 +4184,32 @@ mod tests {
         ];
         let menu = with_categories(menu, &admin);
         assert_eq!(ids(&menu), ["1", "4", "2", "5", "3"]);
-        assert_eq!(category_names(&menu), ["デザート", "ドリンク", "期間限定", "その他"]);
+        assert_eq!(
+            category_names(&menu),
+            ["デザート", "ドリンク", "期間限定", "その他"]
+        );
     }
 
     fn test_line(id: &str, quantity: u32) -> CartLine {
-        CartLine { name: id.into(), product_id: id.into(), quantity, ..CartLine::default() }
+        CartLine {
+            name: id.into(),
+            product_id: id.into(),
+            quantity,
+            ..CartLine::default()
+        }
     }
 
     #[test]
     fn order_body_carries_table_and_memo() {
         let cart = vec![test_line("p1", 2), test_line("p2", 1)];
-        let body = order_body("s", &cart, " 12 ", " 氷少なめ ", None, &GuestTally::default());
+        let body = order_body(
+            "s",
+            &cart,
+            " 12 ",
+            " 氷少なめ ",
+            None,
+            &GuestTally::default(),
+        );
         assert_eq!(body["fulfillmentMethod"], "dine_in");
         assert_eq!(body["tableNumber"], "12");
         assert_eq!(body["items"][0]["note"], "氷少なめ");
@@ -3773,20 +4246,29 @@ mod tests {
     fn temperature_choices_are_sent_as_separate_lines() {
         let mut cart = Vec::new();
         for temperature in ["HOT", "ICE", "HOT"] {
-            add_cart_line(&mut cart, CartLine {
-                option_ids: vec![format!("opt_{temperature}")],
-                name: "抹茶ラテ".into(),
-                choice_names: vec![temperature.into()],
-                ..test_line("2", 1)
-            });
+            add_cart_line(
+                &mut cart,
+                CartLine {
+                    option_ids: vec![format!("opt_{temperature}")],
+                    name: "抹茶ラテ".into(),
+                    choice_names: vec![temperature.into()],
+                    ..test_line("2", 1)
+                },
+            );
         }
 
-        assert_eq!(cart_summary(&cart), "抹茶ラテ（HOT） × 2\n抹茶ラテ（ICE） × 1");
+        assert_eq!(
+            cart_summary(&cart),
+            "抹茶ラテ（HOT） × 2\n抹茶ラテ（ICE） × 1"
+        );
         let body = order_body("s", &cart, "", "", None, &GuestTally::default());
-        assert_eq!(body["items"], json!([
-            { "productId": "2", "quantity": 2, "optionIds": ["opt_HOT"] },
-            { "productId": "2", "quantity": 1, "optionIds": ["opt_ICE"] },
-        ]));
+        assert_eq!(
+            body["items"],
+            json!([
+                { "productId": "2", "quantity": 2, "optionIds": ["opt_HOT"] },
+                { "productId": "2", "quantity": 1, "optionIds": ["opt_ICE"] },
+            ])
+        );
     }
 
     #[test]
@@ -3804,7 +4286,10 @@ mod tests {
         let menu = menu();
         assert_eq!(ids(&filter_menu(&menu, "", None)), ["1", "2", "3", "4"]);
         assert_eq!(ids(&filter_menu(&menu, "こーひー", None)), ["1", "4"]);
-        assert_eq!(ids(&filter_menu(&menu, "こーひー", Some("ドリンク"))), ["1"]);
+        assert_eq!(
+            ids(&filter_menu(&menu, "こーひー", Some("ドリンク"))),
+            ["1"]
+        );
         assert_eq!(ids(&filter_menu(&menu, "", Some("フード"))), ["3"]);
         // カテゴリ名でも引ける。
         assert_eq!(ids(&filter_menu(&menu, "でざーと", None)), ["4"]);
@@ -3834,7 +4319,10 @@ mod tests {
             "■ ドリンク\n　カフェラテ × 2\n　📝 氷少なめ\n■ フード\n　チーズケーキ × 1\n■ その他\n　新商品 × 1",
         );
         // まとめの無い店は、これまでどおり分けずに並べる。
-        assert_eq!(grouped_order_lines(&order, &[], &categories), order_lines(&order));
+        assert_eq!(
+            grouped_order_lines(&order, &[], &categories),
+            order_lines(&order)
+        );
     }
 
     #[test]
@@ -3846,7 +4334,10 @@ mod tests {
             order("日時なし", ""),
             order("昼", "2026-12-12T12:00:00+09:00"),
         ]);
-        let ids: Vec<&str> = sorted.iter().filter_map(|o| o["orderId"].as_str()).collect();
+        let ids: Vec<&str> = sorted
+            .iter()
+            .filter_map(|o| o["orderId"].as_str())
+            .collect();
         assert_eq!(ids, ["いま", "昼", "昼前", "日時なし"]);
     }
 
@@ -3868,8 +4359,18 @@ mod tests {
     #[test]
     fn todays_totals_need_the_new_field() {
         let day = json!({ "orderCount": 42, "guestCount": 88, "orderTotal": 61_200_000_000_i64 });
-        assert_eq!(day_totals(&day), Some(DayTotals { orders: 42, guests: 88, yen: 61_200 }));
-        assert_eq!(day_totals(&json!({ "netTotal": 0, "paymentCount": 0 })), None);
+        assert_eq!(
+            day_totals(&day),
+            Some(DayTotals {
+                orders: 42,
+                guests: 88,
+                yen: 61_200
+            })
+        );
+        assert_eq!(
+            day_totals(&json!({ "netTotal": 0, "paymentCount": 0 })),
+            None
+        );
         assert_eq!(guests_text(88), "88名");
         assert_eq!(guests_text(0), "–");
         assert_eq!(guests_suffix(&json!({ "guestCount": 3 })), " · 3名");
@@ -3922,8 +4423,18 @@ mod tests {
             ],
         });
         let rows = card_rows(&order, &[], &HashMap::new());
-        let served: Vec<(Option<&str>, bool)> = rows.iter().map(|row| (row.item_id.as_deref(), row.served)).collect();
-        assert_eq!(served, [(Some("oi_latte"), true), (Some("oi_cake"), false), (None, false)]);
+        let served: Vec<(Option<&str>, bool)> = rows
+            .iter()
+            .map(|row| (row.item_id.as_deref(), row.served))
+            .collect();
+        assert_eq!(
+            served,
+            [
+                (Some("oi_latte"), true),
+                (Some("oi_cake"), false),
+                (None, false)
+            ]
+        );
         // 出した品目が変わると、カードを出し直す。
         assert_ne!(order_key(&order), order_key(&json!({ "items": [] })));
     }
@@ -3935,9 +4446,17 @@ mod tests {
         // 最初に読んだ分は覚えるだけ（呼ぶ側が数を捨てる）。
         count_fresh(&mut seen, &[order("a", "placed"), order("b", "preparing")]);
         // 同じ注文をもう一度読んでも、段階が進んでも数えない。
-        assert_eq!(count_fresh(&mut seen, &[order("a", "confirmed"), order("b", "ready")]), 0);
+        assert_eq!(
+            count_fresh(&mut seen, &[order("a", "confirmed"), order("b", "ready")]),
+            0
+        );
         // 新しい注文は数える。ただし、すでに誰かが確認したものは数えない。
-        let next = [order("a", "confirmed"), order("c", "placed"), order("d", "confirmed"), order("e", "placed")];
+        let next = [
+            order("a", "confirmed"),
+            order("c", "placed"),
+            order("d", "confirmed"),
+            order("e", "placed"),
+        ];
         assert_eq!(count_fresh(&mut seen, &next), 2);
         // 一覧から消えたあとに同じ番号が戻ってきても、もう数えない。
         assert_eq!(count_fresh(&mut seen, &[order("c", "placed")]), 0);
@@ -3945,7 +4464,8 @@ mod tests {
 
     #[test]
     fn amend_is_offered_only_before_cooking_and_payment() {
-        let order = |status: &str, payment: &str| json!({ "status": status, "paymentStatus": payment });
+        let order =
+            |status: &str, payment: &str| json!({ "status": status, "paymentStatus": payment });
         assert!(can_amend(&order("placed", "unpaid")));
         assert!(can_amend(&order("confirmed", "unpaid")));
         assert!(!can_amend(&order("preparing", "unpaid")));
@@ -3967,10 +4487,13 @@ mod tests {
         assert_eq!(body["expectedVersion"], 7);
         assert_eq!(body["amount"], 0);
         assert!(!body["reason"].as_str().unwrap().is_empty());
-        assert_eq!(body["items"], json!([
-            { "itemId": "a", "quantity": 3 },
-            { "itemId": "b", "quantity": 0 },
-        ]));
+        assert_eq!(
+            body["items"],
+            json!([
+                { "itemId": "a", "quantity": 3 },
+                { "itemId": "b", "quantity": 0 },
+            ])
+        );
     }
 
     #[test]
@@ -3985,10 +4508,13 @@ mod tests {
         guests[1][3] = 2;
         let body = order_body("s", &cart, "", "", Some("repeat"), &guests);
         assert_eq!(body["visitType"], "repeat");
-        assert_eq!(body["guestCounts"], json!([
-            { "gender": "male", "ageBand": "child", "count": 1 },
-            { "gender": "female", "ageBand": "30s", "count": 2 },
-        ]));
+        assert_eq!(
+            body["guestCounts"],
+            json!([
+                { "gender": "male", "ageBand": "child", "count": 1 },
+                { "gender": "female", "ageBand": "30s", "count": 2 },
+            ])
+        );
     }
 
     #[test]
@@ -3997,7 +4523,10 @@ mod tests {
         guests[1][3] = 2;
         let draft = Draft {
             date: "2026-12-12".into(),
-            cart: vec![CartLine { option_ids: vec!["opt_ICE".into()], ..test_line("p1", 2) }],
+            cart: vec![CartLine {
+                option_ids: vec!["opt_ICE".into()],
+                ..test_line("p1", 2)
+            }],
             table: "5".into(),
             memo: "氷少なめ".into(),
             visit: Some("repeat".into()),
@@ -4007,7 +4536,10 @@ mod tests {
         let saved = serde_json::to_value(&draft).unwrap();
         assert_eq!(Draft::read(Some(saved.clone()), "2026-12-12"), draft);
         assert_eq!(Draft::read(Some(saved), "2026-12-13"), Draft::default());
-        assert_eq!(Draft::read(Some(json!("壊れた中身")), "2026-12-12"), Draft::default());
+        assert_eq!(
+            Draft::read(Some(json!("壊れた中身")), "2026-12-12"),
+            Draft::default()
+        );
         assert_eq!(Draft::read(None, "2026-12-12"), Draft::default());
         assert_eq!(visit_value(Some("repeat")), Some("repeat"));
         assert_eq!(visit_value(Some("regular")), None);
@@ -4056,7 +4588,11 @@ mod tests {
             pad.cart.set(vec![test_line("p1", 1)]);
             pad.clear();
             whisker::runtime::reactive::flush();
-            assert!(Draft::read(cache::get(&shop, DRAFT_KEY), &today_jst()).cart.is_empty());
+            assert!(
+                Draft::read(cache::get(&shop, DRAFT_KEY), &today_jst())
+                    .cart
+                    .is_empty()
+            );
             next.dispose();
         });
     }
@@ -4067,7 +4603,10 @@ mod tests {
             json!({ "orderId": "a", "status": "ready", "servedItemIds": ["oi_1"], "guestCount": 3 }),
             json!({ "orderId": "b", "status": "placed" }),
         ];
-        apply_advance(&mut list, json!({ "orderId": "a", "status": "picked_up", "servedItemIds": [] }));
+        apply_advance(
+            &mut list,
+            json!({ "orderId": "a", "status": "picked_up", "servedItemIds": [] }),
+        );
         assert_eq!(list.len(), 2);
         assert_eq!(list[0]["status"], "picked_up");
         assert_eq!(list[0]["servedItemIds"], json!(["oi_1"]));
@@ -4078,8 +4617,14 @@ mod tests {
     #[test]
     fn 今日の注文かは日本時間で見る() {
         let order = |at: &str| json!({ "placedAt": at });
-        assert!(placed_today(&order("2026-12-11T15:00:00+00:00"), "2026-12-12"));
-        assert!(!placed_today(&order("2026-12-11T14:59:59+00:00"), "2026-12-12"));
+        assert!(placed_today(
+            &order("2026-12-11T15:00:00+00:00"),
+            "2026-12-12"
+        ));
+        assert!(!placed_today(
+            &order("2026-12-11T14:59:59+00:00"),
+            "2026-12-12"
+        ));
         assert!(!placed_today(&json!({}), "2026-12-12"));
     }
 
@@ -4106,7 +4651,10 @@ mod tests {
     #[test]
     fn メモは全部の品目で同じときだけ出す() {
         let order = |notes: [Value; 2]| json!({ "items": notes.map(|note| json!({ "name": "ラテ", "note": note })) });
-        assert_eq!(shared_memo(&order([json!("氷少なめ"), json!("氷少なめ")])), "氷少なめ");
+        assert_eq!(
+            shared_memo(&order([json!("氷少なめ"), json!("氷少なめ")])),
+            "氷少なめ"
+        );
         assert_eq!(shared_memo(&order([json!("氷少なめ"), Value::Null])), "");
         assert_eq!(shared_memo(&order([Value::Null, Value::Null])), "");
     }
@@ -4134,7 +4682,11 @@ mod tests {
             max_select: 1,
             options: Vec::new(),
         };
-        let sorted = required_first(vec![group("カスタマイズ", false), group("サイズ", true), group("温度", true)]);
+        let sorted = required_first(vec![
+            group("カスタマイズ", false),
+            group("サイズ", true),
+            group("温度", true),
+        ]);
         let names: Vec<_> = sorted.iter().map(|group| group.name.as_str()).collect();
         assert_eq!(names, ["サイズ", "温度", "カスタマイズ"]);
     }
