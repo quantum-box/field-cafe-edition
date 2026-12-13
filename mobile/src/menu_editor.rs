@@ -1,8 +1,9 @@
 //! メニューを 1 件足す・直す・消す画面（desktop の MenuAdmin と同じ操作）。
 //!
-//! 名前・価格・カテゴリ・説明・公開と、選択肢（HOT・ICE、サイズなど）を扱う。販売期間と
-//! 写真はここでは送らない。選択肢も、読み込んだものから変えたときだけ送る。送らなければ
-//! Field 側のものがそのまま残るので、desktop で設定した内容をこの画面の保存が消すことはない。
+//! 名前・価格・カテゴリ・説明・公開と、種類（ブルーベリー・キウイなど）・選択肢（HOT・ICE、
+//! サイズなど）を扱う。販売期間と写真はここでは送らない。種類と選択肢も、読み込んだものから
+//! 変えたときだけ送る。送らなければ Field 側のものがそのまま残るので、desktop で設定した内容を
+//! この画面の保存が消すことはない。
 
 use serde_json::{Value, json};
 
@@ -48,6 +49,79 @@ fn parse_price(raw: &str) -> Option<i64> {
         return None;
     }
     digits.parse().ok()
+}
+
+/// 種類 1 つ（フルーツスムージーの「ブルーベリー」など）。注文では 1 つだけ選ぶ。
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Variant {
+    /// 画面の中だけの番号。名前を打っている間に行が作り直されないようにする。
+    key: usize,
+    /// Field に登録済みの行。これから足すものは `Null`。
+    source: Value,
+    name: String,
+    /// この種類の値段（円）。打ったままの文字で持つ。空はメニューの価格と同じ。
+    price: String,
+}
+
+/// 登録済みの種類を、入力欄の形にする。止めた（ARCHIVED）ものは出さない。
+/// メニューの価格と同じ値段の種類は空にしておき、メニューの価格を直したら一緒に変わるようにする。
+fn variants_of(saved: &Value, item_price: Option<i64>) -> Result<Vec<Variant>, String> {
+    let rows = saved
+        .as_array()
+        .ok_or_else(|| "種類を読み取れませんでした".to_owned())?;
+    Ok(rows
+        .iter()
+        .filter(|row| row["status"] == "ACTIVE")
+        .map(|row| Variant {
+            key: new_key(),
+            source: row.clone(),
+            name: row["name"].as_str().unwrap_or_default().to_owned(),
+            price: match row["unitAmount"].as_i64() {
+                Some(yen) if Some(yen) != item_price => yen.to_string(),
+                _ => String::new(),
+            },
+        })
+        .collect())
+}
+
+/// 保存で送る種類。画面から外した登録済みの行は、止める（ARCHIVED）で送る。
+/// Field は送った行だけを足す・直すので、送らないと消えずに注文画面に残る。
+fn variants_body(variants: &[Variant], saved: &[Variant]) -> Result<Value, String> {
+    let mut body = Vec::new();
+    for variant in variants {
+        let name = variant.name.trim();
+        if name.is_empty() {
+            return Err("名前のない種類があります".into());
+        }
+        let price =
+            match variant.price.trim() {
+                "" => Value::Null,
+                raw => json!(parse_price(raw).ok_or_else(|| format!(
+                    "「{name}」の価格は 0 円以上の数字で入力してください"
+                ))?),
+            };
+        body.push(json!({
+            "id": variant.source["id"],
+            "code": variant.source["code"],
+            "name": name,
+            "price": price,
+            "status": "ACTIVE",
+        }));
+    }
+    for removed in saved.iter().filter(|old| {
+        !variants
+            .iter()
+            .any(|kept| kept.source["id"] == old.source["id"])
+    }) {
+        body.push(json!({
+            "id": removed.source["id"],
+            "code": removed.source["code"],
+            "name": removed.source["name"],
+            "price": removed.source["unitAmount"],
+            "status": "ARCHIVED",
+        }));
+    }
+    Ok(Value::Array(body))
 }
 
 /// 選択肢のまとまり 1 つ（「温度」など）。
@@ -270,6 +344,35 @@ pub fn menu_editor(
     let choices = signal(is_new.then(Vec::<ChoiceGroup>::new));
     let saved_choices = signal(Vec::<ChoiceGroup>::new());
     let choices_error = signal(String::new());
+    // 種類。選択肢と同じく、登録済みの商品は読み込みが終わるまで None で、その間の保存では送らない。
+    let variants = signal(is_new.then(Vec::<Variant>::new));
+    let saved_variants = signal(Vec::<Variant>::new());
+    let variants_error = signal(String::new());
+    let variants_id = id.clone();
+    let item_price = item["price"].as_i64();
+    let load_variants = Callback::new(move |_: ()| {
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        variants_error.set(String::new());
+        let id = variants_id.clone();
+        spawn_local(async move {
+            let result = authed(token, move |access| {
+                api::fetch_menu_item_variants(access, &current, &id)
+            })
+            .await;
+            match result.and_then(|saved| variants_of(&saved, item_price)) {
+                Ok(rows) => {
+                    saved_variants.set(rows.clone());
+                    variants.set(Some(rows));
+                }
+                Err(message) => variants_error.set(message),
+            }
+        });
+    });
+    if !is_new {
+        load_variants.call();
+    }
     let choices_id = id.clone();
     let load_choices = Callback::new(move |_: ()| {
         let Some(current) = tenant.get_untracked() else {
@@ -326,6 +429,14 @@ pub fn menu_editor(
             Ok(body) => body,
             Err(message) => return error.set(message),
         };
+        if let Some(rows) = variants.get_untracked()
+            && rows != saved_variants.get_untracked()
+        {
+            match variants_body(&rows, &saved_variants.get_untracked()) {
+                Ok(rows) => body["variants"] = rows,
+                Err(message) => return error.set(message),
+            }
+        }
         if let Some(groups) = choices.get_untracked()
             && groups != saved_choices.get_untracked()
         {
@@ -486,6 +597,25 @@ pub fn menu_editor(
                             )
                         }
                     }
+                    SectionHeader(title: "種類（味など、1 つだけ選ぶもの）")
+                    Show(when: move || variants.with(Option::is_none) && variants_error.get().is_empty()) {
+                        Notice(message: "種類を読み込んでいます…")
+                    }
+                    Show(when: move || !variants_error.get().is_empty()) {
+                        ErrorNotice(message: computed(move || {
+                            format!("{}。ほかの項目は保存できます。種類は今のまま残ります。", variants_error.get())
+                        }))
+                        View(
+                            style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(0), px(16))),
+                        ) {
+                            View(style: chip_style(false), on_tap: move |_| load_variants.call()) {
+                                Text(value: "もう一度読み込む", style: chip_text_style(false))
+                            }
+                        }
+                    }
+                    Show(when: move || variants.with(Option::is_some)) {
+                        VariantsForm(variants: variants)
+                    }
                     SectionHeader(title: "選択肢（HOT・ICE、サイズなど）")
                     Show(when: move || choices.with(Option::is_none) && choices_error.get().is_empty()) {
                         Notice(message: "選択肢を読み込んでいます…")
@@ -607,6 +737,74 @@ pub fn menu_editor(
                     // キーボードとタブの帯に隠れないだけの余白。
                     View(style: computed(move || css!(height: px(keyboard.get().max(0.0) + TAB_BAR_SPACE))))
                 }
+            }
+        }
+    }
+}
+
+/// 種類の入力欄。1 行に名前と値段。値段が空ならメニューの価格と同じ。
+#[component]
+fn variants_form(variants: RwSignal<Option<Vec<Variant>>>) -> Element {
+    render! {
+        View(style: group_style()) {
+            ForEach(
+                each: move || variants.get().unwrap_or_default(),
+                key: |variant: &Variant| variant.key,
+                children: move |variant: ReadSignal<Variant>| {
+                    render! { VariantRow(variants: variants, variant: variant.get_untracked()) }
+                },
+            )
+            View(
+                style: choice_row_style().height(px(48)),
+                on_tap: move |_| variants.update(|rows| {
+                    rows.get_or_insert_with(Vec::new).push(Variant { key: new_key(), ..Variant::default() });
+                }),
+            ) {
+                Text(value: "＋ 種類を足す（例：ブルーベリー）", style: css!(color: hex(TINT), font_size: px(17)))
+            }
+        }
+    }
+}
+
+#[component]
+fn variant_row(variants: RwSignal<Option<Vec<Variant>>>, variant: Variant) -> Element {
+    let key = variant.key;
+    let fresh = variant.source.is_null() && variant.name.is_empty();
+    let name = signal(variant.name.clone());
+    let price = signal(variant.price.clone());
+    effect(move || {
+        let (name, price) = (name.get(), price.get());
+        variants.update(|rows| {
+            if let Some(row) = rows.iter_mut().flatten().find(|row| row.key == key) {
+                row.name = name;
+                row.price = price;
+            }
+        });
+    });
+    render! {
+        View(style: choice_row_style().border_bottom(hairline())) {
+            Input(
+                text: name,
+                placeholder: "名前（例：キウイ）",
+                return_key: ReturnKey::Next,
+                auto_focus: fresh,
+                style: field_style().flex_grow(1.0).flex_basis(px(0)),
+            )
+            Input(
+                text: price,
+                placeholder: "同じ価格",
+                keyboard_type: KeyboardType::Number,
+                style: field_style().width(px(100)).flex_shrink(0.0),
+            )
+            View(
+                style: choice_remove_style(),
+                on_tap: move |_| variants.update(|rows| {
+                    if let Some(rows) = rows {
+                        rows.retain(|row| row.key != key);
+                    }
+                }),
+            ) {
+                Text(value: "外す", style: css!(color: hex(RED), font_size: px(15)))
             }
         }
     }
@@ -969,6 +1167,75 @@ mod tests {
         // 1 つだけに変えたら、前の上限は送らない。
         groups[0].multiple = false;
         assert_eq!(choices_body(&groups).unwrap()[0]["maxSelect"], Value::Null);
+    }
+
+    /// Field に入っている形（GET /v1/menu/items/{id}/variants）。
+    fn saved_smoothie() -> Value {
+        json!([
+            { "id": "var_blue", "code": "VAR-blue", "name": "ブルーベリー", "status": "ACTIVE", "unitAmount": 650, "currency": "JPY" },
+            { "id": "var_kiwi", "code": "VAR-kiwi", "name": "キウイ", "status": "ACTIVE", "unitAmount": 700, "currency": "JPY" },
+            { "id": "var_old", "code": "VAR-old", "name": "バナナ", "status": "ARCHIVED", "unitAmount": 650, "currency": "JPY" },
+        ])
+    }
+
+    #[test]
+    fn saved_variants_fill_the_form_without_stopped_ones() {
+        let rows = variants_of(&saved_smoothie(), Some(650)).unwrap();
+        let shown: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.name.as_str(), row.price.as_str()))
+            .collect();
+        // メニューと同じ値段は空にして、メニューの価格に付いていくようにする。
+        assert_eq!(shown, [("ブルーベリー", ""), ("キウイ", "700")]);
+        assert!(variants_of(&json!({ "error": "x" }), None).is_err());
+    }
+
+    #[test]
+    fn a_new_flavour_is_added_and_a_removed_one_is_stopped() {
+        let saved = variants_of(&saved_smoothie(), Some(650)).unwrap();
+        let mut rows = saved.clone();
+        rows.remove(0);
+        rows.push(Variant {
+            key: new_key(),
+            name: " マンゴー ".to_owned(),
+            price: "７２０円".to_owned(),
+            ..Variant::default()
+        });
+        let body = variants_body(&rows, &saved).unwrap();
+        assert_eq!(
+            body,
+            json!([
+                { "id": "var_kiwi", "code": "VAR-kiwi", "name": "キウイ", "price": 700, "status": "ACTIVE" },
+                { "id": null, "code": null, "name": "マンゴー", "price": 720, "status": "ACTIVE" },
+                { "id": "var_blue", "code": "VAR-blue", "name": "ブルーベリー", "price": 650, "status": "ARCHIVED" },
+            ])
+        );
+    }
+
+    #[test]
+    fn incomplete_variants_are_refused() {
+        let blank = Variant {
+            key: new_key(),
+            price: "500".to_owned(),
+            ..Variant::default()
+        };
+        assert!(variants_body(&[blank], &[]).is_err());
+        let priced = Variant {
+            key: new_key(),
+            name: "キウイ".to_owned(),
+            price: "高め".to_owned(),
+            ..Variant::default()
+        };
+        assert!(variants_body(&[priced], &[]).is_err());
+        let same = Variant {
+            key: new_key(),
+            name: "キウイ".to_owned(),
+            ..Variant::default()
+        };
+        assert_eq!(
+            variants_body(&[same], &[]).unwrap()[0]["price"],
+            Value::Null
+        );
     }
 
     #[test]
