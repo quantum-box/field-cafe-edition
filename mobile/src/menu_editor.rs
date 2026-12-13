@@ -383,15 +383,24 @@ fn sale_period_body(
         .map_err(|_| "販売開始日は「12/20」のように入力してください".to_owned())?
         .map(|(day, _)| day);
     let end_default_year = start_day.map_or(today.year(), |day| day.year());
-    let end_day = match parse_day(end, end_default_year)
-        .map_err(|_| "販売終了日は「12/31」のように入力してください".to_owned())?
-    {
+    // 年を省いた終了日は、開始日の年に無い日（2/29）でも翌年ならある。先に翌年でも読んでみる。
+    let end_parsed = parse_day(end, end_default_year)
+        .or_else(|_| match start_day {
+            Some(_) => parse_day(end, end_default_year + 1)
+                .map(|found| found.filter(|(_, year_given)| !year_given)),
+            None => Err(()),
+        })
+        .map_err(|_| "販売終了日は「12/31」のように入力してください".to_owned())?;
+    let end_day = match end_parsed {
         None => None,
         Some((day, year_given)) => match start_day {
             Some(from) if day < from && !year_given => Some(
                 day.with_year(day.year() + 1)
                     .ok_or_else(|| "販売終了日を読み取れませんでした".to_owned())?,
             ),
+            Some(from) if day.year() > from.year() + 1 => {
+                return Err("販売終了日を読み取れませんでした".into());
+            }
             Some(from) if day < from => return Err("販売終了日が開始日より前になっています".into()),
             _ => Some(day),
         },
@@ -532,11 +541,12 @@ pub fn menu_editor(
     let sold_out = signal(None::<bool>);
     let sold_out_busy = signal(false);
     let sold_out_error = signal(String::new());
-    if let Some(product_id) = storefront_id.clone() {
+    let reload_id = storefront_id.clone();
+    let reload_sold_out = Callback::new(move |_: ()| {
+        let (Some(product_id), Some(current)) = (reload_id.clone(), tenant.get_untracked()) else {
+            return;
+        };
         spawn_local(async move {
-            let Some(current) = tenant.get_untracked() else {
-                return;
-            };
             let result = authed(token, move |access| {
                 api::fetch_sold_out(access, &current, &product_id)
             })
@@ -546,7 +556,8 @@ pub fn menu_editor(
                 Err(message) => sold_out_error.set(message),
             }
         });
-    }
+    });
+    reload_sold_out.call();
     let toggle_sold_out = Callback::new(move |next: bool| {
         let (Some(product_id), Some(current)) = (storefront_id.clone(), tenant.get_untracked())
         else {
@@ -564,10 +575,18 @@ pub fn menu_editor(
                 api::set_sold_out(access, &current, &product_id, next)
             })
             .await;
-            sold_out_busy.set(false);
             match result {
-                Ok(value) => sold_out.set(Some(value)),
-                Err(message) => sold_out_error.set(message),
+                Ok(value) => {
+                    sold_out.set(Some(value));
+                    sold_out_busy.set(false);
+                }
+                Err(message) => {
+                    // 届いたのに返事だけが失われたかもしれない。本当の状態を読み直すまで切り替えさせない。
+                    sold_out_error.set(message);
+                    sold_out.set(None);
+                    reload_sold_out.call();
+                    sold_out_busy.set(false);
+                }
             }
         });
     });
@@ -1563,6 +1582,10 @@ mod tests {
         assert!(sale_period_body("2026/12/20", "2026/12/1", today).is_err());
         assert!(sale_period_body("2026/12/20", "2026年12月1日", today).is_err());
         assert!(sale_period_body("2026/12/20", "2026.12.1", today).is_err());
+        // 開始の年に無い 2/29 も、年を省けば翌年（うるう年）として読む。
+        let (_, end) = sale_period_body("2027/12/20", "2/29", today).unwrap();
+        assert_eq!(end, "2028-03-01T00:00:00+09:00");
+        assert!(sale_period_body("2026/12/20", "2/30", today).is_err());
     }
 
     #[test]
