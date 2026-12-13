@@ -2243,12 +2243,45 @@ fn can_amend(order: &Value) -> bool {
 }
 
 /// 訂正ダイアログの 1 行。`original` は読んだときの数量、`quantity` は直したあとの数量。
+/// メニューから足した行は `addition` を持ち、`original` は 0、`item_id` は `new:` で始まる。
 #[derive(Clone, Debug, PartialEq)]
 struct AmendLine {
     item_id: String,
     name: String,
     original: u32,
     quantity: u32,
+    addition: Option<CartLine>,
+}
+
+/// 訂正にメニューの品目を足す（追加注文）。同じ商品・同じ選択肢をもう一度選んだら、
+/// 行を増やさずに数を 1 つ増やす。
+fn add_amend_line(lines: &mut Vec<AmendLine>, line: CartLine) {
+    let same = |added: &CartLine| {
+        added.product_id == line.product_id
+            && added.variant_id == line.variant_id
+            && added.option_ids == line.option_ids
+    };
+    if let Some(existing) = lines
+        .iter_mut()
+        .find(|existing| existing.addition.as_ref().is_some_and(same))
+    {
+        existing.quantity = (existing.quantity + 1).min(MAX_LINE_QUANTITY);
+        return;
+    }
+    // 数を 0 にした行も一覧に残すので、数え直しても番号はかぶらない。
+    let number = lines.iter().filter(|l| l.addition.is_some()).count();
+    let name = if line.choice_names.is_empty() {
+        line.name.clone()
+    } else {
+        format!("{}（{}）", line.name, line.choice_names.join("・"))
+    };
+    lines.push(AmendLine {
+        item_id: format!("new:{number}"),
+        name,
+        original: 0,
+        quantity: 1,
+        addition: Some(line),
+    });
 }
 
 /// 訂正ダイアログの 1 行の高さ。一覧の枠の高さを決めるのに使う。
@@ -2270,6 +2303,7 @@ fn amend_lines(counter: &Value) -> Vec<AmendLine> {
                 name: item["name"].as_str().unwrap_or("商品").to_owned(),
                 original: quantity,
                 quantity,
+                addition: None,
             })
         })
         .collect()
@@ -2277,18 +2311,40 @@ fn amend_lines(counter: &Value) -> Vec<AmendLine> {
 
 /// 訂正の本文（`POST /v1/orders/{id}/amend`）。変えていない明細も今の数量で送る。
 /// `version` が読んだときから進んでいれば Field が断るので、二重に効くことはない。
+/// メニューから足した品目は `additions` で送る（数を 0 に戻した行は送らない）。値段は送らず、
+/// Field がメニューの値段で付ける。
 fn amend_body(request_key: &str, version: u64, lines: &[AmendLine]) -> Value {
     let items: Vec<Value> = lines
         .iter()
+        .filter(|line| line.addition.is_none())
         .map(|line| json!({ "itemId": line.item_id, "quantity": line.quantity }))
         .collect();
-    json!({
+    let additions: Vec<Value> = lines
+        .iter()
+        .filter(|line| line.quantity > 0)
+        .filter_map(|line| {
+            let added = line.addition.as_ref()?;
+            let mut body = json!({ "productId": added.product_id, "quantity": line.quantity });
+            if let Some(id) = &added.variant_id {
+                body["variantId"] = json!(id);
+            }
+            if !added.option_ids.is_empty() {
+                body["optionIds"] = json!(added.option_ids);
+            }
+            Some(body)
+        })
+        .collect();
+    let mut body = json!({
         "requestKey": request_key,
         "expectedVersion": version,
         "reason": AMEND_REASON,
         "amount": 0,
         "items": items,
-    })
+    });
+    if !additions.is_empty() {
+        body["additions"] = json!(additions);
+    }
+    body
 }
 
 /// Field の操作履歴に残す理由。スマホでは毎回の入力を求めず、決まった文言にする。
@@ -2351,6 +2407,14 @@ pub struct Board {
     /// 送ったが、成立したか分からない訂正の本文。Some の間は数量を変えさせず、
     /// 同じ本文（同じ requestKey）で送り直す。
     edit_pending: RwSignal<Option<Value>>,
+    /// 訂正で足せるメニュー（注文入力と同じもの）。開いたときに覚えておいた分を出し、読み直す。
+    edit_menu: RwSignal<Vec<MenuEntry>>,
+    /// 足すメニューを選んでいる最中か。
+    edit_picking: RwSignal<bool>,
+    /// 選択肢（HOT・ICE など）を選んでいる商品。
+    edit_choosing: RwSignal<Option<(MenuEntry, ProductSelections)>>,
+    /// 足す商品の選択肢を読んでいる最中か。
+    edit_loading_choices: RwSignal<bool>,
     /// テーブル番号・来店・客層・メモを入れている注文（注文 ID, 見出し）。None なら閉じている。
     detailing: RwSignal<Option<(String, String)>>,
     detail_table: RwSignal<String>,
@@ -2398,6 +2462,10 @@ impl Board {
             edit_busy: signal(false),
             edit_error: signal(String::new()),
             edit_pending: signal(None),
+            edit_menu: signal(Vec::new()),
+            edit_picking: signal(false),
+            edit_choosing: signal(None),
+            edit_loading_choices: signal(false),
             detailing: signal(None),
             detail_table: signal(String::new()),
             detail_memo: signal(String::new()),
@@ -2793,7 +2861,11 @@ impl Board {
         edit_version.set(None);
         edit_pending.set(None);
         edit_error.set(String::new());
+        self.edit_picking.set(false);
+        self.edit_choosing.set(None);
+        self.edit_loading_choices.set(false);
         editing.set(Some((order_id.clone(), heading)));
+        self.load_edit_menu();
         spawn_owned_by(owner, async move {
             let id = order_id.clone();
             let result = authed(token, move |access| {
@@ -2819,11 +2891,116 @@ impl Board {
 
     fn close_edit(self) {
         let Board {
-            editing, edit_busy, ..
+            editing,
+            edit_busy,
+            edit_picking,
+            edit_choosing,
+            ..
         } = self;
         if !edit_busy.get_untracked() {
+            edit_picking.set(false);
+            edit_choosing.set(None);
             editing.set(None);
         }
+    }
+
+    /// 訂正で足せるメニュー。注文入力が覚えたメニューを先に出し、裏で読み直す。
+    fn load_edit_menu(self) {
+        let Board {
+            token,
+            tenant,
+            edit_menu,
+            owner,
+            ..
+        } = self;
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        let admin: Vec<Value> = cache::get(&current, MENU_ITEMS_PATH)
+            .and_then(|body| body.as_array().cloned())
+            .unwrap_or_default();
+        if let Some(body) = cache::get(&current, MENU_PATH) {
+            edit_menu.set(with_categories(parse_menu(&body), &admin));
+        }
+        spawn_owned_by(owner, async move {
+            let for_menu = current.clone();
+            let result = authed(token, move |access| {
+                let body = api::fetch_menu(access, &for_menu)?;
+                cache::put(&for_menu, MENU_PATH, &body);
+                Ok(body)
+            })
+            .await;
+            // 読めなくても、覚えていたメニューがあればそれで足せる。
+            if let Ok(body) = result {
+                edit_menu.set(with_categories(parse_menu(&body), &admin));
+            }
+        });
+    }
+
+    /// 訂正を送っていないときだけ、品目を変えられる。
+    fn edit_locked(self) -> bool {
+        self.edit_busy.get_untracked() || self.edit_pending.with_untracked(Option::is_some)
+    }
+
+    /// 「メニューを追加」。足すメニューの一覧を開く。
+    fn start_picking(self) {
+        if self.edit_locked() || self.edit_version.get_untracked().is_none() {
+            return;
+        }
+        self.edit_error.set(String::new());
+        self.edit_picking.set(true);
+    }
+
+    /// 選んだメニューを訂正に足す。選択肢がある商品は、選択肢を選んでから足す。
+    fn pick_addition(self, entry: MenuEntry) {
+        let Board {
+            token,
+            tenant,
+            edit_lines,
+            edit_error,
+            edit_choosing,
+            edit_loading_choices,
+            owner,
+            ..
+        } = self;
+        if self.edit_locked() || edit_loading_choices.get_untracked() {
+            return;
+        }
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        let id = entry.id.clone();
+        edit_loading_choices.set(true);
+        edit_error.set(String::new());
+        spawn_owned_by(owner, async move {
+            let result = authed(token, move |access| {
+                let body = api::fetch_product_selections(access, &current, &id)?;
+                serde_json::from_value::<ProductSelections>(body)
+                    .map_err(|e| format!("商品の選択肢を読み込めません: {e}"))
+            })
+            .await;
+            edit_loading_choices.set(false);
+            match result {
+                Ok(selections)
+                    if selections.variants.is_empty() && selections.option_groups.is_empty() =>
+                {
+                    edit_lines.update(|lines| {
+                        add_amend_line(
+                            lines,
+                            CartLine {
+                                name: entry.name,
+                                product_id: entry.id,
+                                quantity: 1,
+                                unit_price: entry.price,
+                                ..CartLine::default()
+                            },
+                        )
+                    });
+                }
+                Ok(selections) => edit_choosing.set(Some((entry, selections))),
+                Err(message) => edit_error.set(message),
+            }
+        });
     }
 
     fn step_line(self, item_id: String, up: bool) {
@@ -3448,7 +3625,7 @@ fn order_actions(board: Board, order: Value) -> Element {
                     on_tap: move |_| board.open_edit(id.get_untracked(), heading.get_untracked()),
                 ) {
                     Text(
-                        value: "数量の訂正・削除",
+                        value: "注文の修正・追加",
                         style: css!(color: hex(LABEL), font_size: px(17)),
                     )
                 }
@@ -4059,6 +4236,11 @@ fn amend_dialog(board: Board) -> Element {
     on_cleanup(move || board.close_edit());
     let edit_changed = computed(move || board.edit_changed());
     let edit_cancels = computed(move || board.edit_cancels());
+    let Board {
+        edit_choosing,
+        edit_loading_choices,
+        ..
+    } = board;
     render! {
         Show(when: move || editing.get().is_some()) {
             View(
@@ -4140,6 +4322,7 @@ fn amend_dialog(board: Board) -> Element {
                                         let id_for_down = signal(line.item_id.clone());
                                         let id_for_up = signal(line.item_id.clone());
                                         let original = line.original;
+                                        let added = line.addition.is_some();
                                         let quantity = computed(move || {
                                             edit_lines
                                                 .get()
@@ -4173,12 +4356,14 @@ fn amend_dialog(board: Board) -> Element {
                                                     )
                                                     Text(
                                                         value: computed(move || match quantity.get() {
+                                                            0 if added => "追加しません".to_owned(),
+                                                            _ if added => "追加".to_owned(),
                                                             0 => "削除します".to_owned(),
                                                             n if n != original => format!("{original} → {n}"),
                                                             _ => String::new(),
                                                         }),
                                                         style: computed(move || css!(
-                                                            color: hex(if quantity.get() == 0 { RED } else { SECONDARY_LABEL }),
+                                                            color: hex(if added && quantity.get() > 0 { TINT } else if quantity.get() == 0 { RED } else { SECONDARY_LABEL }),
                                                             font_size: px(13),
                                                         )),
                                                     )
@@ -4208,6 +4393,23 @@ fn amend_dialog(board: Board) -> Element {
                                             }
                                         }
                                     },
+                                )
+                            }
+                        }
+                        // 追加注文：同じ注文にメニューの品目を足す。
+                        Show(when: move || edit_version.get().is_some() && edit_pending.with(Option::is_none)) {
+                            View(
+                                style: computed(move || {
+                                    let enabled = !edit_busy.get() && !edit_loading_choices.get();
+                                    on_card_button_style().opacity(if enabled { 1.0 } else { 0.4 }).flex_shrink(0.0)
+                                }),
+                                on_tap_catch: move |_| board.start_picking(),
+                            ) {
+                                Text(
+                                    value: computed(move || {
+                                        if edit_loading_choices.get() { "選択肢を読み込んでいます…" } else { "＋ メニューを追加" }.to_owned()
+                                    }),
+                                    style: css!(color: hex(TINT), font_size: px(17), font_weight: FontWeight::Numeric(600)),
                                 )
                             }
                         }
@@ -4262,6 +4464,154 @@ fn amend_dialog(board: Board) -> Element {
                                 )
                             }
                         }
+                    }
+                }
+                // 足すメニューの一覧と、選択肢の選び方。ダイアログより手前に出す。
+                AmendMenuPicker(board: board)
+                Show(when: move || edit_choosing.get().is_some()) {
+                    OptionPicker(
+                        entry: edit_choosing.get_untracked().expect("open picker").0,
+                        selections: edit_choosing.get_untracked().expect("open picker").1,
+                        on_add: move |line: CartLine| {
+                            edit_lines.update(|lines| add_amend_line(lines, line));
+                            edit_choosing.set(None);
+                        },
+                        on_close: move |_| edit_choosing.set(None),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// 訂正で足せるメニュー（売り切れは除く）を、カテゴリごとにまとめる。
+fn addable_sections(menu: &[MenuEntry]) -> Vec<(String, Vec<(usize, MenuEntry)>)> {
+    let mut sections: Vec<(String, Vec<(usize, MenuEntry)>)> = Vec::new();
+    for (index, entry) in menu.iter().enumerate().filter(|(_, e)| e.orderable) {
+        match sections
+            .iter_mut()
+            .find(|(name, _)| *name == entry.category)
+        {
+            Some((_, rows)) => rows.push((index, entry.clone())),
+            None => sections.push((entry.category.clone(), vec![(index, entry.clone())])),
+        }
+    }
+    sections
+}
+
+/// 訂正ダイアログの「メニューを追加」で開く一覧。押した商品を訂正に足す。
+#[component]
+fn amend_menu_picker(board: Board) -> Element {
+    let Board {
+        edit_menu,
+        edit_picking,
+        ..
+    } = board;
+    let pick = move |index: usize| {
+        let Some(entry) = edit_menu.with_untracked(|menu| menu.get(index).cloned()) else {
+            return;
+        };
+        edit_picking.set(false);
+        board.pick_addition(entry);
+    };
+
+    #[cfg(target_os = "ios")]
+    {
+        let sections = computed(move || {
+            edit_menu.with(|menu| {
+                let sections: Vec<Value> = addable_sections(menu)
+                    .into_iter()
+                    .map(|(title, rows)| {
+                        let rows: Vec<Value> = rows
+                            .into_iter()
+                            .map(|(index, entry)| {
+                                json!({
+                                    "key": format!("menu:{index}"),
+                                    "title": entry.name,
+                                    "subtitle": yen(entry.price),
+                                    "accessory": "none",
+                                })
+                            })
+                            .collect();
+                        json!({ "title": title, "rows": rows })
+                    })
+                    .collect();
+                Value::Array(sections).to_string()
+            })
+        });
+        render! {
+            SystemSheet(
+                open: edit_picking,
+                title: computed(|| "メニューを追加".to_owned()),
+                sections: sections,
+                search: computed(|| "メニューを検索".to_owned()),
+                on_select: move |key: String| {
+                    if let Some(index) = key.strip_prefix("menu:").and_then(|i| i.parse().ok()) {
+                        pick(index);
+                    }
+                },
+                on_dismiss: move |_| edit_picking.set(false),
+            )
+        }
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    render! {
+        Show(when: move || edit_picking.get()) {
+            View(
+                style: css!(
+                    position: PositionKind::Absolute,
+                    top: px(0), bottom: px(0), left: px(0), right: px(0),
+                    background_color: Color::rgba(0, 0, 0, 0.4),
+                    padding: (px(72), px(24)),
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                ).z_index(20),
+                on_tap_catch: |_| {},
+            ) {
+                View(style: css!(
+                    background_color: hex(FILL),
+                    border_radius: px(24),
+                    padding: px(16),
+                    gap: px(12),
+                    min_height: px(0),
+                    flex_shrink: 1.0,
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                )) {
+                    Text(value: "メニューを追加", style: css!(color: hex(LABEL), font_size: px(20)))
+                    Show(when: move || edit_menu.with(Vec::is_empty)) {
+                        Notice(message: "メニューを読み込んでいます…")
+                    }
+                    ScrollView(style: css!(flex_shrink: 1.0, min_height: px(0))) {
+                        View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(8))) {
+                            ForEach(
+                                each: move || edit_menu.with(|menu| {
+                                    addable_sections(menu).into_iter().flat_map(|(_, rows)| rows).collect::<Vec<_>>()
+                                }),
+                                key: |row: &(usize, MenuEntry)| row.1.id.clone(),
+                                children: move |row: ReadSignal<(usize, MenuEntry)>| {
+                                    let (index, entry) = row.get_untracked();
+                                    render! {
+                                        View(
+                                            style: chip_style(false),
+                                            on_tap: move |_| pick(index),
+                                        ) {
+                                            Text(
+                                                value: format!("{}  {}", entry.name, yen(entry.price)),
+                                                style: chip_text_style(false),
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    View(
+                        style: chip_style(false),
+                        on_tap: move |_| edit_picking.set(false),
+                    ) {
+                        Text(value: "キャンセル", style: chip_text_style(false))
                     }
                 }
             }
@@ -4970,6 +5320,75 @@ mod tests {
                 { "itemId": "b", "quantity": 0 },
             ])
         );
+    }
+
+    #[test]
+    fn amendment_adds_menu_items_as_additions_merging_the_same_choice() {
+        let counter = json!({ "version": 4, "items": [
+            { "itemId": "a", "name": "ラテ", "quantity": 1 },
+        ] });
+        let mut lines = amend_lines(&counter);
+        let iced = CartLine {
+            name: "ラテ".into(),
+            product_id: "pd_latte".into(),
+            quantity: 1,
+            unit_price: 550,
+            option_ids: vec!["opt_ice".into()],
+            choice_names: vec!["ICE".into()],
+            ..CartLine::default()
+        };
+        let cake = CartLine {
+            name: "ケーキ".into(),
+            product_id: "pd_cake".into(),
+            quantity: 1,
+            unit_price: 400,
+            ..CartLine::default()
+        };
+        add_amend_line(&mut lines, iced.clone());
+        add_amend_line(&mut lines, iced);
+        add_amend_line(&mut lines, cake);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[1].name, "ラテ（ICE）");
+        assert_eq!((lines[1].original, lines[1].quantity), (0, 2));
+        assert_ne!(lines[1].item_id, lines[2].item_id);
+        // 足したあとで 0 に戻したケーキは送らない。元の品目は今の数量で送る。
+        lines[2].quantity = 0;
+        let body = amend_body("key", 4, &lines);
+        assert_eq!(body["items"], json!([{ "itemId": "a", "quantity": 1 }]));
+        assert_eq!(
+            body["additions"],
+            json!([{ "productId": "pd_latte", "quantity": 2, "optionIds": ["opt_ice"] }])
+        );
+        // 何も足していなければ、これまでと同じ本文（additions なし）。
+        assert!(
+            amend_body("key", 4, &amend_lines(&counter))
+                .get("additions")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn addable_menu_skips_sold_out_items_and_keeps_category_order() {
+        let entry = |id: &str, category: &str, orderable: bool| MenuEntry {
+            id: id.into(),
+            name: id.into(),
+            price: 100,
+            category: category.into(),
+            orderable,
+            sold_as: None,
+        };
+        let menu = vec![
+            entry("latte", "ドリンク", true),
+            entry("soldout", "ドリンク", false),
+            entry("cake", "フード", true),
+            entry("tea", "ドリンク", true),
+        ];
+        let sections = addable_sections(&menu);
+        let names: Vec<(&str, Vec<usize>)> = sections
+            .iter()
+            .map(|(name, rows)| (name.as_str(), rows.iter().map(|(i, _)| *i).collect()))
+            .collect();
+        assert_eq!(names, vec![("ドリンク", vec![0, 3]), ("フード", vec![2])]);
     }
 
     #[test]

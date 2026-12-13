@@ -77,7 +77,28 @@ macro_rules! handler {
         }
     };
 }
-handler!(amend, "amend");
+/// 数量の訂正と、メニューの追加（追加注文）。追加する品目はメニューの ID で届くので、
+/// 注文を出すときと同じく Field のカート用の商品 ID に直してから渡す。
+pub async fn amend(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    validate_order_id(&id)?;
+    if let Some(additions) = body.get_mut("additions").and_then(Value::as_array_mut) {
+        let credentials = resolve_credentials(&state, &headers).await?;
+        for addition in additions {
+            let Some(product_id) = addition["productId"].as_str() else {
+                return Err(ApiError::bad_request("追加する商品が不正です"));
+            };
+            let product_id =
+                crate::menu::cart_product_id(&state, credentials.as_field(), product_id).await?;
+            addition["productId"] = Value::String(product_id);
+        }
+    }
+    command(state, headers, id, body, "amend").await
+}
 handler!(pay, "counter-payment");
 handler!(refund, "counter-refund");
 #[derive(Deserialize)]

@@ -1632,6 +1632,41 @@ async fn counter_operations_forward_staff_identity_and_the_exact_retry_body() {
     assert_eq!(upstream.path, "/v1/storekit/counter-day");
 }
 
+#[tokio::test]
+async fn amendment_forwards_added_menu_items_with_cart_product_ids() {
+    let (field, mut seen) = start_field_stub().await;
+    // 公開している商品はカート用の ID（pd_…）でメニューに出るので、そのまま渡る。
+    let input = json!({
+        "requestKey": "add-on",
+        "expectedVersion": 3,
+        "amount": 0,
+        "reason": "追加注文",
+        "items": [],
+        "additions": [{"productId": "pd_latte", "quantity": 2, "optionIds": ["opt_ice"]}],
+    });
+    let (status, _) = call(
+        field,
+        "POST",
+        "/v1/orders/co_test/amend",
+        Some(input.clone()),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let upstream = seen.recv().await.unwrap();
+    assert_eq!(upstream.path, "/v1/storekit/orders/co_test/amend");
+    assert_eq!(upstream.body, input);
+
+    let broken = json!({
+        "requestKey": "add-on-2",
+        "expectedVersion": 3,
+        "amount": 0,
+        "reason": "追加注文",
+        "additions": [{"quantity": 1}],
+    });
+    let (status, _) = call(field, "POST", "/v1/orders/co_test/amend", Some(broken)).await;
+    assert_eq!(status, 400);
+}
+
 async fn stub_review_registration(
     State(state): State<StubState>,
     headers: HeaderMap,
