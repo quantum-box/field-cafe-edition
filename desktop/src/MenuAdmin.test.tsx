@@ -332,3 +332,29 @@ test('refuses a sale period that ends before it starts', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('販売終了日は販売開始日以降')
   expect(fetchMock.mock.calls.length).toBe(calls)
 })
+
+test('adds a flavour and stops a removed one', async () => {
+  const fetchMock = mockApi([
+    [/\/v1\/menu\/items\/prod_latte\/selections$/, () => json([])],
+    [/\/v1\/menu\/items\/prod_latte\/variants$/, () => json([
+      { id: 'var_blue', code: 'VAR-blue', name: 'ブルーベリー', status: 'ACTIVE', unitAmount: 500, currency: 'JPY' },
+    ])],
+    [/\/v1\/menu\/items\/prod_latte$/, () => json(item())],
+    [/\/v1\/menu\/items$/, () => json({ items: [item()] })],
+  ])
+  render(<MenuAdmin />)
+  await screen.findByText('カフェラテ')
+  fireEvent.click(screen.getByRole('button', { name: '編集' }))
+  expect(await screen.findByDisplayValue('ブルーベリー')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'ブルーベリーを外す' }))
+  fireEvent.click(screen.getByRole('button', { name: '種類を追加' }))
+  fireEvent.change(screen.getByLabelText('種類1の名前'), { target: { value: 'キウイ' } })
+  fireEvent.change(screen.getByLabelText('種類1の価格'), { target: { value: '550' } })
+  fireEvent.click(screen.getByRole('button', { name: '変更を保存する' }))
+  await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true))
+  const [, request] = fetchMock.mock.calls.find(([, init]) => init?.method === 'PATCH') ?? []
+  expect(JSON.parse(String(request?.body)).variants).toEqual([
+    { name: 'キウイ', price: 550, status: 'ACTIVE' },
+    { id: 'var_blue', code: 'VAR-blue', name: 'ブルーベリー', price: 500, status: 'ARCHIVED' },
+  ])
+})
