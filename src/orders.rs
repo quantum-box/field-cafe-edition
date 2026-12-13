@@ -155,15 +155,31 @@ async fn record_visit_type(
     }
 }
 
-/// 客層の1行。Field の注文の `guest_counts` にそのまま渡す。
+/// 客層の1行。画面とは `ageBand`、Field とは `age_band` でやり取りする。
+/// 読むときはどちらも受け、Field へ送るときは [`field_guest_counts`] を通す。
 #[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GuestCount {
     /// `male` / `female`
     pub gender: String,
     /// `child`（12歳以下）/ `10s` / `20s` / `30s` / `40s` / `50s` / `60plus`
+    #[serde(alias = "age_band")]
     pub age_band: String,
     pub count: u32,
+}
+
+/// Field へ送る形の客層。
+pub(crate) fn field_guest_counts(counts: &[GuestCount]) -> serde_json::Value {
+    counts
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "gender": entry.gender,
+                "age_band": entry.age_band,
+                "count": entry.count,
+            })
+        })
+        .collect()
 }
 
 const GUEST_GENDERS: [&str; 2] = ["male", "female"];
