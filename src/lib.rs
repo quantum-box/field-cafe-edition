@@ -214,6 +214,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             "/v1/menu/items/{item_id}/selections",
             get(menu::get_menu_item_selections),
         )
+        .route(
+            "/v1/menu/items/{item_id}/variants",
+            get(menu::get_menu_item_variants),
+        )
         .route("/v1/order-stores", get(table_qr::list_physical_stores))
         .route(
             "/v1/order-stores/{store_id}/ordering-settings",

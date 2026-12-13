@@ -355,6 +355,22 @@ pub async fn get_menu_item_selections(
     ))
 }
 
+/// 1 品の種類（味・サイズなど）を、直せる形で読む。止めたものも返すので、画面は
+/// `ACTIVE` だけを並べ、残りは保存のときにそのまま送り返さなくてよい。
+pub async fn get_menu_item_variants(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(item_id): Path<String>,
+) -> Result<Json<Vec<crate::field::EditableVariant>>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    Ok(Json(
+        state
+            .field
+            .get_menu_variants(credentials.as_field(), &item_id)
+            .await?,
+    ))
+}
+
 pub async fn create_menu_item(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -557,6 +573,26 @@ fn validate(input: &MenuItemInput) -> Result<(), ApiError> {
     }
     if input.price < 0 {
         return Err(ApiError::bad_request("価格は0円以上で入力してください"));
+    }
+    for variant in input.variants.iter().flatten() {
+        if variant.name.trim().is_empty() {
+            return Err(ApiError::bad_request("種類の名前を入力してください"));
+        }
+        if variant.price.is_some_and(|price| price < 0) {
+            return Err(ApiError::bad_request(format!(
+                "「{}」の価格は0円以上で入力してください",
+                variant.name.trim()
+            )));
+        }
+        if variant
+            .status
+            .as_deref()
+            .is_some_and(|status| status != "ACTIVE" && status != "ARCHIVED")
+        {
+            return Err(ApiError::bad_request(
+                "種類の状態は ACTIVE か ARCHIVED で指定してください",
+            ));
+        }
     }
     for group in input.option_groups.iter().flatten() {
         if group.name.trim().is_empty() {
@@ -815,6 +851,7 @@ mod tests {
             category: None,
             published: true,
             option_groups,
+            variants: None,
             sale_starts_at: None,
             sale_ends_at: None,
         }

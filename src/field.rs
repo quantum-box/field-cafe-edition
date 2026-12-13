@@ -449,6 +449,23 @@ impl FieldClient {
         .await
     }
 
+    /// 1 品の種類（味・サイズなど）を、直せる形で読む。止めたもの（ARCHIVED）も入る。
+    pub async fn get_menu_variants(
+        &self,
+        credentials: FieldCredentials<'_>,
+        item_id: &str,
+    ) -> Result<Vec<EditableVariant>, FieldError> {
+        let list: EditableVariantList = self
+            .request(
+                Method::GET,
+                &format!("{MENU_ITEMS_PATH}/{item_id}/variants"),
+                credentials,
+                None,
+            )
+            .await?;
+        Ok(list.items)
+    }
+
     pub async fn create_menu_item(
         &self,
         credentials: FieldCredentials<'_>,
@@ -1418,6 +1435,26 @@ pub struct EditableOption {
     pub status: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct EditableVariantList {
+    items: Vec<EditableVariant>,
+}
+
+/// `GET /v1/order/products/{id}/variants` の 1 行。`unitAmount` はこの種類の
+/// 値段（円、差額ではない）。`None` は商品の価格のまま。
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditableVariant {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub status: String,
+    #[serde(default)]
+    pub unit_amount: Option<i64>,
+    #[serde(default)]
+    pub currency: Option<String>,
+}
+
 /// What the menu screen sends. `status` and `publicationStatus` are the two
 /// switches that decide whether an item is on sale, and Field requires `kind`
 /// and `billingCycle` on creation even though a cafe has one of each.
@@ -1433,6 +1470,10 @@ pub struct MenuItemInput {
     /// Existing ERP IDs identify rows to preserve during replacement.
     #[serde(default)]
     pub option_groups: Option<Vec<OptionGroupInput>>,
+    /// 種類（ブルーベリー・キウイなど）。`None` は触れない。Field は送った行だけを
+    /// 足す・直すので、消すときは `status: ARCHIVED` で送る。
+    #[serde(default)]
+    pub variants: Option<Vec<VariantInput>>,
     /// 販売開始日時 (RFC 3339)。省略は据え置き、`null` は制限を外す。
     #[serde(default, deserialize_with = "explicit_null")]
     pub sale_starts_at: Option<Option<String>>,
@@ -1459,6 +1500,20 @@ fn attach_sale_period(body: &mut Value, input: &MenuItemInput) {
     if let Some(ends_at) = &input.sale_ends_at {
         body["saleEndsAt"] = json!(ends_at);
     }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariantInput {
+    /// 登録済みの行の id。これから足すものは省略し、ここで採番する。
+    pub id: Option<String>,
+    /// 登録済みの行の code。テナント内で重ならない値が要るので、新しい行はここで作る。
+    pub code: Option<String>,
+    pub name: String,
+    /// この種類の値段（円）。省略は商品の価格のまま。
+    pub price: Option<i64>,
+    /// `ACTIVE`（既定）か `ARCHIVED`（止める）。
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1533,6 +1588,7 @@ fn create_menu_item_body(input: &MenuItemInput) -> Value {
         "publicationStatus": publication_status(input.published),
     });
     attach_option_groups(&mut body, input);
+    attach_variants(&mut body, input, false);
     attach_sale_period(&mut body, input);
     body
 }
@@ -1556,8 +1612,36 @@ fn update_menu_item_body(input: &MenuItemInput) -> Value {
         body["billingCycle"] = Value::String(MENU_ITEM_BILLING_CYCLE.to_owned());
     }
     attach_option_groups(&mut body, input);
+    attach_variants(&mut body, input, true);
     attach_sale_period(&mut body, input);
     body
+}
+
+/// Field's `variations`. 作るとき Field は id を受け取らず自分で採番し、直すときは
+/// id で行を指す（無い id は足す）。code はテナント内で一意でないと保存ごと断られ、
+/// 省略すると `VAR-1` のような他の商品と重なる値になるので、新しい行はここで作る。
+fn attach_variants(body: &mut Value, input: &MenuItemInput, updating: bool) {
+    let Some(variants) = &input.variants else {
+        return;
+    };
+    let rows: Vec<Value> = variants
+        .iter()
+        .map(|variant| {
+            let fresh = uuid::Uuid::new_v4().simple().to_string();
+            let mut row = json!({
+                "code": variant.code.clone().unwrap_or_else(|| format!("VAR-{fresh}")),
+                "name": variant.name.trim(),
+                "currency": "JPY",
+                "unitAmount": variant.price.unwrap_or(input.price),
+                "status": variant.status.as_deref().unwrap_or("ACTIVE"),
+            });
+            if updating {
+                row["id"] = json!(variant.id.clone().unwrap_or_else(|| format!("var_{fresh}")));
+            }
+            row
+        })
+        .collect();
+    body["variations"] = Value::Array(rows);
 }
 
 /// Field's `optionGroups`: omitted means "not talking about choices", so the
@@ -1637,6 +1721,7 @@ mod tests {
             category: Some("ドリンク".to_owned()),
             published: true,
             option_groups: None,
+            variants: None,
             sale_starts_at: None,
             sale_ends_at: None,
         });
@@ -1681,6 +1766,7 @@ mod tests {
             category: None,
             published: true,
             option_groups,
+            variants: None,
             sale_starts_at: None,
             sale_ends_at: None,
         }
@@ -1743,6 +1829,50 @@ mod tests {
         assert_eq!(group["options"][0]["id"], "opo_existing");
         assert_eq!(group["options"][0]["currency"], "JPY");
         assert_eq!(group["options"][0]["status"], "ACTIVE");
+    }
+
+    #[test]
+    fn variants_get_their_own_code_and_keep_saved_ids() {
+        let input: MenuItemInput = serde_json::from_value(json!({
+            "name": "フルーツスムージー", "price": 650, "published": true,
+            "variants": [
+                {"id": "var_saved", "code": "VAR-saved", "name": "ブルーベリー", "price": 650},
+                {"name": " キウイ ", "price": 700},
+                {"id": "var_old", "code": "VAR-old", "name": "バナナ", "status": "ARCHIVED"},
+            ]
+        }))
+        .unwrap();
+
+        let update = update_menu_item_body(&input);
+        let rows = update["variations"].as_array().unwrap();
+        assert_eq!(rows[0]["id"], "var_saved");
+        assert_eq!(rows[0]["code"], "VAR-saved");
+        assert_eq!(rows[0]["unitAmount"], 650);
+        assert_eq!(rows[0]["currency"], "JPY");
+        assert_eq!(rows[0]["status"], "ACTIVE");
+        assert_eq!(rows[1]["name"], "キウイ");
+        assert_eq!(rows[1]["unitAmount"], 700);
+        let new_id = rows[1]["id"].as_str().unwrap();
+        let new_code = rows[1]["code"].as_str().unwrap();
+        assert!(new_id.starts_with("var_") && new_id.len() <= 64);
+        // 他の商品と重ならないよう、`VAR-2` のような番号にしない。
+        assert!(new_code.starts_with("VAR-") && new_code.len() > 20);
+        // 価格を省いた行は商品の価格のまま。止める行はそのまま送る。
+        assert_eq!(rows[2]["unitAmount"], 650);
+        assert_eq!(rows[2]["status"], "ARCHIVED");
+
+        // 作るときは Field が id を採番する。
+        let create = create_menu_item_body(&input);
+        assert!(create["variations"][1].get("id").is_none());
+        assert!(create["variations"][1]["code"]
+            .as_str()
+            .unwrap()
+            .starts_with("VAR-"));
+
+        // 送らなければ Field の種類はそのまま。
+        assert!(update_menu_item_body(&plain_input(None))
+            .get("variations")
+            .is_none());
     }
 
     #[test]
@@ -1822,6 +1952,7 @@ mod tests {
             category: None,
             published: false,
             option_groups: None,
+            variants: None,
             sale_starts_at: None,
             sale_ends_at: None,
         });
@@ -1845,6 +1976,7 @@ mod tests {
             category: None,
             published: true,
             option_groups: None,
+            variants: None,
             sale_starts_at: None,
             sale_ends_at: None,
         });
