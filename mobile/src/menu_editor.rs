@@ -1,7 +1,7 @@
 //! メニューを 1 件足す・直す・消す画面（desktop の MenuAdmin と同じ操作）。
 //!
 //! 名前・価格・カテゴリ・説明・公開と、種類（ブルーベリー・キウイなど）・選択肢（HOT・ICE、
-//! サイズなど）を扱う。販売期間と写真はここでは送らない。種類と選択肢も、読み込んだものから
+//! サイズなど）・販売期間を扱う。写真はここでは送らない。種類と選択肢も、読み込んだものから
 //! 変えたときだけ送る。送らなければ Field 側のものがそのまま残るので、desktop で設定した内容を
 //! この画面の保存が消すことはない。
 
@@ -297,6 +297,115 @@ fn save_body(draft: &Draft) -> Result<Value, String> {
     }))
 }
 
+/// 日本時間。夏時間が無いので +09:00 固定で正しい。
+fn jst() -> chrono::FixedOffset {
+    chrono::FixedOffset::east_opt(9 * 3600).expect("+09:00")
+}
+
+fn today_in_japan() -> chrono::NaiveDate {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    chrono::DateTime::from_timestamp(secs, 0)
+        .unwrap_or_default()
+        .with_timezone(&jst())
+        .date_naive()
+}
+
+/// 打った日付を読む。「2026-12-20」「2026/12/20」「12/20」「12月20日」、全角も読む。
+/// 年を省いたら `today` の年。空は `Ok(None)`（制限なし）。
+fn parse_day(raw: &str, today: chrono::NaiveDate) -> Result<Option<chrono::NaiveDate>, ()> {
+    use chrono::Datelike;
+    let text: String = raw
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '０'..='９' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            '／' | '-' | '－' | '.' | '年' | '月' => '/',
+            '日' => ' ',
+            other => other,
+        })
+        .collect();
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let parts: Vec<&str> = text.split('/').map(str::trim).collect();
+    let number = |part: &str| part.parse::<u32>().map_err(|_| ());
+    let (year, month, day) = match parts.as_slice() {
+        [month, day] => (today.year(), number(month)?, number(day)?),
+        [year, month, day] => (number(year)? as i32, number(month)?, number(day)?),
+        _ => return Err(()),
+    };
+    chrono::NaiveDate::from_ymd_opt(year, month, day)
+        .map(Some)
+        .ok_or(())
+}
+
+/// 入力欄に出す形（2026/12/20）。
+fn show_day(day: chrono::NaiveDate) -> String {
+    day.format("%Y/%-m/%-d").to_string()
+}
+
+/// `saleStartsAt` → 開始日（日本時間）。
+fn sale_start_day(value: &Value) -> String {
+    value
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| show_day(t.with_timezone(&jst()).date_naive()))
+        .unwrap_or_default()
+}
+
+/// `saleEndsAt`（この時刻を含まない）→ 終了日（この日まで販売、日本時間）。
+fn sale_end_day(value: &Value) -> String {
+    value
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| {
+            show_day(
+                (t - chrono::Duration::seconds(1))
+                    .with_timezone(&jst())
+                    .date_naive(),
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// 販売期間を Field の形にする。開始日はその日の 0:00、終了日は翌日の 0:00（日本時間）。
+/// 年を省いた終了日が開始日より前なら、翌年のこととして読む（12/20〜1/10）。
+fn sale_period_body(
+    start: &str,
+    end: &str,
+    today: chrono::NaiveDate,
+) -> Result<(Value, Value), String> {
+    use chrono::Datelike;
+    let start_day = parse_day(start, today)
+        .map_err(|_| "販売開始日は「12/20」のように入力してください".to_owned())?;
+    let mut end_day = parse_day(end, today)
+        .map_err(|_| "販売終了日は「12/31」のように入力してください".to_owned())?;
+    if let (Some(from), Some(to)) = (start_day, end_day)
+        && to < from
+    {
+        let year_omitted = end
+            .trim()
+            .chars()
+            .filter(|c| matches!(c, '/' | '／' | '-' | '月'))
+            .count()
+            < 2;
+        end_day = match year_omitted {
+            true => to.with_year(to.year() + 1),
+            false => return Err("販売終了日が開始日より前になっています".into()),
+        };
+    }
+    let midnight = |day: chrono::NaiveDate| {
+        Value::String(format!("{}T00:00:00+09:00", day.format("%Y-%m-%d")))
+    };
+    Ok((
+        start_day.map_or(Value::Null, midnight),
+        end_day.map_or(Value::Null, |day| midnight(day + chrono::Duration::days(1))),
+    ))
+}
+
 /// 一覧に出てくるカテゴリ名（出てきた順、重複なし）。入力の候補に出す。
 pub fn categories(items: &[Value]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -409,6 +518,58 @@ pub fn menu_editor(
     if !is_new {
         load_choices.call();
     }
+    // 販売期間。読み込んだ値から変えたときだけ送る。
+    let saved_start = sale_start_day(&item["saleStartsAt"]);
+    let saved_end = sale_end_day(&item["saleEndsAt"]);
+    let sale_start = signal(saved_start.clone());
+    let sale_end = signal(saved_end.clone());
+    // 売り切れ。保存を待たずに、押したときにすぐ切り替える。店頭にまだ出ていない品
+    // （公開前・保存したばかり）は切り替えられないので出さない。
+    let storefront_id = item["storefrontProductId"]
+        .as_str()
+        .filter(|id| id.starts_with("pd_"))
+        .map(str::to_owned);
+    let has_storefront = storefront_id.is_some();
+    let sold_out = signal(None::<bool>);
+    let sold_out_busy = signal(false);
+    let sold_out_error = signal(String::new());
+    if let Some(product_id) = storefront_id.clone() {
+        spawn_local(async move {
+            let Some(current) = tenant.get_untracked() else {
+                return;
+            };
+            let result = authed(token, move |access| {
+                api::fetch_sold_out(access, &current, &product_id)
+            })
+            .await;
+            match result {
+                Ok(value) => sold_out.set(Some(value)),
+                Err(message) => sold_out_error.set(message),
+            }
+        });
+    }
+    let toggle_sold_out = Callback::new(move |next: bool| {
+        let (Some(product_id), Some(current)) = (storefront_id.clone(), tenant.get_untracked())
+        else {
+            return;
+        };
+        if sold_out_busy.get_untracked() || sold_out.get_untracked() == Some(next) {
+            return;
+        }
+        sold_out_busy.set(true);
+        sold_out_error.set(String::new());
+        spawn_local(async move {
+            let result = authed(token, move |access| {
+                api::set_sold_out(access, &current, &product_id, next)
+            })
+            .await;
+            sold_out_busy.set(false);
+            match result {
+                Ok(value) => sold_out.set(Some(value)),
+                Err(message) => sold_out_error.set(message),
+            }
+        });
+    });
     let has_categories = !categories.is_empty();
     let categories = signal(categories.clone());
 
@@ -441,6 +602,16 @@ pub fn menu_editor(
             Ok(body) => body,
             Err(message) => return error.set(message),
         };
+        let (start, end) = (sale_start.get_untracked(), sale_end.get_untracked());
+        if start.trim() != saved_start || end.trim() != saved_end {
+            match sale_period_body(&start, &end, today_in_japan()) {
+                Ok((starts_at, ends_at)) => {
+                    body["saleStartsAt"] = starts_at;
+                    body["saleEndsAt"] = ends_at;
+                }
+                Err(message) => return error.set(message),
+            }
+        }
         if let Some(rows) = variants.get_untracked()
             && variants_need_saving(
                 &rows,
@@ -529,6 +700,42 @@ pub fn menu_editor(
                     }
                     Show(when: move || !error.get().is_empty()) {
                         ErrorNotice(message: computed(move || error.get()))
+                    }
+                    Show(when: move || has_storefront) {
+                        SectionHeader(title: "今日の販売")
+                        Show(when: move || !sold_out_error.get().is_empty()) {
+                            ErrorNotice(message: computed(move || sold_out_error.get()))
+                        }
+                        View(
+                            style: css!(
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Row,
+                                gap: px(8),
+                                padding: (px(0), px(16)),
+                            ),
+                        ) {
+                            View(
+                                style: computed(move || chip_style(sold_out.get() == Some(false))),
+                                on_tap: move |_| toggle_sold_out.run(false),
+                            ) {
+                                Text(value: "販売中", style: computed(move || chip_text_style(sold_out.get() == Some(false))))
+                            }
+                            View(
+                                style: computed(move || chip_style(sold_out.get() == Some(true))),
+                                on_tap: move |_| toggle_sold_out.run(true),
+                            ) {
+                                Text(value: "売り切れ", style: computed(move || chip_text_style(sold_out.get() == Some(true))))
+                            }
+                        }
+                        Text(
+                            value: computed(move || match (sold_out_busy.get(), sold_out.get()) {
+                                (true, _) => "切り替えています…".to_owned(),
+                                (false, None) => "読み込んでいます…".to_owned(),
+                                (false, Some(true)) => "注文画面で選べません。押すとすぐ切り替わります。".to_owned(),
+                                (false, Some(false)) => "押すとすぐ切り替わります（保存は要りません）。".to_owned(),
+                            }),
+                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), padding: (px(6), px(16), px(0), px(16))),
+                        )
                     }
                     SectionHeader(title: "メニュー名・価格")
                     View(style: group_style()) {
@@ -651,6 +858,60 @@ pub fn menu_editor(
                     }
                     Show(when: move || choices.with(Option::is_some)) {
                         ChoiceGroupsForm(choices: choices)
+                    }
+                    SectionHeader(title: "販売期間（期間限定メニュー）")
+                    View(style: group_style()) {
+                        View(style: form_row_style().border_bottom(hairline())) {
+                            Input(
+                                text: sale_start,
+                                placeholder: "開始日（例：12/20、空なら今すぐ）",
+                                style: field_style(),
+                            )
+                        }
+                        View(style: form_row_style()) {
+                            Input(
+                                text: sale_end,
+                                placeholder: "終了日（この日まで、空ならずっと）",
+                                style: field_style(),
+                            )
+                        }
+                    }
+                    View(
+                        style: css!(
+                            display: Display::Flex,
+                            flex_direction: FlexDirection::Row,
+                            gap: px(8),
+                            padding: (px(8), px(16), px(0), px(16)),
+                        ),
+                    ) {
+                        View(
+                            style: chip_style(false),
+                            on_tap: move |_| sale_start.set(show_day(today_in_japan())),
+                        ) {
+                            Text(value: "今日から", style: chip_text_style(false))
+                        }
+                        View(
+                            style: chip_style(false),
+                            on_tap: move |_| {
+                                use chrono::Datelike;
+                                let today = today_in_japan();
+                                let next_month = today.with_day(1).and_then(|d| d.checked_add_months(chrono::Months::new(1)));
+                                if let Some(last) = next_month.and_then(|d| d.pred_opt()) {
+                                    sale_end.set(show_day(last));
+                                }
+                            },
+                        ) {
+                            Text(value: "今月末まで", style: chip_text_style(false))
+                        }
+                        View(
+                            style: chip_style(false),
+                            on_tap: move |_| {
+                                sale_start.set(String::new());
+                                sale_end.set(String::new());
+                            },
+                        ) {
+                            Text(value: "期間なし", style: chip_text_style(false))
+                        }
                     }
                     SectionHeader(title: "お客さまへの公開")
                     View(
@@ -1250,6 +1511,48 @@ mod tests {
             Some(650),
             Some(680)
         ));
+    }
+
+    fn day(y: i32, m: u32, d: u32) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    #[test]
+    fn sale_days_read_what_staff_type() {
+        let today = day(2026, 12, 13);
+        assert_eq!(parse_day("12/20", today), Ok(Some(day(2026, 12, 20))));
+        assert_eq!(
+            parse_day("１２月２０日", today),
+            Ok(Some(day(2026, 12, 20)))
+        );
+        assert_eq!(parse_day("2027-01-05", today), Ok(Some(day(2027, 1, 5))));
+        assert_eq!(parse_day(" ", today), Ok(None));
+        assert!(parse_day("2/30", today).is_err());
+        assert!(parse_day("来週", today).is_err());
+    }
+
+    #[test]
+    fn a_sale_period_becomes_japan_midnights() {
+        let today = day(2026, 12, 13);
+        let (start, end) = sale_period_body("12/20", "1/10", today).unwrap();
+        assert_eq!(start, "2026-12-20T00:00:00+09:00");
+        // 終了日はその日まで売るので、翌日 0:00。年を省いて開始より前なら翌年。
+        assert_eq!(end, "2027-01-11T00:00:00+09:00");
+        assert_eq!(
+            sale_period_body("", "", today).unwrap(),
+            (Value::Null, Value::Null)
+        );
+        assert!(sale_period_body("2026/12/20", "2026/12/1", today).is_err());
+    }
+
+    #[test]
+    fn a_saved_sale_period_shows_as_japan_days() {
+        assert_eq!(sale_start_day(&json!("2026-12-19T15:00:00Z")), "2026/12/20");
+        assert_eq!(
+            sale_end_day(&json!("2027-01-11T00:00:00+09:00")),
+            "2027/1/10"
+        );
+        assert_eq!(sale_start_day(&Value::Null), "");
     }
 
     #[test]
