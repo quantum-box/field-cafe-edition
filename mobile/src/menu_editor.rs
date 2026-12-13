@@ -465,7 +465,7 @@ fn sale_period_body(
                 day.with_year(day.year() + 1)
                     .ok_or_else(|| "販売終了日を読み取れませんでした".to_owned())?,
             ),
-            Some(from) if day.year() > from.year() + 1 => {
+            Some(from) if !year_given && day.year() > from.year() + 1 => {
                 return Err("販売終了日を読み取れませんでした".into());
             }
             Some(from) if day < from => return Err("販売終了日が開始日より前になっています".into()),
@@ -1924,6 +1924,9 @@ mod tests {
         let (_, end) = sale_period_body("2027/12/20", "2/29", today).unwrap();
         assert_eq!(end, "2028-03-01T00:00:00+09:00");
         assert!(sale_period_body("2026/12/20", "2/30", today).is_err());
+        // 年を書けば、2 年先までの期間も入れられる。
+        let (_, end) = sale_period_body("2026/12/20", "2028/1/10", today).unwrap();
+        assert_eq!(end, "2028-01-11T00:00:00+09:00");
     }
 
     #[test]
