@@ -354,6 +354,15 @@ pub fn fetch_order_board(token: &str, tenant: &Tenant) -> Result<Value, String> 
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// 注文ボードの段階を保存する（PUT /v1/order-board）。ほかの端末が先に変えていたら断られる。
+pub fn save_order_board(token: &str, tenant: &Tenant, body: &Value) -> Result<Value, String> {
+    cafe_request("PUT", "/v1/order-board", token, Some(&tenant.id))
+        .send_json(body.clone())
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 /// 注文を次の段階へ進める（POST /v1/orders/{id}/board-advance）。`from_stage_id` は
 /// 画面に出ていた段階。ほかの端末が先に進めていたら、進めずに今の注文を返す。
 pub fn advance_board_stage(

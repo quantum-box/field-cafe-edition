@@ -288,7 +288,8 @@ fn format_field(key: &str, item: &Value) -> Option<String> {
         Kind::Money => money(value, item["currency"].as_str()),
         Kind::Date => date(value, false),
         Kind::DateTime => date(value, true),
-        Kind::Status => text(value).map(|s| status_label(&s)),
+        // 注文は会社が決めた段階の名前（`stageLabel`、board::with_stage_labels で入れる）。
+        Kind::Status => text(&item["stageLabel"]).or_else(|| text(value).map(|s| status_label(&s))),
         Kind::Address => address(value),
         Kind::Bool => value
             .as_bool()
@@ -567,18 +568,5 @@ mod tests {
             money(&json!({ "amount": -250, "currency": "EUR" }), None).as_deref(),
             Some("-2.50 EUR")
         );
-    }
-}
-
-/// 注文を次へ進める操作と、そのボタンの文字（desktop の OrderQueue の NEXT_STEP と同じ）。
-/// Field が許さない遷移は断られるので、今の状態の次の 1 つだけを出す。
-pub fn next_step(item: &Value) -> Option<(&'static str, &'static str)> {
-    item.get("orderId")?;
-    match item["status"].as_str()? {
-        "placed" => Some(("confirm", "確認")),
-        "confirmed" => Some(("prepare", "準備開始")),
-        "preparing" => Some(("ready", "できあがり")),
-        "ready" => Some(("pickup", "お渡し完了")),
-        _ => None,
     }
 }
