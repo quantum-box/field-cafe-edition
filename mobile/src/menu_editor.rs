@@ -86,6 +86,18 @@ fn variants_of(saved: &Value, item_price: Option<i64>) -> Result<Vec<Variant>, S
 
 /// 保存で送る種類。画面から外した登録済みの行は、止める（ARCHIVED）で送る。
 /// Field は送った行だけを足す・直すので、送らないと消えずに注文画面に残る。
+/// 種類を送るかどうか。行を変えたときに加えて、メニューの価格を変えたときも、価格が空の
+/// 種類があれば送る。Field には種類ごとの値段で入っているので、送らないと前の価格のまま残る。
+fn variants_need_saving(
+    variants: &[Variant],
+    saved: &[Variant],
+    saved_price: Option<i64>,
+    new_price: Option<i64>,
+) -> bool {
+    variants != saved
+        || (saved_price != new_price && variants.iter().any(|row| row.price.trim().is_empty()))
+}
+
 fn variants_body(variants: &[Variant], saved: &[Variant]) -> Result<Value, String> {
     let mut body = Vec::new();
     for variant in variants {
@@ -430,7 +442,12 @@ pub fn menu_editor(
             Err(message) => return error.set(message),
         };
         if let Some(rows) = variants.get_untracked()
-            && rows != saved_variants.get_untracked()
+            && variants_need_saving(
+                &rows,
+                &saved_variants.get_untracked(),
+                item_price,
+                body["price"].as_i64(),
+            )
         {
             match variants_body(&rows, &saved_variants.get_untracked()) {
                 Ok(rows) => body["variants"] = rows,
@@ -1210,6 +1227,29 @@ mod tests {
                 { "id": "var_blue", "code": "VAR-blue", "name": "ブルーベリー", "price": 650, "status": "ARCHIVED" },
             ])
         );
+    }
+
+    #[test]
+    fn a_new_menu_price_carries_the_same_price_flavours_along() {
+        let saved = variants_of(&saved_smoothie(), Some(650)).unwrap();
+        // 何も変えなければ送らない。
+        assert!(!variants_need_saving(&saved, &saved, Some(650), Some(650)));
+        // メニューを 680 円にしたら、空欄のブルーベリーも 680 円になるよう送る。
+        assert!(variants_need_saving(&saved, &saved, Some(650), Some(680)));
+        let body = variants_body(&saved, &saved).unwrap();
+        assert_eq!(body[0]["price"], Value::Null);
+        assert_eq!(body[1]["price"], 700);
+        // 全部の種類に価格が入っていれば、メニューの価格を変えても送らない。
+        let priced: Vec<Variant> = saved
+            .into_iter()
+            .filter(|row| !row.price.is_empty())
+            .collect();
+        assert!(!variants_need_saving(
+            &priced,
+            &priced,
+            Some(650),
+            Some(680)
+        ));
     }
 
     #[test]
