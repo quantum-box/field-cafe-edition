@@ -285,15 +285,7 @@ impl FieldClient {
             body["store_id"] = json!(store_id);
         }
         if !input.guest_counts.is_empty() {
-            body["guest_counts"] = json!(input
-                .guest_counts
-                .iter()
-                .map(|entry| json!({
-                    "gender": entry.gender,
-                    "age_band": entry.age_band,
-                    "count": entry.count,
-                }))
-                .collect::<Vec<_>>());
+            body["guest_counts"] = crate::orders::field_guest_counts(input.guest_counts);
         }
         self.request(Method::POST, CHECKOUT_PATH, credentials, Some(body))
             .await

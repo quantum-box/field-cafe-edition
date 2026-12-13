@@ -14,7 +14,7 @@ use crate::{
     db::Db,
     gateway::{resolve_credentials, ApiError, AppState},
     order_board::is_order_id,
-    orders::{validate_guest_counts, GuestCount, VisitType, MAX_NOTE_CHARS},
+    orders::{field_guest_counts, validate_guest_counts, GuestCount, VisitType, MAX_NOTE_CHARS},
 };
 
 /// 席の番号の長さの上限（文字数）。Field の列の幅と同じ。
@@ -108,7 +108,7 @@ pub async fn put(
             credentials.as_field(),
             Some(json!({
                 "tableNumber": table_number,
-                "guestCounts": input.guest_counts,
+                "guestCounts": field_guest_counts(&input.guest_counts),
                 "note": note,
             })),
         )
@@ -197,6 +197,26 @@ mod tests {
             "2026-12-12"
         );
         assert_eq!(placed_on("2026-12-12T14:59:00Z").to_string(), "2026-12-12");
+    }
+
+    #[test]
+    fn guests_are_read_from_and_sent_to_field_by_its_own_names() {
+        // Field の応答（GET /v1/storekit/orders/{id}/board-details）の形。
+        let saved: FieldDetails = serde_json::from_value(json!({
+            "fulfillmentMethod": "dine_in",
+            "guestCounts": [{ "age_band": "30s", "count": 2, "gender": "female" }],
+            "tableNumber": "6",
+        }))
+        .unwrap();
+        assert_eq!(
+            field_guest_counts(&saved.guest_counts),
+            json!([{ "gender": "female", "age_band": "30s", "count": 2 }])
+        );
+        // 画面へは `ageBand` で返す。
+        assert_eq!(
+            json!(saved.guest_counts),
+            json!([{ "gender": "female", "ageBand": "30s", "count": 2 }])
+        );
     }
 
     #[test]
