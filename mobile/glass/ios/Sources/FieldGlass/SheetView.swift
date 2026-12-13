@@ -24,8 +24,25 @@ private final class SheetListController: UITableViewController, UISearchResultsU
     var onConfirm: (() -> Void)?
     var actionTitle = "" { didSet { if isViewLoaded { applyActions() } } }
     var actionEnabled = false {
-        didSet { if !actionTitle.isEmpty { navigationItem.rightBarButtonItem?.isEnabled = actionEnabled } }
+        didSet {
+            guard !actionTitle.isEmpty else { return }
+            navigationItem.rightBarButtonItem?.isEnabled = actionEnabled
+            confirmButton.isEnabled = actionEnabled
+        }
     }
+    /// 下に固定する「追加」。iPad のシートでは右上のボタンが見えないことがあるので、
+    /// いつも見える大きなボタンを下にも置く。選び終わるまではグレーで押せない。
+    private lazy var confirmButton: UIButton = {
+        var config = UIButton.Configuration.filled()
+        config.cornerStyle = .capsule
+        config.buttonSize = .large
+        let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+            self?.onConfirm?()
+        })
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 280).isActive = true
+        return button
+    }()
     private var allSections: [MenuSection] = []
     private let search = UISearchController(searchResultsController: nil)
     /// 検索欄の「例」の文字。空なら検索欄を出さない。
@@ -107,8 +124,14 @@ private final class SheetListController: UITableViewController, UISearchResultsU
         guard !actionTitle.isEmpty else {
             navigationItem.leftBarButtonItem = nil
             navigationItem.rightBarButtonItem = close
+            toolbarItems = nil
+            navigationController?.setToolbarHidden(true, animated: false)
             return
         }
+        confirmButton.configuration?.title = actionTitle
+        confirmButton.isEnabled = actionEnabled
+        toolbarItems = [.flexibleSpace(), UIBarButtonItem(customView: confirmButton), .flexibleSpace()]
+        navigationController?.setToolbarHidden(false, animated: false)
         let action = UIBarButtonItem(title: actionTitle, style: .done, target: nil, action: nil)
         action.primaryAction = UIAction { [weak self] _ in self?.onConfirm?() }
         action.isEnabled = actionEnabled
@@ -197,6 +220,7 @@ public final class FieldSheetView: WhiskerUI<UIView>, UIAdaptivePresentationCont
             WhiskerCustomEvent.dispatch(from: self, name: "dismiss", params: [:])
         }
         let nav = UINavigationController(rootViewController: list)
+        nav.isToolbarHidden = actionTitle.isEmpty
         if let sheet = nav.sheetPresentationController {
             sheet.detents = actionTitle.isEmpty ? [.medium(), .large()] : [.large()]
             sheet.prefersGrabberVisible = true
