@@ -38,6 +38,19 @@ fn draft_of(item: &Value) -> Draft {
 }
 
 /// 打った価格を円の整数にする。「¥1,200」「１２００円」も読む。
+/// 一覧のメニューのうち、名前を変えたカテゴリに入っているものを新しい名前にする。
+/// 古い名前のまま保存すると、古い名前のカテゴリが作り直されてしまう。
+pub(crate) fn rename_categories(items: &mut [Value], renamed: &[(String, String)]) {
+    for item in items {
+        let Some(current) = item["category"].as_str().map(|name| name.trim().to_owned()) else {
+            continue;
+        };
+        if let Some((_, new)) = renamed.iter().find(|(old, _)| *old == current) {
+            item["category"] = Value::String(new.clone());
+        }
+    }
+}
+
 pub(crate) fn parse_price(raw: &str) -> Option<i64> {
     let digits: String = raw
         .chars()
@@ -535,6 +548,8 @@ pub fn menu_editor(
     on_saved: Callback<Value>,
     /// 写真からまとめて足したメニュー。
     on_imported: Callback<Vec<Value>>,
+    /// カテゴリの名前を変えた（古い名前, 新しい名前）。一覧のメニューも新しい名前にする。
+    on_categories_renamed: Callback<Vec<(String, String)>>,
     on_deleted: Callback<String>,
 ) -> Element {
     // メニュー表の写真からまとめて足す画面を重ねているか（新しく足すときだけ）。
@@ -943,6 +958,9 @@ pub fn menu_editor(
                             let typed = category.get_untracked();
                             if let Some((_, new)) = saved.renamed.iter().find(|(old, _)| old == typed.trim()) {
                                 category.set(new.clone());
+                            }
+                            if !saved.renamed.is_empty() {
+                                on_categories_renamed.run(saved.renamed.clone());
                             }
                             categories.set(saved.names);
                             arranging.set(false);
@@ -2033,5 +2051,18 @@ mod tests {
         assert_eq!(parse_delta(" "), Some(0));
         assert_eq!(parse_delta("＋100"), Some(100));
         assert_eq!(parse_delta("-50"), Some(-50));
+    }
+
+    #[test]
+    fn renamed_categories_follow_into_the_list() {
+        let mut items = vec![
+            json!({ "id": "a", "category": "ドリンク" }),
+            json!({ "id": "b", "category": "フード" }),
+            json!({ "id": "c", "category": null }),
+        ];
+        rename_categories(&mut items, &[("ドリンク".into(), "飲みもの".into())]);
+        assert_eq!(items[0]["category"], "飲みもの");
+        assert_eq!(items[1]["category"], "フード");
+        assert!(items[2]["category"].is_null());
     }
 }

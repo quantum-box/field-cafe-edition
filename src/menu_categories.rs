@@ -11,7 +11,7 @@ use axum::{extract::State, http::HeaderMap, Json};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    field::{menu_category_slug, StorefrontCategory},
+    field::{unused_slug, StorefrontCategory},
     gateway::{resolve_credentials, ApiError, AppState},
 };
 
@@ -132,8 +132,13 @@ pub fn plan(
                         });
                     }
                 } else {
+                    // 名前を変えたカテゴリが元の名前の slug を持っていることがあるので、空いているものを選ぶ。
+                    let slug = unused_slug(&name, |slug| {
+                        current.iter().any(|known| known.slug == slug)
+                            || writes.iter().any(|write| write.slug == slug)
+                    });
                     writes.push(CategoryWrite {
-                        slug: menu_category_slug(&name),
+                        slug,
                         name,
                         sort_order,
                         renamed_from: None,
@@ -184,7 +189,10 @@ pub async fn put_categories(
     let writes = plan(&current, &input.categories).map_err(ApiError::bad_request)?;
     let renamed = writes.iter().any(|write| write.renamed_from.is_some());
     let items = if renamed {
-        state.field.list_menu_items(credentials.as_field()).await?
+        state
+            .field
+            .list_all_menu_items(credentials.as_field())
+            .await?
     } else {
         Vec::new()
     };
@@ -222,6 +230,7 @@ pub async fn put_categories(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::menu_category_slug;
 
     fn known(slug: &str, name: &str, sort_order: i32) -> StorefrontCategory {
         StorefrontCategory {
@@ -322,5 +331,28 @@ mod tests {
         .unwrap();
         assert_eq!(writes.last().unwrap().slug, "drink");
         assert_eq!(writes.last().unwrap().sort_order, 1);
+    }
+
+    #[test]
+    fn a_new_category_does_not_take_the_slug_a_renamed_one_kept() {
+        // 「ドリンク」を「飲みもの」に変えたあと、「ドリンク」をもう一度足す。
+        let current = vec![known(&menu_category_slug("ドリンク"), "飲みもの", 0)];
+        let writes = plan(
+            &current,
+            &[
+                WantedCategory {
+                    slug: Some(menu_category_slug("ドリンク")),
+                    name: "飲みもの".into(),
+                },
+                WantedCategory {
+                    slug: None,
+                    name: "ドリンク".into(),
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(writes.len(), 1);
+        assert_ne!(writes[0].slug, menu_category_slug("ドリンク"));
+        assert_eq!(writes[0].name, "ドリンク");
     }
 }

@@ -208,7 +208,10 @@ impl FieldClient {
             .map(|category| category.sort_order)
             .max()
             .map_or(0, |max| max.saturating_add(1));
-        let path = format!("{PRODUCT_CATEGORIES_PATH}/{}", menu_category_slug(name));
+        let path = format!(
+            "{PRODUCT_CATEGORIES_PATH}/{}",
+            unused_category_slug(name, &categories)
+        );
         let created: StorefrontCategory = self
             .request(
                 Method::PUT,
@@ -458,6 +461,24 @@ impl FieldClient {
         let path = format!("{MENU_ITEMS_PATH}?limit=100&offset=0");
         let list: MenuItemList = self.request(Method::GET, &path, credentials, None).await?;
         Ok(list.items)
+    }
+
+    /// すべてのメニュー（100 件ずつ、最後のページまで読む）。
+    pub async fn list_all_menu_items(
+        &self,
+        credentials: FieldCredentials<'_>,
+    ) -> Result<Vec<MenuItem>, FieldError> {
+        const PAGE: usize = 100;
+        let mut all = Vec::new();
+        loop {
+            let path = format!("{MENU_ITEMS_PATH}?limit={PAGE}&offset={}", all.len());
+            let list: MenuItemList = self.request(Method::GET, &path, credentials, None).await?;
+            let count = list.items.len();
+            all.extend(list.items);
+            if count < PAGE || all.len() >= 10_000 {
+                return Ok(all);
+            }
+        }
     }
 
     pub async fn get_menu_item(
@@ -1604,6 +1625,23 @@ pub(crate) fn menu_category_slug(name: &str) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("cafe-menu-{hex}")
+}
+
+/// 名前から作る slug。名前を変えたカテゴリが同じ slug を持っていたら、空いている番号を足す。
+/// （slug は名前を変えても残るので、元の名前でもう一度作ると、名前を変えた方を上書きしてしまう）
+pub(crate) fn unused_category_slug(name: &str, existing: &[StorefrontCategory]) -> String {
+    unused_slug(name, |slug| existing.iter().any(|known| known.slug == slug))
+}
+
+pub(crate) fn unused_slug(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = menu_category_slug(name);
+    if !taken(&base) {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base}-{n}"))
+        .find(|slug| !taken(slug))
+        .unwrap_or(base)
 }
 
 fn with_category_id(mut body: Value, category_id: Option<&str>) -> Value {

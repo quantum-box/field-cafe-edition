@@ -1829,6 +1829,10 @@ fn feature_list(
                             selected.set(None);
                             editing.set(None);
                         },
+                        on_categories_renamed: move |renamed: Vec<(String, String)>| {
+                            items.update(|all| menu_editor::rename_categories(all, &renamed));
+                            remember_list(tenant, feature, items);
+                        },
                         on_deleted: move |id: String| {
                             items.update(|all| all.retain(|item| features::id(item) != id));
                             remember_list(tenant, feature, items);
