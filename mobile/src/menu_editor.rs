@@ -313,9 +313,8 @@ fn today_in_japan() -> chrono::NaiveDate {
 }
 
 /// 打った日付を読む。「2026-12-20」「2026/12/20」「12/20」「12月20日」、全角も読む。
-/// 年を省いたら `today` の年。空は `Ok(None)`（制限なし）。
-fn parse_day(raw: &str, today: chrono::NaiveDate) -> Result<Option<chrono::NaiveDate>, ()> {
-    use chrono::Datelike;
+/// 年を省いたら `default_year` の年にし、省いたかどうかも返す。空は `Ok(None)`（制限なし）。
+fn parse_day(raw: &str, default_year: i32) -> Result<Option<(chrono::NaiveDate, bool)>, ()> {
     let text: String = raw
         .trim()
         .chars()
@@ -332,13 +331,13 @@ fn parse_day(raw: &str, today: chrono::NaiveDate) -> Result<Option<chrono::Naive
     }
     let parts: Vec<&str> = text.split('/').map(str::trim).collect();
     let number = |part: &str| part.parse::<u32>().map_err(|_| ());
-    let (year, month, day) = match parts.as_slice() {
-        [month, day] => (today.year(), number(month)?, number(day)?),
-        [year, month, day] => (number(year)? as i32, number(month)?, number(day)?),
+    let (year, month, day, year_given) = match parts.as_slice() {
+        [month, day] => (default_year, number(month)?, number(day)?, false),
+        [year, month, day] => (number(year)? as i32, number(month)?, number(day)?, true),
         _ => return Err(()),
     };
     chrono::NaiveDate::from_ymd_opt(year, month, day)
-        .map(Some)
+        .map(|date| Some((date, year_given)))
         .ok_or(())
 }
 
@@ -372,31 +371,31 @@ fn sale_end_day(value: &Value) -> String {
 }
 
 /// 販売期間を Field の形にする。開始日はその日の 0:00、終了日は翌日の 0:00（日本時間）。
-/// 年を省いた終了日が開始日より前なら、翌年のこととして読む（12/20〜1/10）。
+/// 年を省いた開始日は今年、年を省いた終了日は開始日の年とし、それでも開始日より前なら
+/// 翌年のこととして読む（12/20〜1/10）。年を書いた終了日が開始日より前なら断る。
 fn sale_period_body(
     start: &str,
     end: &str,
     today: chrono::NaiveDate,
 ) -> Result<(Value, Value), String> {
     use chrono::Datelike;
-    let start_day = parse_day(start, today)
-        .map_err(|_| "販売開始日は「12/20」のように入力してください".to_owned())?;
-    let mut end_day = parse_day(end, today)
-        .map_err(|_| "販売終了日は「12/31」のように入力してください".to_owned())?;
-    if let (Some(from), Some(to)) = (start_day, end_day)
-        && to < from
+    let start_day = parse_day(start, today.year())
+        .map_err(|_| "販売開始日は「12/20」のように入力してください".to_owned())?
+        .map(|(day, _)| day);
+    let end_default_year = start_day.map_or(today.year(), |day| day.year());
+    let end_day = match parse_day(end, end_default_year)
+        .map_err(|_| "販売終了日は「12/31」のように入力してください".to_owned())?
     {
-        let year_omitted = end
-            .trim()
-            .chars()
-            .filter(|c| matches!(c, '/' | '／' | '-' | '月'))
-            .count()
-            < 2;
-        end_day = match year_omitted {
-            true => to.with_year(to.year() + 1),
-            false => return Err("販売終了日が開始日より前になっています".into()),
-        };
-    }
+        None => None,
+        Some((day, year_given)) => match start_day {
+            Some(from) if day < from && !year_given => Some(
+                day.with_year(day.year() + 1)
+                    .ok_or_else(|| "販売終了日を読み取れませんでした".to_owned())?,
+            ),
+            Some(from) if day < from => return Err("販売終了日が開始日より前になっています".into()),
+            _ => Some(day),
+        },
+    };
     let midnight = |day: chrono::NaiveDate| {
         Value::String(format!("{}T00:00:00+09:00", day.format("%Y-%m-%d")))
     };
@@ -553,7 +552,9 @@ pub fn menu_editor(
         else {
             return;
         };
-        if sold_out_busy.get_untracked() || sold_out.get_untracked() == Some(next) {
+        // 読み込みが終わるまでは切り替えない。終わる前に書くと、あとから届いた古い読み込みが
+        // 画面を上書きし、本当の状態と逆を出してしまう。
+        if sold_out_busy.get_untracked() || sold_out.get_untracked().is_none_or(|now| now == next) {
             return;
         }
         sold_out_busy.set(true);
@@ -1519,16 +1520,29 @@ mod tests {
 
     #[test]
     fn sale_days_read_what_staff_type() {
-        let today = day(2026, 12, 13);
-        assert_eq!(parse_day("12/20", today), Ok(Some(day(2026, 12, 20))));
         assert_eq!(
-            parse_day("１２月２０日", today),
-            Ok(Some(day(2026, 12, 20)))
+            parse_day("12/20", 2026),
+            Ok(Some((day(2026, 12, 20), false)))
         );
-        assert_eq!(parse_day("2027-01-05", today), Ok(Some(day(2027, 1, 5))));
-        assert_eq!(parse_day(" ", today), Ok(None));
-        assert!(parse_day("2/30", today).is_err());
-        assert!(parse_day("来週", today).is_err());
+        assert_eq!(
+            parse_day("１２月２０日", 2026),
+            Ok(Some((day(2026, 12, 20), false)))
+        );
+        assert_eq!(
+            parse_day("2027-01-05", 2026),
+            Ok(Some((day(2027, 1, 5), true)))
+        );
+        assert_eq!(
+            parse_day("2026年12月1日", 2027),
+            Ok(Some((day(2026, 12, 1), true)))
+        );
+        assert_eq!(
+            parse_day("２０２６－１２－１", 2027),
+            Ok(Some((day(2026, 12, 1), true)))
+        );
+        assert_eq!(parse_day(" ", 2026), Ok(None));
+        assert!(parse_day("2/30", 2026).is_err());
+        assert!(parse_day("来週", 2026).is_err());
     }
 
     #[test]
@@ -1538,11 +1552,17 @@ mod tests {
         assert_eq!(start, "2026-12-20T00:00:00+09:00");
         // 終了日はその日まで売るので、翌日 0:00。年を省いて開始より前なら翌年。
         assert_eq!(end, "2027-01-11T00:00:00+09:00");
+        // 開始が来年の冬なら、年を省いた終了日はその次の年。
+        let (_, end) = sale_period_body("2027/12/20", "1/10", today).unwrap();
+        assert_eq!(end, "2028-01-11T00:00:00+09:00");
         assert_eq!(
             sale_period_body("", "", today).unwrap(),
             (Value::Null, Value::Null)
         );
+        // 年を書いた終了日が前なら、どの書き方でも断る。
         assert!(sale_period_body("2026/12/20", "2026/12/1", today).is_err());
+        assert!(sale_period_body("2026/12/20", "2026年12月1日", today).is_err());
+        assert!(sale_period_body("2026/12/20", "2026.12.1", today).is_err());
     }
 
     #[test]
