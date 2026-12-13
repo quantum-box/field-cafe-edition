@@ -1,7 +1,7 @@
 //! メニューを 1 件足す・直す・消す画面（desktop の MenuAdmin と同じ操作）。
 //!
 //! 名前・価格・カテゴリ・説明・公開と、種類（ブルーベリー・キウイなど）・選択肢（HOT・ICE、
-//! サイズなど）・販売期間を扱う。写真はここでは送らない。種類と選択肢も、読み込んだものから
+//! サイズなど）・販売期間・写真を扱う。写真は選んだときにすぐ上げる（保存を待たない）。種類と選択肢も、読み込んだものから
 //! 変えたときだけ送る。送らなければ Field 側のものがそのまま残るので、desktop で設定した内容を
 //! この画面の保存が消すことはない。
 
@@ -414,6 +414,16 @@ fn sale_period_body(
     ))
 }
 
+/// Cafe API が受ける写真の種類と大きさ（10MB まで）。iPhone の写真は選んだときに JPEG になっている。
+fn photo_problem(content_type: &str, size: usize) -> Option<&'static str> {
+    let accepted = matches!(
+        content_type,
+        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+    );
+    (!accepted || size == 0 || size > 10 * 1024 * 1024)
+        .then_some("写真は10MB以下のJPEG・PNG・WebP・GIFを選んでください")
+}
+
 /// 一覧に出てくるカテゴリ名（出てきた順、重複なし）。入力の候補に出す。
 pub fn categories(items: &[Value]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -526,6 +536,40 @@ pub fn menu_editor(
     if !is_new {
         load_choices.call();
     }
+    // 写真。登録済みの品だけ。選んだらすぐ上げて、付いた枚数を出し直す。
+    let photo_count = signal(item["imageUrls"].as_array().map_or(0, Vec::len));
+    let photo_busy = signal(false);
+    let photo_error = signal(String::new());
+    let photo_id = id.clone();
+    let on_photo = Callback::new(move |file: field_glass::PickedFile| {
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        if photo_busy.get_untracked() {
+            return;
+        }
+        photo_error.set(String::new());
+        photo_busy.set(true);
+        let id = photo_id.clone();
+        spawn_local(async move {
+            let result = authed(token, move |access| {
+                let bytes = std::fs::read(&file.path)
+                    .map_err(|e| format!("写真を読めませんでした: {e}"))?;
+                if let Some(problem) = photo_problem(&file.content_type, bytes.len()) {
+                    return Err(problem.to_owned());
+                }
+                api::upload_menu_photo(access, &current, &id, &file.content_type, &bytes)
+            })
+            .await;
+            photo_busy.set(false);
+            match result {
+                Ok(saved) => {
+                    photo_count.set(saved["imageUrls"].as_array().map_or(1, Vec::len).max(1))
+                }
+                Err(message) => photo_error.set(message),
+            }
+        });
+    });
     // 販売期間。読み込んだ値から変えたときだけ送る。
     let saved_start = sale_start_day(&item["saleStartsAt"]);
     let saved_end = sale_end_day(&item["saleEndsAt"]);
@@ -776,6 +820,27 @@ pub fn menu_editor(
                                 style: field_style(),
                             )
                         }
+                    }
+                    SectionHeader(title: "写真")
+                    Show(when: move || !photo_error.get().is_empty()) {
+                        ErrorNotice(message: computed(move || photo_error.get()))
+                    }
+                    View(style: choice_row_style().gap(px(12)).padding((px(8), px(16)))) {
+                        Show(when: move || !is_new) {
+                            AttachButton(
+                                on_pick: move |file: field_glass::PickedFile| on_photo.run(file),
+                                style: css!(width: px(40), height: px(40), flex_shrink: 0.0),
+                            )
+                        }
+                        Text(
+                            value: computed(move || match (is_new, photo_busy.get(), photo_count.get()) {
+                                (true, _, _) => "いちど保存すると、写真を付けられます".to_owned(),
+                                (false, true, _) => "写真を上げています…".to_owned(),
+                                (false, false, 0) => "写真なし。＋で撮るか選ぶと、すぐ付きます".to_owned(),
+                                (false, false, _) => "写真あり。＋で選び直すと差し替わります".to_owned(),
+                            }),
+                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(15), flex_grow: 1.0),
+                        )
                     }
                     SectionHeader(title: "カテゴリ")
                     View(style: group_style()) {
@@ -1596,6 +1661,15 @@ mod tests {
             "2027/1/10"
         );
         assert_eq!(sale_start_day(&Value::Null), "");
+    }
+
+    #[test]
+    fn only_photos_the_api_takes_are_sent() {
+        assert_eq!(photo_problem("image/jpeg", 2_000_000), None);
+        assert!(photo_problem("image/heic", 2_000_000).is_some());
+        assert!(photo_problem("application/pdf", 10).is_some());
+        assert!(photo_problem("image/png", 0).is_some());
+        assert!(photo_problem("image/png", 11 * 1024 * 1024).is_some());
     }
 
     #[test]
