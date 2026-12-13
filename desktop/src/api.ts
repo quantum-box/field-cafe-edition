@@ -751,6 +751,22 @@ export function fetchMenu(signal?: AbortSignal, scope?: 'staff'): Promise<Menu> 
   return request<Menu>(scope ? `/v1/menu?scope=${scope}` : '/v1/menu', { signal })
 }
 
+export interface RecommendationInput {
+  cart: { name: string; category?: string; quantity: number }[]
+  candidates: { id: string; name: string; category?: string; description?: string; price: number }[]
+  guestCount?: number
+}
+
+/**
+ * 注文入力の「おすすめ」。入力中の注文・時刻・人数から、次に頼まれそうな商品を
+ * AI（Tachyon の Decision API）が選ぶ。AI が使えないときは空の一覧が返る。
+ */
+export function fetchRecommendations(input: RecommendationInput, signal?: AbortSignal): Promise<string[]> {
+  return request<{ items: { id: string }[] }>('/v1/menu/recommendations', {
+    method: 'POST', body: JSON.stringify(input), signal,
+  }).then((body) => body.items.map((item) => item.id))
+}
+
 export function placeOrder(input: PlaceOrderInput): Promise<Order> {
   return request<Order>('/v1/orders', { method: 'POST', body: JSON.stringify(input) })
 }

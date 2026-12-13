@@ -704,3 +704,32 @@ test('guest confirmation is a separate screen and returning preserves search and
   expect(screen.getByRole('searchbox')).toHaveValue('ラテ')
   expect(screen.getByLabelText('カフェラテ の数量')).toHaveTextContent('1')
 })
+
+test('staff sees AI recommendations for the order being keyed in and can add one', async () => {
+  const fetchMock = mockPad([
+    [/\/v1\/menu\/recommendations$/, (_url, init) => {
+      const body = JSON.parse(String(init?.body))
+      return json({ items: body.cart.length === 0 ? [{ id: 'pd_latte', probability: 0.5 }] : [{ id: 'pd_toast', probability: 0.4 }] })
+    }],
+  ])
+  await renderPad('staff')
+  await toMenu()
+
+  const latte = await screen.findByRole('button', { name: 'おすすめの カフェラテ を1つ追加' }, { timeout: 3000 })
+  fireEvent.click(latte)
+  expect(await screen.findByRole('button', { name: 'おすすめの トースト を1つ追加' }, { timeout: 3000 })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'おすすめの カフェラテ を1つ追加' })).not.toBeInTheDocument()
+
+  const asked = fetchMock.mock.calls.filter(([url]) => /recommendations$/.test(String(url)))
+  const last = JSON.parse(String(asked.at(-1)?.[1]?.body))
+  expect(last.cart).toEqual([{ name: 'カフェラテ', category: 'ドリンク', quantity: 1 }])
+  expect(last.candidates.map((item: { id: string }) => item.id)).toContain('pd_toast')
+})
+
+test('no recommendations are shown when the AI cannot answer', async () => {
+  mockPad([[/\/v1\/menu\/recommendations$/, () => json({ message: 'down' }, 502)]])
+  await renderPad('staff')
+  await toMenu()
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  expect(screen.queryByRole('heading', { name: /おすすめ/ })).not.toBeInTheDocument()
+})

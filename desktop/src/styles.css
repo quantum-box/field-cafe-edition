@@ -1689,6 +1689,13 @@ button { border-radius: 0; }
 .order-guest-step h2 em { font-size: 0.75rem; font-style: normal; font-weight: 400; opacity: 0.6; }
 .order-guest-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 8px 12px; font-size: 0.85rem; color: #123047; background: rgb(18 48 71 / 7%); }
 .order-guest-chip button { min-height: 32px; padding: 4px 10px; font: inherit; font-size: 0.78rem; background: white; border: 1px solid rgb(18 48 71 / 26%); cursor: pointer; }
+.order-recommendations { margin: 0; padding: 10px 12px; background: #f4f8f5; border-bottom: 1px solid rgb(18 48 71 / 10%); }
+.order-recommendations h2 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: 0.9rem; color: #123047; }
+.order-recommendations h2 small { font-size: 0.72rem; font-weight: 400; color: #5a6b78; }
+.order-recommendations ul { display: flex; gap: 8px; margin: 0; padding: 0; list-style: none; overflow-x: auto; }
+.order-recommendations button { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 12px; font: inherit; font-size: 0.85rem; color: #123047; background: white; border: 1px solid rgb(18 48 71 / 22%); border-radius: 8px; cursor: pointer; white-space: nowrap; }
+.order-recommendations button em { font-style: normal; color: #5a6b78; }
+.order-recommendations button span { font-weight: 700; }
 /* 3段階では、どの幅でも合計バーから確認へ進む。 */
 .order-jump-bar.is-stepped { position: sticky; bottom: 12px; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 52px; padding: 10px 16px; font: inherit; color: #f7f5ef; background: #123047; border: 0; box-shadow: 0 6px 20px rgb(18 48 71 / 25%); cursor: pointer; }
 
