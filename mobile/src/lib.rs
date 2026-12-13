@@ -1810,6 +1810,7 @@ fn feature_list(
                         tenant: tenant,
                         item: editing.get_untracked().unwrap_or_default(),
                         categories: items.with_untracked(|all| menu_editor::categories(all)),
+                        others: items.get_untracked(),
                         on_close: move |_| editing.set(None),
                         on_saved: move |saved: Value| {
                             items.update(|all| menu_editor::upsert(all, saved));

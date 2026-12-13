@@ -197,6 +197,71 @@ fn new_key() -> usize {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `key` の行を `step`（-1 で上、1 で下）だけ動かす。端なら動かさない。
+fn shift<T>(rows: &mut [T], key: usize, step: isize, key_of: impl Fn(&T) -> usize) {
+    if let Some(index) = rows.iter().position(|row| key_of(row) == key) {
+        let target = index as isize + step;
+        if (0..rows.len() as isize).contains(&target) {
+            rows.swap(index, target as usize);
+        }
+    }
+}
+
+/// ほかのメニューの種類を、このメニューに新しく足す形にする（Field の id は付けない）。
+/// 値段はそのメニューの価格と同じなら空（このメニューの価格になる）、違えばその値段。
+fn copied_variants(saved: &Value, source_price: Option<i64>) -> Result<Vec<Variant>, String> {
+    Ok(variants_of(saved, source_price)?
+        .into_iter()
+        .map(|variant| Variant {
+            key: new_key(),
+            source: Value::Null,
+            ..variant
+        })
+        .collect())
+}
+
+/// ほかのメニューの選択肢を、このメニューに新しく足す形にする。必須や「2 つまで」の決まりは残す。
+fn copied_choices(saved: &Value) -> Result<Vec<ChoiceGroup>, String> {
+    Ok(choice_groups(saved)?
+        .into_iter()
+        .map(|group| {
+            let limits = json!({
+                "minSelect": group.source["minSelect"],
+                "maxSelect": group.source["maxSelect"],
+                "selectionType": group.source["selectionType"],
+                "options": group.source["options"],
+            });
+            ChoiceGroup {
+                key: new_key(),
+                source: limits,
+                options: group
+                    .options
+                    .into_iter()
+                    .map(|option| ChoiceOption {
+                        key: new_key(),
+                        source: Value::Null,
+                        ..option
+                    })
+                    .collect(),
+                ..group
+            }
+        })
+        .collect())
+}
+
+/// 写すときに、同じ名前のものは重ねない。
+fn merge_by_name<T: Clone>(into: &mut Vec<T>, more: Vec<T>, name_of: impl Fn(&T) -> String) {
+    for row in more {
+        let name = name_of(&row);
+        if !into
+            .iter()
+            .any(|known| name_of(known).trim() == name.trim())
+        {
+            into.push(row);
+        }
+    }
+}
+
 /// 足したばかりのまとまり。`options` は最初から入れておく選択肢の名前。
 fn new_group(name: &str, required: bool, options: &[&str]) -> ChoiceGroup {
     ChoiceGroup {
@@ -463,6 +528,8 @@ pub fn menu_editor(
     /// 直す 1 件。`Null` なら新しく足す。
     item: Value,
     categories: Vec<String>,
+    /// 種類と選択肢を写せる、ほかのメニュー（一覧の 1 件ずつ）。
+    others: Vec<Value>,
     on_close: Callback<()>,
     on_saved: Callback<Value>,
     on_deleted: Callback<String>,
@@ -537,6 +604,73 @@ pub fn menu_editor(
     if !is_new {
         load_choices.call();
     }
+    // ほかのメニューから種類と選択肢を写す。写すのは画面の中だけで、保存で Field に入る。
+    let others: Vec<(String, String, Option<i64>)> = others
+        .iter()
+        .map(|other| {
+            (
+                features::id(other),
+                other["name"].as_str().unwrap_or_default().trim().to_owned(),
+                other["price"].as_i64(),
+            )
+        })
+        .filter(|(other_id, name, _)| !other_id.is_empty() && *other_id != id && !name.is_empty())
+        .collect();
+    let has_others = !others.is_empty();
+    let others = signal(others);
+    let copy_note = signal(String::new());
+    let copying = signal(false);
+    let copy_from = Callback::new(
+        move |(source_id, source_name, source_price): (String, String, Option<i64>)| {
+            let Some(current) = tenant.get_untracked() else {
+                return;
+            };
+            // 自分の種類・選択肢を読み終わる前に写すと、読み終わったときに上書きされる。
+            if copying.get_untracked()
+                || variants.with_untracked(Option::is_none)
+                || choices.with_untracked(Option::is_none)
+            {
+                return copy_note.set("読み込みが終わってから写してください".to_owned());
+            }
+            copying.set(true);
+            copy_note.set(format!("「{source_name}」から写しています…"));
+            spawn_local(async move {
+                let result = authed(token, move |access| {
+                    let saved_variants =
+                        api::fetch_menu_item_variants(access, &current, &source_id)?;
+                    let saved_choices = api::fetch_menu_item_choices(access, &current, &source_id)?;
+                    Ok((
+                        copied_variants(&saved_variants, source_price)?,
+                        copied_choices(&saved_choices)?,
+                    ))
+                })
+                .await;
+                copying.set(false);
+                match result {
+                    Ok((more_variants, more_choices)) => {
+                        let counts = (more_variants.len(), more_choices.len());
+                        variants.update(|rows| {
+                            merge_by_name(rows.get_or_insert_with(Vec::new), more_variants, |row| {
+                                row.name.clone()
+                            })
+                        });
+                        choices.update(|groups| {
+                            merge_by_name(
+                                groups.get_or_insert_with(Vec::new),
+                                more_choices,
+                                |group| group.name.clone(),
+                            )
+                        });
+                        copy_note.set(match counts {
+                        (0, 0) => format!("「{source_name}」には種類も選択肢もありません"),
+                        (v, c) => format!("「{source_name}」から種類 {v} 件・選択肢 {c} まとまりを写しました。保存すると入ります"),
+                    });
+                    }
+                    Err(message) => copy_note.set(message),
+                }
+            });
+        },
+    );
     // 写真。登録済みの品だけ。選んだらすぐ上げて、付いた枚数を出し直す。
     let photo_count = signal(item["imageUrls"].as_array().map_or(0, Vec::len));
     let photo_busy = signal(false);
@@ -946,6 +1080,42 @@ pub fn menu_editor(
                             )
                         }
                     }
+                    Show(when: move || has_others) {
+                        SectionHeader(title: "ほかのメニューから種類・選択肢を写す")
+                        ScrollView(
+                            axis: ScrollAxis::Horizontal,
+                            style: css!(height: px(32), flex_shrink: 0.0),
+                        ) {
+                            View(
+                                style: css!(
+                                    display: Display::Flex,
+                                    flex_direction: FlexDirection::Row,
+                                    gap: px(8),
+                                    padding: (px(0), px(16)),
+                                ),
+                            ) {
+                                ForEach(
+                                    each: move || others.get(),
+                                    key: |other: &(String, String, Option<i64>)| other.0.clone(),
+                                    children: move |other: ReadSignal<(String, String, Option<i64>)>| {
+                                        let other = other.get_untracked();
+                                        let label = other.1.clone();
+                                        render! {
+                                            View(style: chip_style(false), on_tap: move |_| copy_from.run(other.clone())) {
+                                                Text(value: label, max_lines: 1u32, style: chip_text_style(false))
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        Show(when: move || !copy_note.get().is_empty()) {
+                            Text(
+                                value: computed(move || copy_note.get()),
+                                style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), padding: (px(6), px(16), px(0), px(16))),
+                            )
+                        }
+                    }
                     SectionHeader(title: "種類（味など、1 つだけ選ぶもの）")
                     Show(when: move || variants.with(Option::is_none) && variants_error.get().is_empty()) {
                         Notice(message: "種類を読み込んでいます…")
@@ -1314,6 +1484,26 @@ fn choice_group_card(choices: RwSignal<Option<Vec<ChoiceGroup>>>, group: ChoiceG
                     style: field_style().flex_grow(1.0).flex_basis(px(0)),
                 )
                 View(
+                    style: choice_remove_style().width(px(40)),
+                    on_tap: move |_| choices.update(|groups| {
+                        if let Some(groups) = groups {
+                            shift(groups, key, -1, |group| group.key);
+                        }
+                    }),
+                ) {
+                    Text(value: "↑", style: css!(color: hex(TINT), font_size: px(20)))
+                }
+                View(
+                    style: choice_remove_style().width(px(40)),
+                    on_tap: move |_| choices.update(|groups| {
+                        if let Some(groups) = groups {
+                            shift(groups, key, 1, |group| group.key);
+                        }
+                    }),
+                ) {
+                    Text(value: "↓", style: css!(color: hex(TINT), font_size: px(20)))
+                }
+                View(
                     style: choice_remove_style(),
                     on_tap: move |_| choices.update(|groups| {
                         if let Some(groups) = groups {
@@ -1407,8 +1597,16 @@ fn choice_option_row(
                 text: delta,
                 placeholder: "＋0円",
                 keyboard_type: KeyboardType::Number,
-                style: field_style().width(px(88)).flex_shrink(0.0),
+                style: field_style().width(px(80)).flex_shrink(0.0),
             )
+            View(
+                style: choice_remove_style().width(px(40)),
+                on_tap: move |_| edit_group(choices, group_key, |group| {
+                    shift(&mut group.options, key, -1, |option| option.key);
+                }),
+            ) {
+                Text(value: "↑", style: css!(color: hex(TINT), font_size: px(20)))
+            }
             View(
                 style: choice_remove_style(),
                 on_tap: move |_| edit_group(choices, group_key, |group| {
@@ -1710,6 +1908,53 @@ mod tests {
         assert!(photo_problem("application/pdf", 10).is_some());
         assert!(photo_problem("image/png", 0).is_some());
         assert!(photo_problem("image/png", 11 * 1024 * 1024).is_some());
+    }
+
+    #[test]
+    fn rows_shift_but_not_past_the_ends() {
+        let mut keys = vec![1, 2, 3];
+        shift(&mut keys, 3, -1, |k| *k);
+        assert_eq!(keys, [1, 3, 2]);
+        shift(&mut keys, 1, -1, |k| *k);
+        assert_eq!(keys, [1, 3, 2]);
+        shift(&mut keys, 2, 1, |k| *k);
+        assert_eq!(keys, [1, 3, 2]);
+    }
+
+    #[test]
+    fn copied_choices_become_new_rows_that_keep_their_rules() {
+        let groups = copied_choices(&saved_latte()).unwrap();
+        let body = choices_body(&groups).unwrap();
+        // 写し元の id は持ってこない（同じ行を 2 つの商品で取り合わない）。
+        assert_eq!(body[0]["id"], Value::Null);
+        assert_eq!(body[0]["options"][0]["id"], Value::Null);
+        assert_eq!(body[0]["status"], Value::Null);
+        // 「2 つまで」は残す。
+        assert_eq!(body[0]["maxSelect"], 2);
+        assert_eq!(body[0]["options"][2]["priceDelta"], -30);
+    }
+
+    #[test]
+    fn copied_variants_are_new_and_follow_this_menus_price() {
+        let rows = copied_variants(&saved_smoothie(), Some(650)).unwrap();
+        let body = variants_body(&rows, &[]).unwrap();
+        assert_eq!(
+            body[0],
+            json!({ "id": null, "code": null, "name": "ブルーベリー", "price": null, "status": "ACTIVE" })
+        );
+        assert_eq!(body[1]["price"], 700);
+        assert_eq!(body.as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn copying_twice_does_not_double_up() {
+        let mut rows = copied_variants(&saved_smoothie(), Some(650)).unwrap();
+        merge_by_name(
+            &mut rows,
+            copied_variants(&saved_smoothie(), Some(650)).unwrap(),
+            |row| row.name.clone(),
+        );
+        assert_eq!(rows.len(), 2);
     }
 
     #[test]
