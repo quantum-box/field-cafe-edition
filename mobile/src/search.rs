@@ -9,7 +9,39 @@
 //! - 濁点・半濁点を落とす（が→か、ぱ→は）
 //! - 空白・長音・中黒・ハイフンを落とす
 //!
-//! 漢字はそのまま比べる（「抹茶」を「まっちゃ」で引くには読みの辞書が要る）。
+//! 漢字は、カフェのメニューに出る言葉の読み表（desktop と同じ
+//! `desktop/src/kanjiReadings.json`）で読みにしても比べる。「ま」で「抹茶ラテ」、
+//! 「ほうじ」で「焙じ茶」が出る。表にない漢字は書いたとおりに比べる。
+
+use std::sync::LazyLock;
+
+/// 漢字の言葉と読み。長い言葉から先に当てる（「黒胡麻」を「黒」より先に）。
+static READINGS: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
+    let table: std::collections::HashMap<String, String> =
+        serde_json::from_str(include_str!("../../desktop/src/kanjiReadings.json"))
+            .expect("kanjiReadings.json は 言葉→読み の JSON");
+    let mut words: Vec<_> = table.into_iter().collect();
+    words.sort_by_key(|(word, _)| std::cmp::Reverse(word.chars().count()));
+    words
+});
+
+/// 表にある漢字の言葉を、ひらがなの読みに置き換えた `text`。
+pub fn kanji_to_reading(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    'outer: while let Some(c) = rest.chars().next() {
+        for (word, reading) in READINGS.iter() {
+            if let Some(after) = rest.strip_prefix(word.as_str()) {
+                out.push_str(reading);
+                rest = after;
+                continue 'outer;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
 
 /// 半角カタカナ ｱ〜ﾝ（U+FF71〜U+FF9D）に対応するひらがな。
 const HALF_WIDTH_KANA: &str =
@@ -67,7 +99,11 @@ pub fn fold(text: &str) -> String {
 /// 畳んだ `text` が、畳んだ検索語を含むか。空の検索語は何にでも当たる。
 pub fn matches(query: &str, text: &str) -> bool {
     let needle = fold(query);
-    needle.is_empty() || fold(text).contains(&needle)
+    if needle.is_empty() || fold(text).contains(&needle) {
+        return true;
+    }
+    let reading = kanji_to_reading(text);
+    reading != text && fold(&reading).contains(&needle)
 }
 
 #[cfg(test)]
@@ -93,7 +129,18 @@ mod tests {
         assert!(matches("latte", "カフェ Ｌａｔｔｅ"));
         assert!(matches("  ", "なんでも"));
         assert!(matches("抹茶", "抹茶ラテ"));
-        assert!(!matches("まっちゃ", "抹茶ラテ"));
         assert!(!matches("紅茶", "アイスコーヒー"));
+    }
+
+    #[test]
+    fn kanji_menu_names_are_found_by_their_reading() {
+        assert!(matches("ま", "抹茶ラテ"));
+        assert!(matches("まっちゃ", "抹茶ラテ"));
+        assert!(matches("マッチャ", "抹茶ラテ"));
+        assert!(matches("ほうじ", "焙じ茶ラテ"));
+        assert!(matches("くろごま", "黒胡麻プリン"));
+        assert!(matches("こーひー", "水出し珈琲"));
+        assert!(!matches("ま", "カフェラテ"));
+        assert_eq!(kanji_to_reading("黒胡麻と苺"), "くろごまといちご");
     }
 }

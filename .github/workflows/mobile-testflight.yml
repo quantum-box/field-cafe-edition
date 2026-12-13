@@ -19,6 +19,8 @@ on:
     paths:
       - "mobile/**"
       - "!mobile/**.md"
+      # メニュー検索の漢字の読み表は desktop と共有している。
+      - "desktop/src/kanjiReadings.json"
       - ".github/workflows/mobile-testflight.yml"
 
 permissions:

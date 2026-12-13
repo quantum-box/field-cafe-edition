@@ -29,3 +29,14 @@ test('kanji are compared as written', () => {
   expect(foldForSearch('抹茶ラテ')).toBe('抹茶らて')
   expect(matchesSearch('抹茶', '抹茶ラテ')).toBe(true)
 })
+
+test('kanji menu names are found by their reading', () => {
+  expect(matchesSearch('ま', '抹茶ラテ')).toBe(true)
+  expect(matchesSearch('まっちゃ', '抹茶ラテ')).toBe(true)
+  expect(matchesSearch('マッチャ', '抹茶ラテ')).toBe(true)
+  expect(matchesSearch('ほうじ', '焙じ茶ラテ')).toBe(true)
+  expect(matchesSearch('くろごま', '黒胡麻プリン')).toBe(true)
+  expect(matchesSearch('いちご', '苺のパフェ')).toBe(true)
+  expect(matchesSearch('こーひー', '水出し珈琲')).toBe(true)
+  expect(matchesSearch('ま', 'カフェラテ')).toBe(false)
+})
