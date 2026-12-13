@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::category_editor::{CategoryEditor, SavedCategories};
+use crate::menu_import::MenuImport;
 use crate::staff::{button_style, button_text_style, chip_style, chip_text_style};
 
 /// 入力欄の中身。価格は打ったままの文字で持ち、保存するときに数にする。
@@ -37,7 +38,7 @@ fn draft_of(item: &Value) -> Draft {
 }
 
 /// 打った価格を円の整数にする。「¥1,200」「１２００円」も読む。
-fn parse_price(raw: &str) -> Option<i64> {
+pub(crate) fn parse_price(raw: &str) -> Option<i64> {
     let digits: String = raw
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, ',' | '，' | '¥' | '￥' | '円'))
@@ -532,8 +533,12 @@ pub fn menu_editor(
     others: Vec<Value>,
     on_close: Callback<()>,
     on_saved: Callback<Value>,
+    /// 写真からまとめて足したメニュー。
+    on_imported: Callback<Vec<Value>>,
     on_deleted: Callback<String>,
 ) -> Element {
+    // メニュー表の写真からまとめて足す画面を重ねているか（新しく足すときだけ）。
+    let importing = signal(false);
     let id = features::id(&item);
     let is_new = id.is_empty();
     let draft = draft_of(&item);
@@ -894,6 +899,27 @@ pub fn menu_editor(
                 on_action: move |_| save.call(),
             )
             KeyboardObserver(on_change: move |height: f32| keyboard.set(height))
+            Show(when: move || importing.get()) {
+                View(
+                    style: css!(
+                        position: PositionKind::Absolute,
+                        top: px(0),
+                        bottom: px(0),
+                        left: px(0),
+                        right: px(0),
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                    )
+                    .z_index(20),
+                ) {
+                    MenuImport(
+                        token: token,
+                        tenant: tenant,
+                        on_close: move |_| importing.set(false),
+                        on_registered: move |saved: Vec<Value>| on_imported.run(saved),
+                    )
+                }
+            }
             Show(when: move || arranging.get()) {
                 View(
                     style: css!(
@@ -967,6 +993,15 @@ pub fn menu_editor(
                             }),
                             style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), padding: (px(6), px(16), px(0), px(16))),
                         )
+                    }
+                    Show(when: move || is_new) {
+                        View(
+                            style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(16), px(16), px(0), px(16))),
+                        ) {
+                            View(style: chip_style(false), on_tap: move |_| importing.set(true)) {
+                                Text(value: "メニュー表の写真からまとめて追加", style: chip_text_style(false))
+                            }
+                        }
                     }
                     SectionHeader(title: "メニュー名・価格")
                     View(style: group_style()) {

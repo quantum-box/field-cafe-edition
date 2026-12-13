@@ -418,6 +418,23 @@ pub fn save_categories(token: &str, tenant: &Tenant, body: &Value) -> Result<Val
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// メニュー表の写真から、メニューの候補を読み取る（POST /v1/menu/extract）。
+/// 何も登録しない。候補（name・price・category・description）が返る。
+pub fn extract_menu(
+    token: &str,
+    tenant: &Tenant,
+    content_type: &str,
+    bytes: &[u8],
+) -> Result<Value, String> {
+    cafe_request("POST", "/v1/menu/extract", token, Some(&tenant.id))
+        .timeout(Duration::from_secs(120))
+        .set("Content-Type", content_type)
+        .send_bytes(bytes)
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 /// メニューを 1 件消す（DELETE /v1/menu/items/{id}）。応答に本文は無い。
 pub fn delete_menu_item(token: &str, tenant: &Tenant, item_id: &str) -> Result<(), String> {
     cafe_request(
