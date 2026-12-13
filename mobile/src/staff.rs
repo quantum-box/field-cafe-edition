@@ -2019,11 +2019,12 @@ fn apply_advance(list: &mut [Value], mut order: Value) {
 }
 
 fn order_key(order: &Value) -> String {
-    // 「出した」を付けるとすぐ出し直すよう、出した品目も鍵に入れる。
+    // 「出した」を付けたり会計したりするとすぐ出し直すよう、出した品目と会計も鍵に入れる。
     format!(
-        "{}:{}:{}",
+        "{}:{}:{}:{}",
         order["orderId"].as_str().unwrap_or_default(),
         order["updatedAt"].as_str().unwrap_or_default(),
+        order["paymentStatus"].as_str().unwrap_or_default(),
         served_item_ids(order).join(",")
     )
 }
@@ -3554,7 +3555,13 @@ fn all_served(order: &Value) -> bool {
         })
 }
 
-/// 注文カードの地の色。全部出し終えた注文はグレーにし、残りが目に入るようにする。
+/// 会計まで済んだ注文か。取り消した注文も、もう手を付けないので同じに扱う。
+/// 品目を出し終えただけの注文は、まだお会計が残っているので含めない。
+fn is_settled(order: &Value) -> bool {
+    order["paymentStatus"] == "paid" || order["status"] == "cancelled"
+}
+
+/// 注文カードの地の色。会計まで済んだ注文はグレーにし、残りが目に入るようにする。
 fn card_color(done: bool) -> Color {
     if done { hex(DISABLED) } else { cell_color() }
 }
@@ -3777,7 +3784,7 @@ pub fn order_board(board: Board) -> Element {
                             let heading = order_heading(&order);
                             let for_color = order.clone();
                             let for_meta = order.clone();
-                            let done = is_closed(&order) || all_served(&order);
+                            let done = is_settled(&order);
                             let time_and_total = time_and_total(&order);
                             render! {
                                 View(
@@ -3983,8 +3990,8 @@ fn badge_style(size: f32) -> Css {
     )
 }
 
-/// iPad の左の一覧。どの画面を開いていても、今日の注文が新しい順に見える。お渡しまで
-/// 終わった注文も、その日のうちはグレーにして同じ場所に残す。
+/// iPad の左の一覧。どの画面を開いていても、今日の注文が新しい順に見える。会計まで
+/// 済んだ注文も、その日のうちはグレーにして「会計済み」を付け、同じ場所に残す。
 /// 押すと、右にその注文の詳細を出す。
 #[component]
 pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
@@ -4040,7 +4047,8 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                             let (lines, rest) = rail_lines(&order);
                             let memo = rail_memo(&order);
                             let has_memo = !memo.is_empty();
-                            let done = is_closed(&order) || all_served(&order);
+                            let done = is_settled(&order);
+                            let paid = order["paymentStatus"] == "paid";
                             let lines: Vec<(usize, String, bool)> =
                                 lines.into_iter().enumerate().map(|(i, (text, served))| (i, text, served)).collect();
                             let for_label = order.clone();
@@ -4098,6 +4106,17 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                                                 value: meta,
                                                 max_lines: 1u32,
                                                 style: css!(color: hex(SECONDARY_LABEL), font_size: px(12)),
+                                            )
+                                        }
+                                        Show(when: move || paid) {
+                                            Text(
+                                                value: "会計済み",
+                                                style: css!(
+                                                    color: hex(GREEN),
+                                                    font_size: px(13),
+                                                    font_weight: FontWeight::Numeric(600),
+                                                    flex_shrink: 0.0,
+                                                ),
                                             )
                                         }
                                     }
@@ -4165,7 +4184,7 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
 #[component]
 fn order_stage(board: Board, order: Value, font: f32) -> Element {
     let for_color = order.clone();
-    let done = is_closed(&order) || all_served(&order);
+    let done = is_settled(&order);
     let order = order.clone();
     render! {
         Text(
@@ -5695,5 +5714,28 @@ mod tests {
         assert!(!can_pay(
             &json!({ "status": "ready", "paymentStatus": "paid" })
         ));
+    }
+
+    #[test]
+    fn 全部出しても会計前はグレーにしない() {
+        let served = json!({
+            "status": "picked_up",
+            "paymentStatus": "unpaid",
+            "items": [{ "itemId": "a" }],
+            "servedItemIds": ["a"],
+        });
+        assert!(all_served(&served));
+        assert!(!is_settled(&served));
+        assert!(is_settled(
+            &json!({ "status": "preparing", "paymentStatus": "paid" })
+        ));
+        assert!(is_settled(
+            &json!({ "status": "cancelled", "paymentStatus": "unpaid" })
+        ));
+        // 会計すると一覧のカードを作り直す。
+        assert_ne!(
+            order_key(&json!({ "orderId": "o", "paymentStatus": "unpaid" })),
+            order_key(&json!({ "orderId": "o", "paymentStatus": "paid" }))
+        );
     }
 }
