@@ -12,9 +12,12 @@
  * - dakuten / handakuten dropped (が→か, ぱ→は)
  * - spaces, the long-vowel mark and middle dots dropped
  *
- * Kanji are compared as they are: turning 「抹茶」 into 「まっちゃ」 needs a
- * reading dictionary this app does not ship.
+ * Kanji are also read aloud with a small table of café words (see
+ * kanjiReadings.ts), so 「ま」 finds 「抹茶ラテ」 and 「ほうじ」 finds 「焙じ茶」.
+ * Kanji outside that table are compared as written.
  */
+
+import { kanjiToReading } from './kanjiReadings'
 
 const SMALL_KANA: Record<string, string> = {
   ぁ: 'あ', ぃ: 'い', ぅ: 'う', ぇ: 'え', ぉ: 'お',
@@ -37,5 +40,10 @@ export function foldForSearch(text: string): string {
 export function matchesSearch(query: string, ...texts: (string | null | undefined)[]): boolean {
   const needle = foldForSearch(query)
   if (!needle) return true
-  return texts.some((text) => text != null && foldForSearch(text).includes(needle))
+  return texts.some((text) => {
+    if (text == null) return false
+    if (foldForSearch(text).includes(needle)) return true
+    const reading = kanjiToReading(text)
+    return reading !== text && foldForSearch(reading).includes(needle)
+  })
 }
