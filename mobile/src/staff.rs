@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::board::{BoardStage, board_stages, board_step, default_board_stages};
+use crate::order_store::{self, OrderStore};
 
 /// 注文ボードを読み直す間隔（desktop の POLL_INTERVAL_MS と同じ）。
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -850,6 +851,8 @@ pub struct Pad {
     loaded_for: RwSignal<Option<Tenant>>,
     /// 今の入力を始めた日。アプリを開いたまま日をまたいだとき、前の日の入力を出さないため。
     started_on: RwSignal<String>,
+    /// 注文を受けるお店。選んでいれば注文に付ける。
+    store: OrderStore,
     /// 送信の持ち主（ホーム）。画面の下で始めると、返事を待つ間にほかの画面へ移ったとき
     /// 送信の処理まで捨てられ、注文は入ったのに入力が残って二重に送れてしまう。
     owner: Option<whisker::Owner>,
@@ -976,8 +979,13 @@ impl Pad {
     }
 
     /// ホームの中で 1 回だけ呼ぶ。
-    pub fn new(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> Self {
+    pub fn new(
+        token: RwSignal<Option<String>>,
+        tenant: RwSignal<Option<Tenant>>,
+        store: OrderStore,
+    ) -> Self {
         let pad = Self {
+            store,
             token,
             tenant,
             cart: signal(Vec::new()),
@@ -1089,7 +1097,7 @@ impl Pad {
         let Some(current) = tenant.get_untracked() else {
             return;
         };
-        let body = order_body(
+        let mut body = order_body(
             &session_id(),
             &cart.get_untracked(),
             &table.get_untracked(),
@@ -1097,6 +1105,10 @@ impl Pad {
             visit.get_untracked(),
             &guests.get_untracked(),
         );
+        // お店を選んでいれば、そのお店の注文にする（会計・締めがお店ごとに分かれる）。
+        if let Some(store) = self.store.current_untracked() {
+            body["storeId"] = json!(store.id);
+        }
         busy.set(true);
         error.set(String::new());
         spawn_owned_by(owner, async move {
@@ -1952,7 +1964,7 @@ fn stage_color(status: &str) -> u32 {
 
 /// `owner` の下で仕事を始める。始めた場所（注文カードなど）が作り直されて
 /// 捨てられても、`owner` が残っている間は最後まで動く。
-fn spawn_owned_by(
+pub(crate) fn spawn_owned_by(
     owner: Option<whisker::Owner>,
     task: impl std::future::Future<Output = ()> + 'static,
 ) {
@@ -2436,6 +2448,8 @@ pub struct Board {
     selected: RwSignal<Option<String>>,
     /// 今日の件数・客数・金額。読めないとき（古い Field など）は None で、出さない。
     today: RwSignal<Option<DayTotals>>,
+    /// 働いているお店。選んでいれば、そのお店の注文だけ出す。
+    store: OrderStore,
     /// 送信の持ち主（ホーム）。カードの中で始めると、5 秒ごとの読み直しで更新時刻が
     /// 変わってカードが作り直されたとき、送信の処理まで一緒に捨てられて
     /// 「送信中…」が消えなくなる。
@@ -2444,8 +2458,13 @@ pub struct Board {
 
 impl Board {
     /// ホームの中で 1 回だけ呼ぶ。読み直しは `BoardSync` を置いている間だけ動く。
-    pub fn new(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> Self {
+    pub fn new(
+        token: RwSignal<Option<String>>,
+        tenant: RwSignal<Option<Tenant>>,
+        store: OrderStore,
+    ) -> Self {
         Self {
+            store,
             token,
             tenant,
             orders: signal(Vec::new()),
@@ -2514,7 +2533,9 @@ impl Board {
         let Some(current) = tenant.get_untracked() else {
             return;
         };
-        let tenant_id = current.id.clone();
+        let store = self.store.current_untracked().map(|s| s.id);
+        // 通知音の「もう見た注文」はお店ごと。お店を切り替えたときに鳴りっぱなしにしない。
+        let tenant_id = format!("{}:{}", current.id, store.as_deref().unwrap_or_default());
         spawn_owned_by(owner, async move {
             let for_cache = current.clone();
             let result = authed(token, move |access| {
@@ -2522,8 +2543,17 @@ impl Board {
             })
             .await;
             loaded.set(true);
+            // 読んでいる間にお店を切り替えていたら捨てる（次の読み直しで新しいお店の分を出す）。
+            if self.store.current_untracked().map(|s| s.id) != store {
+                return;
+            }
             match result {
-                Ok(list) => {
+                Ok(all) => {
+                    let list: Vec<Value> = all
+                        .iter()
+                        .filter(|order| order_store::shows_order(order, store.as_deref()))
+                        .cloned()
+                        .collect();
                     let mut known = seen.get_untracked().filter(|(id, _)| *id == tenant_id);
                     let fresh = match known.as_mut() {
                         Some((_, ids)) => count_fresh(ids, &list),
@@ -2541,7 +2571,7 @@ impl Board {
                     error.set(String::new());
                     // 5 秒ごとに読むので、変わったときだけ覚え直す。
                     if orders.with_untracked(|shown| *shown != list) {
-                        cache::put(&for_cache, TODAY_ORDERS_PATH, &Value::Array(list.clone()));
+                        cache::put(&for_cache, TODAY_ORDERS_PATH, &Value::Array(all));
                         orders.set(list);
                         self.load_today();
                     }
@@ -2550,6 +2580,16 @@ impl Board {
                 Err(message) => error.set(message),
             }
         });
+    }
+
+    /// お店を切り替えたとき。前のお店の注文と数字を消して読み直す。
+    pub fn refresh_for_store(self) {
+        self.orders.set(Vec::new());
+        self.today.set(None);
+        self.selected.set(None);
+        self.loaded.set(false);
+        self.reload();
+        self.load_today();
     }
 
     /// 今日の集計を読む。読めなければ前の数字のまま出す。
@@ -2564,12 +2604,23 @@ impl Board {
         let Some(current) = tenant.get_untracked() else {
             return;
         };
+        if self.store.undecided_untracked() {
+            today.set(None);
+            return;
+        }
         let tenant_id = current.id.clone();
+        let store = self.store.current_untracked().map(|s| s.id);
+        let for_request = store.clone().unwrap_or_default();
         spawn_owned_by(owner, async move {
             let date = today_jst();
-            let result = authed(token, move |access| api::fetch_day(access, &current, &date)).await;
-            // 待っている間に店を切り替えたら、前の店の数字は出さない。
-            if tenant.with_untracked(|now| now.as_ref().map(|t| &t.id) != Some(&tenant_id)) {
+            let result = authed(token, move |access| {
+                api::fetch_day(access, &current, &date, &for_request)
+            })
+            .await;
+            // 待っている間に会社やお店を切り替えたら、前の数字は出さない。
+            if tenant.with_untracked(|now| now.as_ref().map(|t| &t.id) != Some(&tenant_id))
+                || self.store.current_untracked().map(|s| s.id) != store
+            {
                 return;
             }
             if let Ok(day) = result {
@@ -3289,6 +3340,8 @@ pub fn board_sync(board: Board) -> Element {
                 // 前の日に終わった注文は出さない。
                 let today = today_jst();
                 list.retain(|order| !is_closed(order) || placed_today(order, &today));
+                let store = board.store.current_untracked().map(|s| s.id);
+                list.retain(|order| order_store::shows_order(order, store.as_deref()));
                 board.orders.set(list);
                 board.loaded.set(true);
             }
@@ -5452,7 +5505,10 @@ mod tests {
                 environment: "sandbox".into(),
                 platform_id: "tn_p".into(),
             };
-            let pad = home.with(|| Pad::new(signal(None), signal(Some(shop.clone()))));
+            let pad = home.with(|| {
+                let (token, tenant) = (signal(None), signal(Some(shop.clone())));
+                Pad::new(token, tenant, OrderStore::new(token, tenant))
+            });
             let screen = whisker::Owner::new(Some(home));
             screen.with(|| pad.open());
             pad.cart.set(vec![test_line("p1", 2)]);
@@ -5465,7 +5521,10 @@ mod tests {
             // ホームごと作り直されても（明るい・暗い表示の切り替えなど）、端末から読み直す。
             home.dispose();
             let next = whisker::Owner::new(None);
-            let pad = next.with(|| Pad::new(signal(None), signal(Some(shop.clone()))));
+            let pad = next.with(|| {
+                let (token, tenant) = (signal(None), signal(Some(shop.clone())));
+                Pad::new(token, tenant, OrderStore::new(token, tenant))
+            });
             next.with(|| pad.open());
             assert_eq!(pad.cart.get_untracked(), vec![test_line("p1", 2)]);
             assert_eq!(pad.table.get_untracked(), "5");

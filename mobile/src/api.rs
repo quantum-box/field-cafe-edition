@@ -373,11 +373,33 @@ pub fn advance_order(
     .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// この会社のお店（Field の店舗）の一覧（GET /v1/order-stores）。
+pub fn fetch_order_stores(
+    token: &str,
+    tenant: &Tenant,
+) -> Result<Vec<crate::order_store::PhysicalStore>, String> {
+    cafe_request("GET", "/v1/order-stores", token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 /// その日に受けた注文の集計（GET /v1/counter/day）。`date` は `YYYY-MM-DD`。
-pub fn fetch_day(token: &str, tenant: &Tenant, date: &str) -> Result<Value, String> {
+/// `store_id` が空なら、お店の入っていない注文の分（Field の締めと同じ分け方）。
+pub fn fetch_day(
+    token: &str,
+    tenant: &Tenant,
+    date: &str,
+    store_id: &str,
+) -> Result<Value, String> {
+    let store_id: String = store_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
     cafe_request(
         "GET",
-        &format!("/v1/counter/day?date={date}"),
+        &format!("/v1/counter/day?date={date}&store_id={store_id}"),
         token,
         Some(&tenant.id),
     )

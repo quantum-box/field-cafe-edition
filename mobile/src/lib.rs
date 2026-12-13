@@ -14,6 +14,7 @@ mod cache;
 mod features;
 mod markdown;
 mod menu_editor;
+mod order_store;
 mod search;
 mod staff;
 mod stage_editor;
@@ -675,11 +676,21 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
     provide_context(back);
     let insets = safe_area_insets();
     // 進行中の注文。iPad では左の一覧と右の詳細が同じものを見るので、ホームが持つ。
-    let board = staff::Board::new(token, tenant);
+    // 働いているお店。注文入力・注文ボード・今日の件数が同じお店を見る。
+    let store = order_store::OrderStore::new(token, tenant);
+    let board = staff::Board::new(token, tenant, store);
     // 注文履歴からも、注文ボードと同じ訂正・入力を開けるように配る。
     provide_context(board);
     // 入力中の注文。ほかの画面へ移っても消えないよう、ホームが持つ。
-    let pad = staff::Pad::new(token, tenant);
+    let pad = staff::Pad::new(token, tenant, store);
+    // お店を切り替えたら、すぐそのお店の注文と今日の件数を読み直す。
+    let first = std::cell::Cell::new(true);
+    effect(move || {
+        let _ = store.current();
+        if !first.replace(false) {
+            board.refresh_for_store();
+        }
+    });
     // 画面の大きさ。iPad の回転や画面分割で変わる。
     let size = signal((0.0_f64, 0.0_f64));
     let plate = ElementHandle::new();
@@ -903,6 +914,10 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
                                 }
                             },
                         )
+                        // 注文の画面では、上に今のお店（お店が 2 つ以上ある会社だけ）。
+                        Show(when: move || matches!(page.get(), Page::Pad | Page::Board)) {
+                            order_store::StoreChip(store: store)
+                        }
                         Show(when: move || page.get() == Page::Agent) {
                             AgentScreen(token: token, tenant: tenant, chat: chat)
                         }
@@ -918,6 +933,7 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
                     }
                 }
                 TabBar(area: area, page: page, left: rail)
+                order_store::StorePicker(store: store)
                 // 開いている間は表の画面を触れないようにし、タップで閉じる。
                 Show(when: move || open.get()) {
                     View(
