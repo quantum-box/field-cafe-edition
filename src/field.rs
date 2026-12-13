@@ -220,6 +220,40 @@ impl FieldClient {
         Ok(created.id)
     }
 
+    /// カテゴリを作る・名前と並び順を変える。同じ slug なら id はそのまま。
+    pub async fn put_category(
+        &self,
+        credentials: FieldCredentials<'_>,
+        slug: &str,
+        name: &str,
+        sort_order: i32,
+    ) -> Result<StorefrontCategory, FieldError> {
+        self.request(
+            Method::PUT,
+            &format!("{PRODUCT_CATEGORIES_PATH}/{slug}"),
+            credentials,
+            Some(json!({ "name": name, "sortOrder": sort_order })),
+        )
+        .await
+    }
+
+    /// メニュー 1 件のカテゴリだけを書き換える（ほかの項目には触れない）。
+    pub async fn set_menu_item_category(
+        &self,
+        credentials: FieldCredentials<'_>,
+        item_id: &str,
+        name: &str,
+        category_id: &str,
+    ) -> Result<MenuItem, FieldError> {
+        self.request(
+            Method::PATCH,
+            &format!("{MENU_ITEMS_PATH}/{item_id}"),
+            credentials,
+            Some(json!({ "category": name, "categoryId": category_id })),
+        )
+        .await
+    }
+
     /// The variants and option groups one storefront product offers
     /// (tachyonfield#1137). Prices live here; a cart sends back ids only.
     pub async fn get_product_selections(
@@ -1260,6 +1294,9 @@ pub struct StorefrontCategory {
     pub id: String,
     pub name: String,
     pub sort_order: i32,
+    /// 名前を変えても変わらない鍵。`PUT /v1/order/product-categories/{slug}` で使う。
+    #[serde(default)]
+    pub slug: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1559,7 +1596,7 @@ const MENU_ITEM_BILLING_CYCLE: &str = "ONCE";
 
 /// 分類の slug は英小文字・数字・ハイフンだけなので、日本語のカテゴリ名から
 /// 決まった形で作る。同じ名前は同じ slug になり、作り直しても増えない。
-fn menu_category_slug(name: &str) -> String {
+pub(crate) fn menu_category_slug(name: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(name.trim().as_bytes());
     let hex: String = digest[..8]

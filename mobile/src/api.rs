@@ -399,6 +399,25 @@ pub fn upload_menu_photo(
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// 並び順のカテゴリ（GET /v1/menu/categories）。
+pub fn fetch_categories(token: &str, tenant: &Tenant) -> Result<Value, String> {
+    cafe_request("GET", "/v1/menu/categories", token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// 並べたい順にカテゴリを送り、足す・名前を変える・並べ替えるをまとめて行う
+/// （PUT /v1/menu/categories）。保存したあとの一覧が返る。
+pub fn save_categories(token: &str, tenant: &Tenant, body: &Value) -> Result<Value, String> {
+    cafe_request("PUT", "/v1/menu/categories", token, Some(&tenant.id))
+        .send_json(body.clone())
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 /// メニューを 1 件消す（DELETE /v1/menu/items/{id}）。応答に本文は無い。
 pub fn delete_menu_item(token: &str, tenant: &Tenant, item_id: &str) -> Result<(), String> {
     cafe_request(

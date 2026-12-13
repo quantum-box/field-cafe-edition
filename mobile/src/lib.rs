@@ -11,6 +11,7 @@ mod api;
 mod attachments;
 mod board;
 mod cache;
+mod category_editor;
 mod features;
 mod markdown;
 mod menu_editor;

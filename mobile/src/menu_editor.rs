@@ -8,6 +8,7 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::category_editor::{CategoryEditor, SavedCategories};
 use crate::staff::{button_style, button_text_style, chip_style, chip_text_style};
 
 /// 入力欄の中身。価格は打ったままの文字で持ち、保存するときに数にする。
@@ -634,8 +635,10 @@ pub fn menu_editor(
             }
         });
     });
-    let has_categories = !categories.is_empty();
     let categories = signal(categories.clone());
+    let has_categories = computed(move || categories.with(|names| !names.is_empty()));
+    // カテゴリそのものを整える画面を重ねているか。
+    let arranging = signal(false);
 
     // 入力中に右へ引いて戻ると打った内容が消えるので、この画面の間は止める。
     if let Some(back) = use_context::<BackSwipe>() {
@@ -757,6 +760,36 @@ pub fn menu_editor(
                 on_action: move |_| save.call(),
             )
             KeyboardObserver(on_change: move |height: f32| keyboard.set(height))
+            Show(when: move || arranging.get()) {
+                View(
+                    style: css!(
+                        position: PositionKind::Absolute,
+                        top: px(0),
+                        bottom: px(0),
+                        left: px(0),
+                        right: px(0),
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                    )
+                    .z_index(20),
+                ) {
+                    CategoryEditor(
+                        token: token,
+                        tenant: tenant,
+                        on_close: move |_| arranging.set(false),
+                        on_saved: move |saved: SavedCategories| {
+                            // 開いているメニューのカテゴリも新しい名前にする。古い名前のまま保存すると、
+                            // 古い名前のカテゴリが作り直される。
+                            let typed = category.get_untracked();
+                            if let Some((_, new)) = saved.renamed.iter().find(|(old, _)| old == typed.trim()) {
+                                category.set(new.clone());
+                            }
+                            categories.set(saved.names);
+                            arranging.set(false);
+                        },
+                    )
+                }
+            }
             ScrollView(style: scroll_style()) {
                 View(style: scroll_content_style()) {
                     Show(when: move || busy.get()) {
@@ -853,7 +886,14 @@ pub fn menu_editor(
                             )
                         }
                     }
-                    Show(when: move || has_categories) {
+                    View(
+                        style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(8), px(16), px(0), px(16))),
+                    ) {
+                        View(style: chip_style(false), on_tap: move |_| arranging.set(true)) {
+                            Text(value: "カテゴリを足す・名前や順番を変える", style: chip_text_style(false))
+                        }
+                    }
+                    Show(when: move || has_categories.get()) {
                         ScrollView(
                             axis: ScrollAxis::Horizontal,
                             style: css!(height: px(32), flex_shrink: 0.0, margin_top: px(8)),
