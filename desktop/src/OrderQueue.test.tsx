@@ -2,6 +2,13 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import OrderQueue from './OrderQueue'
+import { listPhysicalOrderStores } from './api'
+
+// 店舗の一覧は別の要求。各テストの fetch のモックは注文の応答 1 つを返すので、ここで分ける。
+vi.mock('./api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./api')>()),
+  listPhysicalOrderStores: vi.fn(async () => []),
+}))
 
 afterEach(() => {
   cleanup()
@@ -271,4 +278,22 @@ test('marks one item as served and shows it on the card', async () => {
   const served = fetchMock.mock.calls.find(([url]) => String(url).includes('/board-served'))
   expect(String(served?.[0])).toContain('/v1/orders/co_01k9zzabcdef/board-served')
   expect(JSON.parse(String(served?.[1]?.body))).toEqual({ itemId: 'oi_latte', served: true })
+})
+
+test('shows only the chosen store and orders without a store', async () => {
+  vi.mocked(listPhysicalOrderStores).mockResolvedValueOnce([
+    { id: 'sto_main', name: '本店' },
+    { id: 'sto_pop', name: '催事' },
+  ])
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ orders: [
+    order({ orderId: 'co_main001', orderNumber: 'SK-main', storeId: 'sto_main' }),
+    order({ orderId: 'co_pop0002', orderNumber: 'SK-pop', storeId: 'sto_pop' }),
+    order({ orderId: 'co_none003', orderNumber: 'SK-none', storeId: null }),
+  ] }))
+  render(<OrderQueue />)
+  expect(await screen.findByText('SK-pop')).toBeInTheDocument()
+  fireEvent.change(await screen.findByLabelText('表示する店舗'), { target: { value: 'sto_main' } })
+  expect(screen.getByText('SK-main')).toBeInTheDocument()
+  expect(screen.getByText('SK-none')).toBeInTheDocument()
+  expect(screen.queryByText('SK-pop')).not.toBeInTheDocument()
 })

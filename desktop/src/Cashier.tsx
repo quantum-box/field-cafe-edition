@@ -1,4 +1,5 @@
 import { currentStore } from './auth/session'
+import { rememberedOrderStore } from './OrderStorePicker'
 import { readPending, savePending, clearPending } from './pendingOperation'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -26,7 +27,8 @@ export default function Cashier() {
     [counted, setCounted] = useState(''),
     [reason, setReason] = useState(''),
     [busy, setBusy] = useState(false)
-  const [storeId, setStoreId] = useState('')
+  // 最初は、この端末で注文入力・注文状況に選んでいる店舗の集計を出す。
+  const [storeId, setStoreId] = useState(() => rememberedOrderStore(currentStore()?.id))
   const [stores, setStores] = useState<PhysicalOrderStore[]>([])
   useEffect(() => {
     void listPhysicalOrderStores()

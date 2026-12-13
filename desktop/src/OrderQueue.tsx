@@ -9,6 +9,7 @@ import { printOrder } from './orderPrinting'
 import { useOrderAlerts } from './useOrderAlerts'
 import OrderCustomerEditor from './OrderCustomerEditor'
 import { useCurrentStore } from './auth/useCurrentStore'
+import OrderStorePicker, { showsOrder, useOrderStore } from './OrderStorePicker'
 import { callNumber } from '../../shared/order-number'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
@@ -42,7 +43,10 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   const [counterOrder, setCounterOrder] = useState<Order | null>(null)
   const [customerOrder, setCustomerOrder] = useState<Order | null>(null)
   const store = useCurrentStore()
-  const alerts = useOrderAlerts(store?.id, orders, loaded)
+  // 注文入力と同じ店舗を見る。選んだ店舗の注文と、店舗の入っていない注文だけ出す。
+  const orderStore = useOrderStore(true, store?.id)
+  const storeOrders = orders.filter(order => showsOrder(order, orderStore.storeId))
+  const alerts = useOrderAlerts(store?.id, storeOrders, loaded)
   const [category, setCategory] = useState('')
   // 注文入力と同じまとめ方で担当カテゴリを並べる。Field の商品にカテゴリが
   // 無いときは、メニュー管理で付けたカテゴリ名でまとめる。
@@ -71,7 +75,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   for (const group of categories) for (const item of group.items) categoryByProduct[item.id] = group.name
   const selectedCategory = categories.find(group => group.id === category)
   const productIds = selectedCategory ? new Set(selectedCategory.items.map(item => item.id)) : null
-  const displayed = orders.filter(order => !kitchen || ['placed', 'confirmed', 'preparing', 'ready'].includes(order.status)).filter(order => !productIds || order.items.some(item => productIds.has(item.productId)))
+  const displayed = storeOrders.filter(order => !kitchen || ['placed', 'confirmed', 'preparing', 'ready'].includes(order.status)).filter(order => !productIds || order.items.some(item => productIds.has(item.productId)))
 
   const loadAll = useCallback(
     async (signal?: AbortSignal) => {
@@ -177,6 +181,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
         <p>お客さまの注文とスタッフ入力の注文が同じ列に並びます。</p>
       </section>
 
+      <OrderStorePicker {...orderStore} label="表示する店舗" emptyLabel="すべての店舗" />
       {!kitchen && <TableVisitControl />}
       <p role="status" aria-live="polite">{alerts.message}</p>
       {kitchen && <label>担当カテゴリ<select value={category} onChange={event => setCategory(event.target.value)}><option value="">すべて</option>{categories.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}
