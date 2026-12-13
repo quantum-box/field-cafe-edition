@@ -9,12 +9,14 @@
 mod agent;
 mod api;
 mod attachments;
+mod board;
 mod cache;
 mod features;
 mod markdown;
 mod menu_editor;
 mod search;
 mod staff;
+mod stage_editor;
 mod storage;
 
 use agent::AgentScreen;
@@ -509,7 +511,7 @@ fn tenant_picker(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                 title: "",
                 back_label: "",
                 on_back: |_| {},
-                action_label: "サインアウト",
+                action_label: "サインアウト".to_owned(),
                 on_action: move |_| sign_out(token, tenant),
             )
             ScrollView(style: scroll_style()) {
@@ -1715,7 +1717,7 @@ fn feature_list(
                     title: feature.label,
                     back_label: back_label,
                     on_back: on_back,
-                    action_label: if editable { "追加" } else { "" },
+                    action_label: if editable { "追加" } else { "" }.to_owned(),
                     on_action: move |_| {
                         if editable {
                             editing.set(Some(Value::Null));
@@ -1835,15 +1837,21 @@ fn load_list(
     // 前に読んだ中身があれば、取り直しを待たずにすぐ出す。
     if items.with_untracked(Vec::is_empty) {
         if let Some(Value::Array(list)) = cache::get(&current, feature.path) {
-            items.set(list);
+            items.set(stage_labels(&current, feature, list));
             loading.set(false);
         }
     }
     spawn_local(async move {
         let result = authed(token, move |access| {
+            // 注文の状態は会社の段階の名前で出す。段階を読めなければ前に読んだ段階のまま。
+            if features::is_order(&feature) {
+                if let Ok(settings) = api::fetch_order_board(access, &current) {
+                    cache::put(&current, board::BOARD_PATH, &settings);
+                }
+            }
             let list = api::fetch_list(access, &current, feature.path, feature.list_key)?;
             cache::put(&current, feature.path, &Value::Array(list.clone()));
-            Ok(list)
+            Ok(stage_labels(&current, feature, list))
         })
         .await;
         loading.set(false);
@@ -1856,6 +1864,17 @@ fn load_list(
             Err(message) => error.set(message),
         }
     });
+}
+
+/// 注文の一覧なら、それぞれに会社の段階の名前を入れる。
+fn stage_labels(tenant: &Tenant, feature: Feature, list: Vec<Value>) -> Vec<Value> {
+    if !features::is_order(&feature) {
+        return list;
+    }
+    let stages = board::cached_stages(tenant);
+    list.into_iter()
+        .map(|order| board::with_stage_label(&stages, order))
+        .collect()
 }
 
 /// 一覧の中身。iOS は標準の一覧（検索欄・引っ張って再読み込み付き）。
@@ -2073,8 +2092,15 @@ fn item_detail(
     let error = signal(String::new());
     let busy = signal(false);
     // 注文の「次へ」。応答の注文で描き直す。
+    let stages = tenant
+        .get_untracked()
+        .map_or_else(board::default_board_stages, |t| board::cached_stages(&t));
+    let for_advance = stages.clone();
     let on_advance = Callback::new(move |_: ()| {
-        let Some((transition, _)) = features::next_step(&record.get_untracked()) else {
+        let Some(from_stage_id) = board::board_step(&for_advance, &record.get_untracked())
+            .filter(|(_, next)| next.is_some())
+            .map(|(current, _)| current.id.clone())
+        else {
             return;
         };
         let Some(current) = tenant.get_untracked() else {
@@ -2085,16 +2111,17 @@ fn item_detail(
         }
         busy.set(true);
         let id = features::id(&record.get_untracked());
+        let for_label = for_advance.clone();
         spawn_local(async move {
             let result = authed(token, move |access| {
-                api::advance_order(access, &current, &id, transition)
+                api::advance_board_stage(access, &current, &id, &from_stage_id)
             })
             .await;
             busy.set(false);
             match result {
                 Ok(order) if order.is_object() => {
                     error.set(String::new());
-                    record.set(order);
+                    record.set(board::with_stage_label(&for_label, order));
                 }
                 Ok(_) => {}
                 Err(message) => error.set(message),
@@ -2116,8 +2143,9 @@ fn item_detail(
             let path = template.replace("{id}", &id);
             // 前に開いたことがあれば、その中身をすぐ出す。
             if let Some(full) = cache::get(&current, &path).filter(Value::is_object) {
-                record.set(full);
+                record.set(board::with_stage_label(&stages, full));
             }
+            let stages = stages.clone();
             spawn_local(async move {
                 let result = authed(token, move |access| {
                     let full = api::fetch_record(access, &current, &path)?;
@@ -2129,7 +2157,7 @@ fn item_detail(
                 .await;
                 if let Ok(full) = result {
                     if full.is_object() {
-                        record.set(full);
+                        record.set(board::with_stage_label(&stages, full));
                         version.update(|v| *v += 1);
                     }
                 }
@@ -2165,6 +2193,7 @@ fn item_detail(
                     DetailBody(
                         feature: feature,
                         item: record.get_untracked(),
+                        stages: stages.clone(),
                         selected: selected,
                         on_advance: on_advance,
                         on_edit: on_edit,
@@ -2181,6 +2210,8 @@ fn item_detail(
 fn detail_body(
     feature: Feature,
     item: Value,
+    /// 会社の注文ボードの段階。注文の「次へ」ボタンの文字に使う。
+    stages: Vec<board::BoardStage>,
     selected: RwSignal<Option<Value>>,
     on_advance: Callback<()>,
     on_edit: Callback<Value>,
@@ -2191,9 +2222,13 @@ fn detail_body(
     let add_on = features::is_order(&feature) && item["status"] != "cancelled";
     let for_add_on = signal(item.clone());
     let action_label = if editable {
-        "編集"
+        "編集".to_owned()
+    } else if features::is_order(&feature) {
+        board::board_step(&stages, &item)
+            .and_then(|(_, next)| next)
+            .map_or_else(String::new, |next| format!("「{}」にする", next.label))
     } else {
-        features::next_step(&item).map_or("", |(_, label)| label)
+        String::new()
     };
     let for_edit = item.clone();
     let title = signal(features::title(&feature, &item));
@@ -2379,7 +2414,7 @@ fn nav_bar(
     title: &'static str,
     back_label: &'static str,
     on_back: Callback<()>,
-    action_label: &'static str,
+    action_label: String,
     on_action: Callback<()>,
 ) -> Element {
     let drawer = if back_label.is_empty() {
@@ -2415,11 +2450,12 @@ fn nav_bar(
     title: &'static str,
     back_label: &'static str,
     on_back: Callback<()>,
-    action_label: &'static str,
+    action_label: String,
     on_action: Callback<()>,
 ) -> Element {
     let has_back = !back_label.is_empty();
     let has_action = !action_label.is_empty();
+    let action_label = signal(action_label.clone());
     // 戻る先が無い画面では、左上に裏のメニューを開く「☰」を出す。
     let drawer = if has_back {
         None
@@ -2511,7 +2547,7 @@ fn nav_bar(
             View(style: css!(padding: (px(6), px(8))), on_tap: move |_| on_action.call()) {
                 Show(when: move || has_action) {
                     Text(
-                        value: action_label,
+                        value: computed(move || action_label.get()),
                         style: css!(color: hex(TINT), font_size: px(17)),
                     )
                 }

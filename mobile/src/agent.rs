@@ -473,7 +473,7 @@ pub fn agent_screen(
                 title: "Field Agent",
                 back_label: "",
                 on_back: |_| {},
-                action_label: "新しい会話",
+                action_label: "新しい会話".to_owned(),
                 on_action: move |_| {
                     chat.stop();
                     messages.set(Vec::new());

@@ -17,6 +17,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::board::{BoardStage, board_stages, board_step, default_board_stages};
 
 /// 注文ボードを読み直す間隔（desktop の POLL_INTERVAL_MS と同じ）。
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -1317,7 +1318,7 @@ pub fn order_pad(pad: Pad) -> Element {
                 title: "注文入力",
                 back_label: "",
                 on_back: |_| {},
-                action_label: "",
+                action_label: "".to_owned(),
                 on_action: |_| {},
             )
             // 検索欄とカテゴリ。一覧をスクロールしても上に残す。
@@ -1775,98 +1776,6 @@ pub fn order_pad(pad: Pad) -> Element {
 }
 
 // ------------------------------------------------------------------ 注文ボード
-
-/// 注文ボードの段階。名前と並びは店ごとに Field で決め、それぞれが注文の状態の
-/// どれかにあたる（同じ状態の段階を並べたり、使わない状態を飛ばしたりできる）。
-#[derive(Clone, Debug, PartialEq)]
-struct BoardStage {
-    id: String,
-    label: String,
-    status: String,
-}
-
-/// 状態の進む順。注文ボードに出ない状態は None。
-fn status_rank(status: &str) -> Option<u8> {
-    match status {
-        "placed" => Some(0),
-        "confirmed" => Some(1),
-        "preparing" => Some(2),
-        "ready" => Some(3),
-        "picked_up" => Some(4),
-        _ => None,
-    }
-}
-
-/// これまでの注文ボードと同じ段階。段階を読めないうちはこれを使う。
-fn default_board_stages() -> Vec<BoardStage> {
-    [
-        ("placed", "受付済み", "placed"),
-        ("confirmed", "確認済み", "confirmed"),
-        ("preparing", "準備中", "preparing"),
-        ("ready", "できあがり", "ready"),
-        ("picked_up", "お渡し済み", "picked_up"),
-    ]
-    .into_iter()
-    .map(|(id, label, status)| BoardStage {
-        id: id.to_owned(),
-        label: label.to_owned(),
-        status: status.to_owned(),
-    })
-    .collect()
-}
-
-/// GET /v1/order-board の応答から段階を読む。形が崩れていれば決まりの段階。
-fn board_stages(settings: &Value) -> Vec<BoardStage> {
-    let stages: Option<Vec<BoardStage>> = settings["stages"].as_array().map(|list| {
-        list.iter()
-            .filter_map(|stage| {
-                let status = stage["status"].as_str()?;
-                status_rank(status)?;
-                Some(BoardStage {
-                    id: stage["id"].as_str()?.to_owned(),
-                    label: stage["label"].as_str()?.to_owned(),
-                    status: status.to_owned(),
-                })
-            })
-            .collect()
-    });
-    match stages {
-        Some(stages) if stages.len() >= 2 => stages,
-        _ => default_board_stages(),
-    }
-}
-
-/// 注文が今いる段階の位置（Field の `current_index` と同じ決め方）。記録した段階が
-/// 今の状態にあたればそれ、そうでなければ今の状態にあたる最初の段階、それも無ければ
-/// その手前の最後の段階。注文ボードに出ない状態なら None。
-fn board_index(stages: &[BoardStage], order: &Value) -> Option<usize> {
-    let status = order["status"].as_str()?;
-    let rank = status_rank(status)?;
-    let recorded = order["boardStageId"].as_str();
-    if let Some(index) =
-        recorded.and_then(|id| stages.iter().position(|s| s.id == id && s.status == status))
-    {
-        return Some(index);
-    }
-    if let Some(index) = stages.iter().position(|s| s.status == status) {
-        return Some(index);
-    }
-    Some(
-        stages
-            .iter()
-            .rposition(|s| status_rank(&s.status).is_some_and(|r| r < rank))
-            .unwrap_or(0),
-    )
-}
-
-/// 今の段階と次の段階。最後の段階にいれば次は None。
-fn board_step<'a>(
-    stages: &'a [BoardStage],
-    order: &Value,
-) -> Option<(&'a BoardStage, Option<&'a BoardStage>)> {
-    let index = board_index(stages, order)?;
-    Some((&stages[index], stages.get(index + 1)))
-}
 
 /// 段階の色。今の状態で決める（受付は赤、準備中は青、できあがりは緑）。
 fn stage_color(status: &str) -> u32 {
@@ -2461,6 +2370,7 @@ impl Board {
             else {
                 return;
             };
+            cache::put(&current, crate::board::BOARD_PATH, &settings);
             stages.set(board_stages(&settings));
             let found = item_groups(&settings);
             let wants_categories = !found.is_empty();
@@ -3388,12 +3298,17 @@ fn order_actions(board: Board, order: Value) -> Element {
 #[component]
 pub fn order_board(board: Board) -> Element {
     let Board {
+        token,
+        tenant,
         orders,
         loaded,
         error,
         updated,
+        stages,
         ..
     } = board;
+    // 段階を決める画面を開いているか。
+    let editing_stages = signal(false);
     // 「お渡し済み」は、終わった今日の注文を見て、テーブル番号や客層をあとから入れるため。
     let finished = signal(false);
     let open = computed(move || orders.with(|list| in_progress(list)));
@@ -3410,13 +3325,13 @@ pub fn order_board(board: Board) -> Element {
         }
     });
     render! {
-        View(style: screen_style()) {
+        View(style: screen_style().position(PositionKind::Relative)) {
             NavBar(
                 title: "注文ボード",
                 back_label: "",
                 on_back: |_| {},
-                action_label: "",
-                on_action: |_| {},
+                action_label: "段階".to_owned(),
+                on_action: move |_| editing_stages.set(true),
             )
             Text(
                 value: computed(move || {
@@ -3509,6 +3424,31 @@ pub fn order_board(board: Board) -> Element {
             }
             AmendDialog(board: board)
             DetailsDialog(board: board)
+            // 段階を決める画面は注文ボードの上に重ねる。保存したらすぐボードに出す。
+            Show(when: move || editing_stages.get()) {
+                View(
+                    style: css!(
+                        position: PositionKind::Absolute,
+                        top: px(0),
+                        bottom: px(0),
+                        left: px(0),
+                        right: px(0),
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                    )
+                    .z_index(20),
+                ) {
+                    crate::stage_editor::StageEditor(
+                        token: token,
+                        tenant: tenant,
+                        on_close: move |_| editing_stages.set(false),
+                        on_saved: move |settings: Value| {
+                            stages.set(board_stages(&settings));
+                            editing_stages.set(false);
+                        },
+                    )
+                }
+            }
         }
     }
 }
@@ -3869,7 +3809,7 @@ pub fn order_detail(board: Board) -> Element {
                 title: "注文の詳細",
                 back_label: "",
                 on_back: |_| {},
-                action_label: "",
+                action_label: "".to_owned(),
                 on_action: |_| {},
             )
             Show(when: move || shown.with(Option::is_none)) {

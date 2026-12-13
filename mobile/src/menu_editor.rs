@@ -390,7 +390,7 @@ pub fn menu_editor(
                         on_close.call();
                     }
                 },
-                action_label: "保存",
+                action_label: "保存".to_owned(),
                 on_action: move |_| save.call(),
             )
             KeyboardObserver(on_change: move |height: f32| keyboard.set(height))

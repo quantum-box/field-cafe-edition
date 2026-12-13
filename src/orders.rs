@@ -629,8 +629,10 @@ pub async fn get_order(
         .field
         .get_order(credentials.as_field(), &order_id)
         .await?;
-
-    Ok(Json(into_order_response(order)))
+    // 注文履歴の詳細でも、注文ボードと同じ段階を出せるよう段階の記録を付ける。
+    let mut orders = vec![into_order_response(order)];
+    crate::order_board::attach_positions(&state, credentials.as_field(), &mut orders).await;
+    Ok(Json(orders.remove(0)))
 }
 
 pub async fn advance_order(
