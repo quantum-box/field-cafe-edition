@@ -502,6 +502,68 @@ fn filter_menu(menu: &[MenuEntry], query: &str, category: Option<&str>) -> Vec<M
         .collect()
 }
 
+/// カートが変わってから「おすすめ」を聞くまでの待ち時間。続けて足す間は聞かない。
+const RECOMMENDATION_DELAY: Duration = Duration::from_millis(800);
+
+/// 「おすすめ」を聞き直すかどうかの目印。数量だけが変わったときは聞き直さない
+/// （1 回ごとに料金がかかるので、品目と人数が変わったときだけ）。
+fn recommendation_key(cart: &[CartLine], guests: u32) -> String {
+    let mut ids: Vec<&str> = cart.iter().map(|line| line.product_id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    format!("{}|{guests}", ids.join(","))
+}
+
+/// `POST /v1/menu/recommendations` の本文。候補は今のメニューの注文できる商品。
+fn recommendation_request(menu: &[MenuEntry], cart: &[CartLine], guests: u32) -> Value {
+    let category_of = |id: &str| {
+        menu.iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.category.clone())
+            .filter(|category| !category.is_empty())
+    };
+    let mut lines: Vec<Value> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for line in cart {
+        if seen.contains(&line.product_id.as_str()) {
+            continue;
+        }
+        seen.push(&line.product_id);
+        let quantity: u32 = cart
+            .iter()
+            .filter(|other| other.product_id == line.product_id)
+            .map(|other| other.quantity)
+            .sum();
+        lines.push(json!({"name": line.name, "category": category_of(&line.product_id), "quantity": quantity}));
+    }
+    let candidates: Vec<Value> = menu
+        .iter()
+        .filter(|entry| entry.orderable)
+        .map(|entry| {
+            json!({
+                "id": entry.id,
+                "name": entry.name,
+                "category": (!entry.category.is_empty()).then(|| entry.category.clone()),
+                "price": entry.price,
+            })
+        })
+        .collect();
+    let mut body = json!({"cart": lines, "candidates": candidates});
+    if guests > 0 {
+        body["guestCount"] = json!(guests);
+    }
+    body
+}
+
+/// AI の答えを、今のメニューの商品に直す。カートにある商品・注文できない商品は出さない。
+fn recommended_entries(menu: &[MenuEntry], cart: &[CartLine], ids: &[String]) -> Vec<MenuEntry> {
+    ids.iter()
+        .filter(|id| !cart.iter().any(|line| &line.product_id == *id))
+        .filter_map(|id| menu.iter().find(|entry| &entry.id == id && entry.orderable))
+        .cloned()
+        .collect()
+}
+
 pub(crate) fn chip_style(selected: bool) -> Css {
     css!(
         display: Display::Flex,
@@ -1289,6 +1351,48 @@ pub fn order_pad(pad: Pad) -> Element {
         confirming.set(false);
     };
 
+    // 「おすすめ」：カートの品目・人数が変わったら、少し待ってから AI に聞く。
+    let recommended_ids = signal(Vec::<String>::new());
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let generation = std::rc::Rc::new(std::cell::Cell::new(0_u64));
+    effect(move || {
+        let lines = cart.get();
+        let guest_count = guest_total(&guests.get());
+        let entries = menu.get();
+        if entries.is_empty() {
+            return;
+        }
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        let key = recommendation_key(&lines, guest_count);
+        if *asked.borrow() == key {
+            return;
+        }
+        asked.replace(key);
+        let body = recommendation_request(&entries, &lines, guest_count);
+        let this = generation.get() + 1;
+        generation.set(this);
+        let generation = generation.clone();
+        spawn_local(async move {
+            let _ = run_blocking(|| std::thread::sleep(RECOMMENDATION_DELAY)).await;
+            if generation.get() != this {
+                return;
+            }
+            let result = authed(token, move |access| {
+                api::fetch_recommendations(access, &current, &body)
+            })
+            .await;
+            if generation.get() == this {
+                recommended_ids.set(result.unwrap_or_default());
+            }
+        });
+    });
+    let recommended = computed(move || {
+        let ids = recommended_ids.get();
+        cart.with(|lines| menu.with(|menu| recommended_entries(menu, lines, &ids)))
+    });
+
     let categories = computed(move || menu.with(|menu| category_names(menu)));
     let filtering = computed(move || !query.get().trim().is_empty() || category.get().is_some());
     let clear_filters = move || {
@@ -1430,6 +1534,65 @@ pub fn order_pad(pad: Pad) -> Element {
                 View(style: scroll_content_style()) {
                     Show(when: move || loading.get()) {
                         Notice(message: "メニューを読み込んでいます…")
+                    }
+                    Show(when: move || !filtering.get() && !recommended.with(Vec::is_empty)) {
+                        View(
+                            style: css!(
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Column,
+                                gap: px(8),
+                                padding: (px(12), px(0)),
+                            )
+                            .border_bottom(hairline()),
+                        ) {
+                            Text(
+                                value: "おすすめ（AIが注文内容と時間帯から選んでいます）",
+                                style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), padding: (px(0), px(16))),
+                            )
+                            ScrollView(
+                                axis: ScrollAxis::Horizontal,
+                                style: css!(height: px(44), flex_shrink: 0.0),
+                            ) {
+                                View(
+                                    style: css!(
+                                        display: Display::Flex,
+                                        flex_direction: FlexDirection::Row,
+                                        gap: px(8),
+                                        padding: (px(0), px(16)),
+                                    ),
+                                ) {
+                                    ForEach(
+                                        each: move || recommended.get(),
+                                        key: |entry: &MenuEntry| entry.id.clone(),
+                                        children: move |entry: ReadSignal<MenuEntry>| {
+                                            let entry = entry.get_untracked();
+                                            let label = format!("{}  {}  ＋", entry.name, yen(entry.price));
+                                            render! {
+                                                View(
+                                                    style: css!(
+                                                        display: Display::Flex,
+                                                        flex_direction: FlexDirection::Row,
+                                                        align_items: AlignItems::Center,
+                                                        height: px(44),
+                                                        padding: (px(0), px(14)),
+                                                        border_radius: px(10),
+                                                        flex_shrink: 0.0,
+                                                        background_color: hex(FILL),
+                                                    ),
+                                                    on_tap: move |_| add(entry.clone()),
+                                                ) {
+                                                    Text(
+                                                        value: label,
+                                                        max_lines: 1u32,
+                                                        style: css!(color: hex(LABEL), font_size: px(16)),
+                                                    )
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                     Show(when: move || filtering.get() && rows.with(Vec::is_empty)) {
                         Notice(message: "該当する商品がありません")
@@ -4325,6 +4488,90 @@ fn details_dialog(board: Board) -> Element {
 
 #[cfg(test)]
 mod tests {
+    fn recommendation_menu() -> Vec<MenuEntry> {
+        vec![
+            MenuEntry {
+                id: "pd_latte".into(),
+                name: "抹茶ラテ".into(),
+                price: 600,
+                category: "ドリンク".into(),
+                orderable: true,
+                sold_as: None,
+            },
+            MenuEntry {
+                id: "pd_cake".into(),
+                name: "チーズケーキ".into(),
+                price: 500,
+                category: "スイーツ".into(),
+                orderable: true,
+                sold_as: None,
+            },
+            MenuEntry {
+                id: "pd_gone".into(),
+                name: "スコーン".into(),
+                price: 400,
+                category: "スイーツ".into(),
+                orderable: false,
+                sold_as: None,
+            },
+        ]
+    }
+
+    fn line(product_id: &str, name: &str, quantity: u32) -> CartLine {
+        CartLine {
+            name: name.into(),
+            product_id: product_id.into(),
+            quantity,
+            ..CartLine::default()
+        }
+    }
+
+    #[test]
+    fn recommendation_request_sends_the_cart_once_per_product_and_only_orderable_candidates() {
+        let cart = [
+            line("pd_cake", "チーズケーキ", 1),
+            line("pd_cake", "チーズケーキ", 2),
+        ];
+        let body = recommendation_request(&recommendation_menu(), &cart, 3);
+        assert_eq!(
+            body["cart"],
+            json!([{"name": "チーズケーキ", "category": "スイーツ", "quantity": 3}])
+        );
+        let ids: Vec<&str> = body["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["pd_latte", "pd_cake"]);
+        assert_eq!(body["guestCount"], 3);
+    }
+
+    #[test]
+    fn recommendations_are_asked_again_only_when_the_products_or_guests_change() {
+        let one = [line("pd_cake", "チーズケーキ", 1)];
+        let more = [line("pd_cake", "チーズケーキ", 4)];
+        assert_eq!(recommendation_key(&one, 2), recommendation_key(&more, 2));
+        assert_ne!(recommendation_key(&one, 2), recommendation_key(&one, 3));
+        assert_ne!(recommendation_key(&one, 2), recommendation_key(&[], 2));
+    }
+
+    #[test]
+    fn recommended_entries_skip_the_cart_and_items_that_cannot_be_ordered() {
+        let ids = [
+            "pd_cake".to_owned(),
+            "pd_gone".to_owned(),
+            "pd_latte".to_owned(),
+            "pd_missing".to_owned(),
+        ];
+        let shown = recommended_entries(
+            &recommendation_menu(),
+            &[line("pd_cake", "チーズケーキ", 1)],
+            &ids,
+        );
+        let names: Vec<&str> = shown.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["抹茶ラテ"]);
+    }
 
     fn cafe_stages() -> Vec<BoardStage> {
         board_stages(&json!({ "stages": [

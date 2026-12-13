@@ -221,6 +221,29 @@ pub fn fetch_menu(token: &str, tenant: &Tenant) -> Result<Value, String> {
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// 注文入力の「おすすめ」（POST /v1/menu/recommendations）。AI が選んだ商品 ID を
+/// 確率の高い順に返す。AI が使えないときは空になる。
+pub fn fetch_recommendations(
+    token: &str,
+    tenant: &Tenant,
+    body: &Value,
+) -> Result<Vec<String>, String> {
+    let value: Value = cafe_request("POST", "/v1/menu/recommendations", token, Some(&tenant.id))
+        .send_json(body.clone())
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))?;
+    Ok(value["items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["id"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 pub fn fetch_product_selections(token: &str, tenant: &Tenant, id: &str) -> Result<Value, String> {
     cafe_request(
         "GET",

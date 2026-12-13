@@ -38,6 +38,7 @@ pub mod pricing;
 pub mod reception_definition;
 pub mod reception_membership;
 pub mod receptions;
+pub mod recommendations;
 pub mod records;
 pub mod rules;
 pub mod table_qr;
@@ -188,6 +189,7 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             get(menu::get_product_selections),
         )
         // The manager's view of the same menu, plus its ERP master edits.
+        .route("/v1/menu/recommendations", post(recommendations::recommend))
         .route("/v1/menu/items", get(menu::list_menu_items))
         .route("/v1/menu/items", post(menu::create_menu_item))
         .route(

@@ -49,6 +49,7 @@ import { clearOrderDraft, hasDraftContent, loadOrderDraft, saveOrderDraft } from
 import { useCurrentStore } from './auth/useCurrentStore'
 import { categoryNamesByProduct, groupByCategory } from './menuGroups'
 import OrderStorePicker, { useOrderStore } from './OrderStorePicker'
+import OrderRecommendations from './OrderRecommendations'
 
 const formatYen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`
 
@@ -308,6 +309,15 @@ export default function OrderPad({ channel }: OrderPadProps) {
   const selectedReception = receptions.find(reception => reception.receptionId === selectedReceptionId)
   const total = lines.reduce((sum, line) => sum + line.amount, 0)
   const count = cartCount(cart)
+  // おすすめに渡す、商品ごとの数（選択肢違いの行はまとめる）。
+  const cartProducts = useMemo(() => {
+    const byProduct = new Map<string, { item: MenuEntry; quantity: number }>()
+    for (const line of lines) {
+      const current = byProduct.get(line.item.id)
+      byProduct.set(line.item.id, { item: line.item, quantity: (current?.quantity ?? 0) + line.line.quantity })
+    }
+    return [...byProduct.values()]
+  }, [lines])
 
   const updateCart = (change: (current: Cart) => Cart) => {
     setCart(change)
@@ -657,6 +667,16 @@ export default function OrderPad({ channel }: OrderPadProps) {
         <p className="order-guest-chip">
           {guestSummary} <button type="button" onClick={() => goTo('guest')}>変更</button>
         </p>
+      )}
+
+      {stepped && menu && !query.trim() && (
+        <OrderRecommendations
+          groups={menuGroups}
+          cart={cartProducts}
+          guestCount={guestTotal(guests)}
+          soldOutIds={soldOutIds}
+          onAdd={(item) => void addProduct(item)}
+        />
       )}
 
       {/* 商品を足すときの失敗（売切れ確認・選択肢の取得）も submitError に入る。
