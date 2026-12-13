@@ -319,6 +319,45 @@ pub fn save_menu_item(
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// その品が売り切れかどうか（GET /v1/menu/products/{店頭の商品 id}/availability）。
+pub fn fetch_sold_out(token: &str, tenant: &Tenant, product_id: &str) -> Result<bool, String> {
+    let body: Value = cafe_request(
+        "GET",
+        &format!("/v1/menu/products/{product_id}/availability"),
+        token,
+        Some(&tenant.id),
+    )
+    .call()
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))?;
+    body["soldOut"]
+        .as_bool()
+        .ok_or_else(|| "売り切れかどうかを読み取れませんでした".to_owned())
+}
+
+/// 売り切れにする・戻す（PUT 同上）。お客さまの注文画面にもすぐ効く。
+pub fn set_sold_out(
+    token: &str,
+    tenant: &Tenant,
+    product_id: &str,
+    sold_out: bool,
+) -> Result<bool, String> {
+    let body: Value = cafe_request(
+        "PUT",
+        &format!("/v1/menu/products/{product_id}/availability"),
+        token,
+        Some(&tenant.id),
+    )
+    .send_json(serde_json::json!({ "soldOut": sold_out }))
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))?;
+    body["soldOut"]
+        .as_bool()
+        .ok_or_else(|| "売り切れかどうかを読み取れませんでした".to_owned())
+}
+
 /// メニューを 1 件消す（DELETE /v1/menu/items/{id}）。応答に本文は無い。
 pub fn delete_menu_item(token: &str, tenant: &Tenant, item_id: &str) -> Result<(), String> {
     cafe_request(
