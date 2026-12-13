@@ -797,6 +797,79 @@ pub struct Pad {
 #[derive(Clone, Copy)]
 pub struct AddOnOrder(pub Callback<String>);
 
+/// 注文履歴の 1 件に出す操作。注文ボードと同じ「テーブル番号・客層・メモ」「数量の訂正」
+/// 「追加注文」を出す。ダイアログは [`BoardDialogs`] がスクロールの外に出す。
+#[component]
+pub fn history_order_actions(order: Value) -> Element {
+    let Some(board) = use_context::<Board>() else {
+        let order = signal(order.clone());
+        return render! { AddOnButton(order: order.get_untracked()) };
+    };
+    let cancelled = order["status"] == "cancelled";
+    let amendable = can_amend(&order);
+    let heading = signal(order_heading(&order));
+    let id = signal(order["orderId"].as_str().unwrap_or_default().to_owned());
+    let for_add_on = order.clone();
+    render! {
+        View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(8))) {
+            Show(when: move || !cancelled) {
+                View(
+                    style: on_card_button_style(),
+                    on_tap: move |_| board.open_details(id.get_untracked(), heading.get_untracked()),
+                ) {
+                    Text(value: "テーブル番号・客層・メモを入力", style: css!(color: hex(LABEL), font_size: px(17)))
+                }
+            }
+            Show(when: move || amendable) {
+                View(
+                    style: on_card_button_style(),
+                    on_tap: move |_| board.open_edit(id.get_untracked(), heading.get_untracked()),
+                ) {
+                    Text(value: "数量の訂正・削除", style: css!(color: hex(LABEL), font_size: px(17)))
+                }
+            }
+            Show(when: move || !cancelled) {
+                AddOnButton(order: for_add_on.clone())
+            }
+        }
+    }
+}
+
+/// 注文ボードの訂正・入力のダイアログ。注文ボード以外の画面（注文履歴）で使うとき。
+#[component]
+pub fn board_dialogs() -> Element {
+    match use_context::<Board>() {
+        // 開いている間だけ画面いっぱいの入れ物を置く（閉じているときに下の画面の操作を妨げない）。
+        Some(board) => render! {
+            Show(when: move || board.editing.with(Option::is_some) || board.detailing.with(Option::is_some)) {
+                View(
+                    style: css!(position: PositionKind::Absolute, top: px(0), bottom: px(0), left: px(0), right: px(0))
+                        .z_index(20),
+                ) {
+                    AmendDialog(board: board)
+                    DetailsDialog(board: board)
+                }
+            }
+        },
+        None => render! { View() },
+    }
+}
+
+/// 注文を受けた日（日本時間）の見出し。「12月13日（日）」。読めなければ空。
+pub fn placed_day_label(order: &Value) -> String {
+    use chrono::Datelike;
+    order["placedAt"]
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| {
+            let day = t.with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).unwrap());
+            let week = ["月", "火", "水", "木", "金", "土", "日"]
+                [day.weekday().num_days_from_monday() as usize];
+            format!("{}年{}月{}日（{week}）", day.year(), day.month(), day.day())
+        })
+        .unwrap_or_default()
+}
+
 /// 追加注文のボタン。注文ボードと注文履歴で同じものを使う。
 #[component]
 pub fn add_on_button(order: Value) -> Element {
@@ -1984,22 +2057,39 @@ fn card_rows(
     categories: &HashMap<String, String>,
 ) -> Vec<CardRow> {
     let served = served_item_ids(order);
+    // 全部の品目に同じメモなら、品目ごとには出さず、最後に 1 回だけ出す。
+    let memo = shared_memo(order);
+    let memo = (!memo.is_empty() && order_items(order).count() > 1).then_some(memo);
     let row = |index: usize, item: &Value, indent: &str| {
         let item_id = item["itemId"]
             .as_str()
             .filter(|id| !id.is_empty())
             .map(str::to_owned);
+        let line = if memo.is_some() {
+            let mut bare = item.clone();
+            bare["note"] = Value::Null;
+            item_line(&bare)
+        } else {
+            item_line(item)
+        };
         CardRow {
             key: format!("item-{index}"),
-            text: format!("{indent}{}", item_line(item)),
+            text: format!("{indent}{line}"),
             served: item_id.as_deref().is_some_and(|id| served.contains(&id)),
             item_id,
         }
     };
+    let memo_row = memo.as_ref().map(|memo| CardRow {
+        key: "memo".to_owned(),
+        text: format!("📝 {memo}"),
+        item_id: None,
+        served: false,
+    });
     if groups.is_empty() {
         return order_items(order)
             .enumerate()
             .map(|(index, item)| row(index, item, ""))
+            .chain(memo_row)
             .collect();
     }
     let group_of = |item: &Value| {
@@ -2031,6 +2121,7 @@ fn card_rows(
             })
             .chain(rows)
         })
+        .chain(memo_row)
         .collect()
 }
 
@@ -2494,6 +2585,9 @@ impl Board {
                     orders.with_untracked(|list| {
                         cache::put(&for_cache, TODAY_ORDERS_PATH, &Value::Array(list.clone()));
                     });
+                    if served {
+                        self.hand_over_when_served(order_id);
+                    }
                 }
                 Ok(_) => self.reload(),
                 Err(message) => {
@@ -2501,6 +2595,107 @@ impl Board {
                     self.reload();
                 }
             }
+        };
+        spawn_owned_by(owner, run);
+    }
+
+    /// 次の段階が「お渡し済み」か。お渡しは全部の品目にチェックを付けてから。
+    fn next_is_handover(self, order: &Value) -> bool {
+        let stages = self.stages.get();
+        board_step(&stages, order)
+            .and_then(|(_, next)| next)
+            .is_some_and(|next| next.status == "picked_up")
+    }
+
+    /// 全部の品目にチェックが付いたら、お渡し済みまで進める。
+    fn hand_over_when_served(self, order_id: String) {
+        let Board {
+            token,
+            tenant,
+            orders,
+            stages,
+            error,
+            owner,
+            ..
+        } = self;
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        let run = async move {
+            // 段階は店ごとに違うので、1 段ずつお渡し済みまで進める（多くても段階の数まで）。
+            for _ in 0..stages.with_untracked(Vec::len) {
+                let Some(order) = orders.with_untracked(|list| {
+                    list.iter()
+                        .find(|o| o["orderId"].as_str() == Some(order_id.as_str()))
+                        .cloned()
+                }) else {
+                    return;
+                };
+                if is_closed(&order) || !all_served(&order) {
+                    return;
+                }
+                let from = stages
+                    .with_untracked(|list| board_step(list, &order).map(|(now, _)| now.id.clone()));
+                let Some(from) = from else {
+                    return;
+                };
+                let (id, tenant) = (order_id.clone(), current.clone());
+                let result = authed(token, move |access| {
+                    api::advance_board_stage(access, &tenant, &id, &from)
+                })
+                .await;
+                match result {
+                    Ok(next) if next.is_object() => orders.update(|list| apply_advance(list, next)),
+                    Ok(_) => return self.reload(),
+                    Err(message) => {
+                        error.set(message);
+                        return self.reload();
+                    }
+                }
+            }
+        };
+        spawn_owned_by(owner, run);
+    }
+
+    /// 会計済みにする。今の版と金額を読んでから、その金額で記録する。
+    fn pay(self, order_id: String, method: &'static str) {
+        let Board {
+            token,
+            tenant,
+            busy,
+            error,
+            owner,
+            ..
+        } = self;
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        if busy.get_untracked().is_some() {
+            return;
+        }
+        busy.set(Some(order_id.clone()));
+        let run = async move {
+            let id = order_id.clone();
+            let result = authed(token, move |access| {
+                let counter = api::fetch_counter_order(access, &current, &id)?;
+                let (Some(version), Some(total)) =
+                    (counter["version"].as_u64(), counter["total"].as_i64())
+                else {
+                    return Err("応答の形が想定と違います".to_owned());
+                };
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or_default();
+                let body = payment_body(&format!("mobile-pay-{nanos:x}"), version, total, method);
+                api::pay_order(access, &current, &id, &body)
+            })
+            .await;
+            busy.set(None);
+            if let Err(message) = result {
+                error.set(message);
+            }
+            self.reload();
         };
         spawn_owned_by(owner, run);
     }
@@ -3028,6 +3223,23 @@ fn today_totals(board: Board) -> Element {
 }
 
 /// 注文の品目を全部出し終えたか。
+/// 会計を記録できる注文か（店頭払いで、まだ払っていない、取り消していない）。
+fn can_pay(order: &Value) -> bool {
+    order["paymentStatus"] == "unpaid"
+        && !matches!(order["status"].as_str(), Some("cancelled" | "pending"))
+}
+
+/// 店頭の会計の本文。`total` は円の 100 万倍。会計の画面と同じく、合計をそのまま受け取った額にする。
+fn payment_body(request_key: &str, version: u64, total: i64, method: &str) -> Value {
+    json!({
+        "requestKey": request_key,
+        "expectedVersion": version,
+        "reason": "スタッフ用アプリで会計",
+        "amount": total,
+        "method": method,
+    })
+}
+
 fn all_served(order: &Value) -> bool {
     let served = served_item_ids(order);
     let mut items = order_items(order).peekable();
@@ -3063,6 +3275,7 @@ fn order_actions(board: Board, order: Value) -> Element {
     let id_for_busy = order["orderId"].as_str().unwrap_or_default().to_owned();
     let id = signal(id_for_busy.clone());
     // 段階は店の設定を読み終えると変わるので、設定に合わせて出し直す。
+    let order_id = order["orderId"].as_str().unwrap_or_default().to_owned();
     let order = order.clone();
     let step = computed(move || board.step(&order));
     let has_step = computed(move || step.get().is_some_and(|(_, _, _, next)| next.is_some()));
@@ -3073,22 +3286,72 @@ fn order_actions(board: Board, order: Value) -> Element {
             .unwrap_or_default()
     });
     let working = computed(move || busy.get().as_deref() == Some(id_for_busy.as_str()));
+    // 今の注文（チェックや会計は一覧の中で変わる）。
+    let live = computed(move || {
+        board.orders.with(|list| {
+            list.iter()
+                .find(|o| o["orderId"].as_str() == Some(order_id.as_str()))
+                .cloned()
+        })
+    });
+    // お渡し済みは、全部の品目にチェックを付けてから。
+    let waiting_serve = computed(move || {
+        live.get()
+            .is_some_and(|order| board.next_is_handover(&order) && !all_served(&order))
+    });
+    let unpaid = computed(move || live.get().is_some_and(|order| can_pay(&order)));
+    let paid = computed(move || {
+        live.get()
+            .is_some_and(|order| order["paymentStatus"] == "paid")
+    });
     render! {
         View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(8))) {
             Show(when: move || has_step.get()) {
                 View(
-                    style: computed(move || button_style(color.get(), !working.get())),
+                    style: computed(move || button_style(color.get(), !working.get() && !waiting_serve.get())),
                     on_tap: move |_| {
+                        if waiting_serve.get_untracked() {
+                            return;
+                        }
                         if let Some((from, _, _, _)) = step.get_untracked() {
                             board.advance(id.get_untracked(), from);
                         }
                     },
                 ) {
                     Text(
-                        value: computed(move || if working.get() { "送信中…".to_owned() } else { label.get() }),
+                        value: computed(move || {
+                            if working.get() {
+                                "送信中…".to_owned()
+                            } else if waiting_serve.get() {
+                                "全部チェックするとお渡し済みにできます".to_owned()
+                            } else {
+                                label.get()
+                            }
+                        }),
                         style: button_text_style(),
                     )
                 }
+            }
+            // 店頭の会計。払い方を押すと、その金額で会計済みにする。
+            Show(when: move || unpaid.get()) {
+                View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, align_items: AlignItems::Center, gap: px(8))) {
+                    Text(value: "会計済みにする", style: css!(color: hex(SECONDARY_LABEL), font_size: px(15)))
+                    View(style: on_card_button_style().flex_grow(1.0).flex_basis(px(0)), on_tap: move |_| board.pay(id.get_untracked(), "cash")) {
+                        Text(value: "現金", style: css!(color: hex(LABEL), font_size: px(17)))
+                    }
+                    View(style: on_card_button_style().flex_grow(1.0).flex_basis(px(0)), on_tap: move |_| board.pay(id.get_untracked(), "card")) {
+                        Text(value: "カード", style: css!(color: hex(LABEL), font_size: px(17)))
+                    }
+                    View(style: on_card_button_style().flex_grow(1.0).flex_basis(px(0)), on_tap: move |_| board.pay(id.get_untracked(), "other")) {
+                        Text(value: "その他", style: css!(color: hex(LABEL), font_size: px(17)))
+                    }
+                }
+            }
+            Show(when: move || paid.get()) {
+                Text(
+                    value: "✓ 会計済み",
+                    style: css!(color: hex(GREEN), font_size: px(17), font_weight: FontWeight::Numeric(600), text_align: TextAlign::Center),
+                )
             }
             // 席や客層は、確定したあと（お渡しのあとも）に入れ直せる。
             Show(when: move || !cancelled) {
@@ -3327,6 +3590,23 @@ fn order_badge(order: &Value) -> String {
 const RAIL_LINES: usize = 4;
 
 /// 左の一覧に出す品目（名前と数量、出したか）と、出しきれなかった数。
+/// 左の一覧に 1 行だけ出すメモ。全品目で同じならそれ、違えば最初のメモ（ほかもある印つき）。
+fn rail_memo(order: &Value) -> String {
+    let notes: Vec<&str> = order_items(order)
+        .filter_map(|item| {
+            item["note"]
+                .as_str()
+                .map(str::trim)
+                .filter(|note| !note.is_empty())
+        })
+        .collect();
+    match notes.as_slice() {
+        [] => String::new(),
+        [first, rest @ ..] if rest.iter().all(|note| note == first) => format!("📝 {first}"),
+        [first, ..] => format!("📝 {first} ほか"),
+    }
+}
+
 fn rail_lines(order: &Value) -> (Vec<(String, bool)>, usize) {
     let served = served_item_ids(order);
     let lines: Vec<(String, bool)> = order_items(order)
@@ -3425,6 +3705,8 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                                 guests_suffix(&order),
                             );
                             let (lines, rest) = rail_lines(&order);
+                            let memo = rail_memo(&order);
+                            let has_memo = !memo.is_empty();
                             let done = is_closed(&order) || all_served(&order);
                             let lines: Vec<(usize, String, bool)> =
                                 lines.into_iter().enumerate().map(|(i, (text, served))| (i, text, served)).collect();
@@ -3523,6 +3805,13 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                                     Show(when: move || rest > 0) {
                                         Text(
                                             value: format!("ほか {rest} 品"),
+                                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)),
+                                        )
+                                    }
+                                    Show(when: move || has_memo) {
+                                        Text(
+                                            value: memo.clone(),
+                                            max_lines: 1u32,
                                             style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)),
                                         )
                                     }
@@ -4689,5 +4978,57 @@ mod tests {
         ]);
         let names: Vec<_> = sorted.iter().map(|group| group.name.as_str()).collect();
         assert_eq!(names, ["サイズ", "温度", "カスタマイズ"]);
+    }
+
+    #[test]
+    fn 注文履歴の見出しは日本時間の日付() {
+        assert_eq!(
+            placed_day_label(&json!({ "placedAt": "2026-12-12T15:30:00Z" })),
+            "2026年12月13日（日）"
+        );
+        assert_eq!(
+            placed_day_label(&json!({ "placedAt": "2026-12-12T14:59:00Z" })),
+            "2026年12月12日（土）"
+        );
+        assert_eq!(placed_day_label(&json!({})), "");
+    }
+
+    #[test]
+    fn 同じメモは最後に1回だけ出す() {
+        let order = json!({ "items": [
+            { "itemId": "a", "name": "ラテ", "quantity": 1, "note": "氷少なめ" },
+            { "itemId": "b", "name": "モカ", "quantity": 1, "note": "氷少なめ" },
+        ] });
+        let rows = card_rows(&order, &[], &HashMap::new());
+        let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(texts, ["ラテ × 1", "モカ × 1", "📝 氷少なめ"]);
+        assert_eq!(rail_memo(&order), "📝 氷少なめ");
+        let mixed = json!({ "items": [
+            { "name": "ラテ", "quantity": 1, "note": "熱め" },
+            { "name": "モカ", "quantity": 1, "note": "氷少なめ" },
+        ] });
+        assert_eq!(
+            card_rows(&mixed, &[], &HashMap::new())[0].text,
+            "ラテ × 1\n　📝 熱め"
+        );
+        assert_eq!(rail_memo(&mixed), "📝 熱め ほか");
+        assert_eq!(rail_memo(&json!({ "items": [{ "name": "ラテ" }] })), "");
+    }
+
+    #[test]
+    fn 会計は今の金額と版で送る() {
+        let body = payment_body("k1", 3, 580_000_000, "cash");
+        assert_eq!(body["expectedVersion"], 3);
+        assert_eq!(body["amount"], 580_000_000);
+        assert_eq!(body["method"], "cash");
+        assert!(can_pay(
+            &json!({ "status": "ready", "paymentStatus": "unpaid" })
+        ));
+        assert!(!can_pay(
+            &json!({ "status": "cancelled", "paymentStatus": "unpaid" })
+        ));
+        assert!(!can_pay(
+            &json!({ "status": "ready", "paymentStatus": "paid" })
+        ));
     }
 }

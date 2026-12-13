@@ -11,7 +11,8 @@ import WhiskerModule
 @objc(FieldKeyboardObserverView)
 public final class FieldKeyboardObserverView: WhiskerUI<UIView> {
     private var observer: NSObjectProtocol?
-    private let dismiss = KeyboardSwipeDown()
+    // 見張りは窓に 1 つだけ。部品がいくつあっても、キーボードの状態を同じものに知らせる。
+    private let dismiss = KeyboardSwipeDown.shared
 
     @objc public override func createView() -> UIView {
         let view = HostView()
@@ -27,7 +28,6 @@ public final class FieldKeyboardObserverView: WhiskerUI<UIView> {
 
     deinit {
         if let observer { NotificationCenter.default.removeObserver(observer) }
-        dismiss.detach()
     }
 
     private func keyboardWillChange(_ note: Notification) {
@@ -35,6 +35,8 @@ public final class FieldKeyboardObserverView: WhiskerUI<UIView> {
         let screen = window?.windowScene?.screen.bounds ?? UIScreen.main.bounds
         let height = max(0, screen.maxY - frame.minY)
         dismiss.keyboardShown = height > 0
+        // 一覧やダイアログのスクロールでも閉じる（iOS のメモやメッセージと同じ）。
+        if height > 0, let window { KeyboardSwipeDown.dismissOnDrag(in: window) }
         WhiskerCustomEvent.dispatch(from: self, name: "change", params: ["height": Double(height)])
     }
 }
@@ -51,6 +53,7 @@ private final class HostView: UIView {
 
 /// 窓全体で下向きのなでる動きを見張り、キーボードを閉じる。触れたものはそのまま届ける。
 final class KeyboardSwipeDown: NSObject, UIGestureRecognizerDelegate {
+    static let shared = KeyboardSwipeDown()
     private let pan = UIPanGestureRecognizer()
     var keyboardShown = false
 
@@ -64,11 +67,20 @@ final class KeyboardSwipeDown: NSObject, UIGestureRecognizerDelegate {
     }
 
     func attach(to window: UIWindow?) {
+        guard let window, pan.view !== window else { return }
         detach()
-        window?.addGestureRecognizer(pan)
+        window.addGestureRecognizer(pan)
     }
 
-    func detach() {
+    /// 窓の中のスクロールを、なでたらキーボードを閉じるようにする。
+    static func dismissOnDrag(in view: UIView) {
+        if let scroll = view as? UIScrollView, !(view is UITextView) {
+            scroll.keyboardDismissMode = .onDrag
+        }
+        view.subviews.forEach { dismissOnDrag(in: $0) }
+    }
+
+    private func detach() {
         pan.view?.removeGestureRecognizer(pan)
     }
 

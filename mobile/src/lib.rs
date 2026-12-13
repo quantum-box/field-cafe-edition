@@ -674,6 +674,8 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
     let insets = safe_area_insets();
     // 進行中の注文。iPad では左の一覧と右の詳細が同じものを見るので、ホームが持つ。
     let board = staff::Board::new(token, tenant);
+    // 注文履歴からも、注文ボードと同じ訂正・入力を開けるように配る。
+    provide_context(board);
     // 入力中の注文。ほかの画面へ移っても消えないよう、ホームが持つ。
     let pad = staff::Pad::new(token, tenant);
     // 画面の大きさ。iPad の回転や画面分割で変わる。
@@ -1940,7 +1942,9 @@ fn list_body(
     on_refresh: Callback<()>,
 ) -> Element {
     let _ = (refreshing, on_refresh);
-    let last_id = computed(move || with_list(visible, |v| v.last().map(features::id)));
+    // 注文は受けた日ごとに分ける。ほかは 1 つのまとまり。
+    let by_day = features::is_order(&feature);
+    let groups = computed(move || group_rows(&visible.get(), by_day));
     render! {
         ScrollView(style: scroll_style()) {
             View(style: scroll_content_style()) {
@@ -1977,37 +1981,74 @@ fn list_body(
                 ) {
                     Notice(message: "見つかりません")
                 }
-                Show(when: move || !with_list(visible, Vec::is_empty)) {
-                    SectionHeader(
-                        title: computed(move || format!("{} 件", with_list(visible, Vec::len))),
-                    )
-                    View(style: group_style()) {
-                        ForEach(
-                            each: move || visible.get(),
-                            key: |item: &Value| features::id(item),
-                            children: move |item: ReadSignal<Value>| {
-                                let item = item.get_untracked();
-                                let picked = item.clone();
-                                let id = features::id(&item);
-                                render! {
-                                    ListRow(
-                                        title: features::title(&feature, &item),
-                                        subtitle: features::subtitle(&feature, &item),
-                                        subtitle_color: SECONDARY_LABEL,
-                                        trailing: features::trailing(&feature, &item),
-                                        avatar: feature.avatar,
-                                        separator: computed(move || last_id.get().as_deref() != Some(id.as_str())),
-                                        on_tap: move |_| selected.set(Some(picked.clone())),
-                                    )
-                                }
-                            },
-                        )
-                    }
-                }
+                ForEach(
+                    each: move || groups.get(),
+                    key: |group: &(String, Vec<Value>)| (group.0.clone(), group.1.len()),
+                    children: move |group: ReadSignal<(String, Vec<Value>)>| {
+                        let (title, rows) = group.get_untracked();
+                        let last = rows.last().map(features::id);
+                        render! {
+                            View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column)) {
+                            SectionHeader(title: title)
+                            View(style: group_style()) {
+                                ForEach(
+                                    each: move || rows.clone(),
+                                    key: |item: &Value| features::id(item),
+                                    children: move |item: ReadSignal<Value>| {
+                                        let item = item.get_untracked();
+                                        let picked = item.clone();
+                                        let id = features::id(&item);
+                                        let separator = last.as_deref() != Some(id.as_str());
+                                        render! {
+                                            ListRow(
+                                                title: features::title(&feature, &item),
+                                                subtitle: features::subtitle(&feature, &item),
+                                                subtitle_color: SECONDARY_LABEL,
+                                                trailing: features::trailing(&feature, &item),
+                                                avatar: feature.avatar,
+                                                separator: separator,
+                                                on_tap: move |_| selected.set(Some(picked.clone())),
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                            }
+                        }
+                    },
+                )
                 View(style: css!(height: px(TAB_BAR_SPACE)))
             }
         }
     }
+}
+
+/// 一覧を見出しごとに分ける。`by_day` なら注文を受けた日ごと（並びは一覧のまま）、
+/// そうでなければ全部を 1 つのまとまりにする。
+fn group_rows(rows: &[Value], by_day: bool) -> Vec<(String, Vec<Value>)> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    if !by_day {
+        return vec![(format!("{} 件", rows.len()), rows.to_vec())];
+    }
+    let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
+    for row in rows {
+        let day = staff::placed_day_label(row);
+        let day = if day.is_empty() {
+            "日付なし".to_owned()
+        } else {
+            day
+        };
+        match groups.iter_mut().find(|(label, _)| *label == day) {
+            Some((_, list)) => list.push(row.clone()),
+            None => groups.push((day, vec![row.clone()])),
+        }
+    }
+    for (label, list) in &mut groups {
+        *label = format!("{label}　{} 件", list.len());
+    }
+    groups
 }
 
 /// 一覧の中身を借りて読む（`Signal` には `with` が無いので、取り出してから渡す）。
@@ -2233,11 +2274,14 @@ fn detail_body(
                     }
                     Show(when: move || add_on) {
                         View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, padding: (px(0), px(16))))  {
-                            staff::AddOnButton(order: for_add_on.get_untracked())
+                            staff::HistoryOrderActions(order: for_add_on.get_untracked())
                         }
                     }
                     View(style: css!(height: px(TAB_BAR_SPACE)))
                 }
+            }
+            Show(when: move || add_on) {
+                staff::BoardDialogs()
             }
         }
     }

@@ -465,6 +465,25 @@ fn outcome_is_uncertain(error: &ureq::Error) -> bool {
 ///
 /// 外側の `Err` はトークン切れ（[`EXPIRED`]）だけで、呼び出し側が取り直してやり直す。
 /// それ以外の失敗は内側に入れ、成立したか分からないものかどうかを添える。
+/// 店頭での会計を記録する（POST /v1/orders/{id}/counter-payment）。
+pub fn pay_order(
+    token: &str,
+    tenant: &Tenant,
+    order_id: &str,
+    body: &Value,
+) -> Result<Value, String> {
+    cafe_request(
+        "POST",
+        &format!("/v1/orders/{order_id}/counter-payment"),
+        token,
+        Some(&tenant.id),
+    )
+    .send_json(body.clone())
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 pub fn amend_order(
     token: &str,
     tenant: &Tenant,
