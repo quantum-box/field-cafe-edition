@@ -3777,15 +3777,12 @@ pub fn order_board(board: Board) -> Element {
                         }
                     }
                     ForEach(
-                        each: move || shown.get(),
-                        key: order_key,
-                        children: move |order: ReadSignal<Value>| {
-                            let order = order.get_untracked();
-                            let heading = order_heading(&order);
-                            let for_color = order.clone();
-                            let for_meta = order.clone();
-                            let done = is_settled(&order);
-                            let time_and_total = time_and_total(&order);
+                        each: move || table_groups(shown.get()),
+                        key: group_key,
+                        children: move |group: ReadSignal<Vec<Value>>| {
+                            let group = group.get_untracked();
+                            let done = group.iter().all(is_settled);
+                            let lead = group_lead(&group).unwrap_or(&group[0]).clone();
                             render! {
                                 View(
                                     style: computed(move || {
@@ -3800,21 +3797,53 @@ pub fn order_board(board: Board) -> Element {
                                         .border(
                                             Border::new()
                                                 .width(px(2))
-                                                .color(hex(if done { SEPARATOR } else { board.stage_color(&for_color) }))
+                                                .color(hex(if done { SEPARATOR } else { board.stage_color(&lead) }))
                                                 .style(BorderStyle::Solid),
                                         )
                                     }),
                                 ) {
-                                    Text(
-                                        value: heading,
-                                        style: css!(color: hex(LABEL), font_size: px(20), font_weight: FontWeight::Numeric(700)),
+                                    ForEach(
+                                        each: move || entries(group.clone()),
+                                        key: entry_key,
+                                        children: move |entry: ReadSignal<GroupEntry>| {
+                                            let (index, order) = entry.get_untracked();
+                                            let added = index > 0;
+                                            let heading = if added {
+                                                format!("追加注文　#{}", order["orderNumber"].as_str().unwrap_or_default())
+                                            } else {
+                                                order_heading(&order)
+                                            };
+                                            let for_meta = order.clone();
+                                            let time_and_total = time_and_total(&order);
+                                            render! {
+                                                View(
+                                                    style: css!(
+                                                        display: Display::Flex,
+                                                        flex_direction: FlexDirection::Column,
+                                                        gap: px(8),
+                                                    ),
+                                                ) {
+                                                    Show(when: move || added) {
+                                                        View(style: css!(height: px(1), background_color: hex(SEPARATOR), margin: (px(4), px(0))))
+                                                    }
+                                                    Text(
+                                                        value: heading,
+                                                        style: css!(
+                                                            color: hex(LABEL),
+                                                            font_size: px(if added { 17.0 } else { 20.0 }),
+                                                            font_weight: FontWeight::Numeric(700),
+                                                        ),
+                                                    )
+                                                    Text(
+                                                        value: computed(move || format!("{} · {time_and_total}", board.stage_label(&for_meta))),
+                                                        style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)),
+                                                    )
+                                                    OrderItemsList(board: board, order: order.clone(), font: 17.0_f32)
+                                                    OrderActions(board: board, order: order.clone())
+                                                }
+                                            }
+                                        },
                                     )
-                                    Text(
-                                        value: computed(move || format!("{} · {time_and_total}", board.stage_label(&for_meta))),
-                                        style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)),
-                                    )
-                                    OrderItemsList(board: board, order: order.clone(), font: 17.0_f32)
-                                    OrderActions(board: board, order: order.clone())
                                 }
                             }
                         },
@@ -3915,6 +3944,62 @@ fn newest_first(mut orders: Vec<Value>) -> Vec<Value> {
     };
     orders.sort_by_key(|order| std::cmp::Reverse(placed(order)));
     orders
+}
+
+/// 同じテーブルのまだ会計していない注文を 1 枚のカードにまとめる。追加注文は Field では
+/// 別の注文になるが、お客さまから見れば同じ席の 1 つの注文なので分けて出さない。
+/// まとまりは並びの中でいちばん前にあった注文の位置に置き、中は受けた順（元の注文が先）。
+/// テーブル番号が無い注文・会計済み・取り消した注文は 1 件ずつ。
+fn table_groups(orders: Vec<Value>) -> Vec<Vec<Value>> {
+    let mut groups: Vec<Vec<Value>> = Vec::new();
+    let mut by_table: HashMap<String, usize> = HashMap::new();
+    for order in orders {
+        let table = order["tableNumber"]
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && !is_settled(&order))
+            .map(str::to_owned);
+        match table {
+            Some(table) => match by_table.get(&table) {
+                Some(&index) => groups[index].push(order),
+                None => {
+                    by_table.insert(table, groups.len());
+                    groups.push(vec![order]);
+                }
+            },
+            None => groups.push(vec![order]),
+        }
+    }
+    for group in &mut groups {
+        group.sort_by_key(|order| {
+            order["placedAt"]
+                .as_str()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.timestamp_millis())
+        });
+    }
+    groups
+}
+
+/// まとめたカードの鍵。中のどれかが変わったら出し直す。
+fn group_key(group: &Vec<Value>) -> String {
+    group.iter().map(order_key).collect::<Vec<_>>().join("|")
+}
+
+/// まとめたカードの中の 1 件。`index` が 0 なら元の注文、1 からは追加注文。
+type GroupEntry = (usize, Value);
+
+fn entry_key(entry: &GroupEntry) -> String {
+    order_key(&entry.1)
+}
+
+fn entries(group: Vec<Value>) -> Vec<GroupEntry> {
+    group.into_iter().enumerate().collect()
+}
+
+/// まとめたカードの枠の色。まだ会計していない最初の注文の段階の色。
+fn group_lead(group: &[Value]) -> Option<&Value> {
+    group.iter().find(|order| !is_settled(order))
 }
 
 /// 四角で囲んで出す、注文の行き先。席の番号か、持ち帰り。
@@ -4030,32 +4115,20 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                         Notice(message: "今日の注文はまだありません")
                     }
                     ForEach(
-                        each: move || newest_first(orders.get()),
-                        key: order_key,
-                        children: move |order: ReadSignal<Value>| {
-                            let order = order.get_untracked();
-                            let id = order["orderId"].as_str().unwrap_or_default().to_owned();
-                            let id_for_style = id.clone();
-                            let id = signal(id);
-                            let badge = order_badge(&order);
-                            let meta = format!(
-                                "#{} · {}{}",
-                                order["orderNumber"].as_str().unwrap_or_default(),
-                                placed_time(&order),
-                                guests_suffix(&order),
-                            );
-                            let (lines, rest) = rail_lines(&order);
-                            let memo = rail_memo(&order);
-                            let has_memo = !memo.is_empty();
-                            let done = is_settled(&order);
-                            let paid = order["paymentStatus"] == "paid";
-                            let lines: Vec<(usize, String, bool)> =
-                                lines.into_iter().enumerate().map(|(i, (text, served))| (i, text, served)).collect();
-                            let for_label = order.clone();
+                        each: move || table_groups(newest_first(orders.get())),
+                        key: group_key,
+                        children: move |group: ReadSignal<Vec<Value>>| {
+                            let group = group.get_untracked();
+                            let ids: Vec<String> = group
+                                .iter()
+                                .map(|order| order["orderId"].as_str().unwrap_or_default().to_owned())
+                                .collect();
+                            let first = signal(ids[0].clone());
+                            let done = group.iter().all(is_settled);
                             render! {
                                 View(
                                     style: computed(move || {
-                                        let open = selected.get().as_deref() == Some(id_for_style.as_str());
+                                        let open = selected.with(|id| id.as_ref().is_some_and(|id| ids.contains(id)));
                                         css!(
                                             display: Display::Flex,
                                             flex_direction: FlexDirection::Column,
@@ -4075,98 +4148,18 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                                         // 訂正の途中で別の注文を開いたら、前の訂正は閉じる。
                                         board.close_edit();
                                         board.close_details();
-                                        selected.set(Some(id.get_untracked()));
+                                        selected.set(Some(first.get_untracked()));
                                         on_open.run(());
                                     },
                                 ) {
-                                    View(
-                                        style: css!(
-                                            display: Display::Flex,
-                                            flex_direction: FlexDirection::Row,
-                                            align_items: AlignItems::Center,
-                                            gap: px(10),
-                                        ),
-                                    ) {
-                                        View(style: badge_style(34.0)) {
-                                            Text(
-                                                value: badge,
-                                                style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Bold),
-                                            )
-                                        }
-                                        View(
-                                            style: css!(
-                                                display: Display::Flex,
-                                                flex_direction: FlexDirection::Column,
-                                                flex_grow: 1.0,
-                                                flex_shrink: 1.0,
-                                            ),
-                                        ) {
-                                            OrderStage(board: board, order: for_label, font: 17.0_f32)
-                                            Text(
-                                                value: meta,
-                                                max_lines: 1u32,
-                                                style: css!(color: hex(SECONDARY_LABEL), font_size: px(12)),
-                                            )
-                                        }
-                                        Show(when: move || paid) {
-                                            Text(
-                                                value: "会計済み",
-                                                style: css!(
-                                                    color: hex(GREEN),
-                                                    font_size: px(13),
-                                                    font_weight: FontWeight::Numeric(600),
-                                                    flex_shrink: 0.0,
-                                                ),
-                                            )
-                                        }
-                                    }
                                     ForEach(
-                                        each: move || lines.clone(),
-                                        key: |line: &(usize, String, bool)| line.0,
-                                        children: |line: ReadSignal<(usize, String, bool)>| {
-                                            let (_, text, served) = line.get_untracked();
-                                            render! {
-                                                View(
-                                                    style: css!(
-                                                        display: Display::Flex,
-                                                        flex_direction: FlexDirection::Row,
-                                                        align_items: AlignItems::Center,
-                                                        gap: px(8),
-                                                    ),
-                                                ) {
-                                                    View(style: check_box_style(served, 14.0, false)) {
-                                                        Text(value: if served { "✓" } else { "" }, style: check_mark_style(10.0))
-                                                    }
-                                                    Text(
-                                                        value: text,
-                                                        max_lines: 1u32,
-                                                        style: css!(
-                                                            color: hex(LABEL),
-                                                            opacity: served_opacity(served),
-                                                            font_size: px(15),
-                                                            flex_grow: 1.0,
-                                                            flex_shrink: 1.0,
-                                                            text_overflow: TextOverflow::Ellipsis,
-                                                        )
-                                                        .flex_basis(px(0)),
-                                                    )
-                                                }
-                                            }
+                                        each: move || entries(group.clone()),
+                                        key: entry_key,
+                                        children: move |entry: ReadSignal<GroupEntry>| {
+                                            let (index, order) = entry.get_untracked();
+                                            render! { RailEntry(board: board, order: order, added: index > 0) }
                                         },
                                     )
-                                    Show(when: move || rest > 0) {
-                                        Text(
-                                            value: format!("ほか {rest} 品"),
-                                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)),
-                                        )
-                                    }
-                                    Show(when: move || has_memo) {
-                                        Text(
-                                            value: memo.clone(),
-                                            max_lines: 1u32,
-                                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)),
-                                        )
-                                    }
                                 }
                             }
                         },
@@ -4175,6 +4168,120 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
             }
             Show(when: move || board.today.with(Option::is_some)) {
                 TodayTotals(board: board)
+            }
+        }
+    }
+}
+
+/// 左の一覧のカードの中の 1 件。追加注文は席の番号の代わりに「追加」を出し、上に線を引く。
+#[component]
+fn rail_entry(board: Board, order: Value, added: bool) -> Element {
+    let badge = if added { "追加".to_owned() } else { order_badge(&order) };
+    let meta = format!(
+        "#{} · {}{}",
+        order["orderNumber"].as_str().unwrap_or_default(),
+        placed_time(&order),
+        guests_suffix(&order),
+    );
+    let (lines, rest) = rail_lines(&order);
+    let memo = rail_memo(&order);
+    let has_memo = !memo.is_empty();
+    let paid = order["paymentStatus"] == "paid";
+    let lines: Vec<(usize, String, bool)> =
+        lines.into_iter().enumerate().map(|(i, (text, served))| (i, text, served)).collect();
+    let for_label = order.clone();
+    render! {
+        View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(6))) {
+            Show(when: move || added) {
+                View(style: css!(height: px(1), background_color: hex(SEPARATOR), margin: (px(2), px(0))))
+            }
+            View(
+                style: css!(
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    gap: px(10),
+                ),
+            ) {
+                View(style: badge_style(34.0)) {
+                    Text(
+                        value: badge,
+                        style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Bold),
+                    )
+                }
+                View(
+                    style: css!(
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        flex_shrink: 1.0,
+                    ),
+                ) {
+                    OrderStage(board: board, order: for_label, font: 17.0_f32)
+                    Text(
+                        value: meta,
+                        max_lines: 1u32,
+                        style: css!(color: hex(SECONDARY_LABEL), font_size: px(12)),
+                    )
+                }
+                Show(when: move || paid) {
+                    Text(
+                        value: "会計済み",
+                        style: css!(
+                            color: hex(GREEN),
+                            font_size: px(13),
+                            font_weight: FontWeight::Numeric(600),
+                            flex_shrink: 0.0,
+                        ),
+                    )
+                }
+            }
+            ForEach(
+                each: move || lines.clone(),
+                key: |line: &(usize, String, bool)| line.0,
+                children: |line: ReadSignal<(usize, String, bool)>| {
+                    let (_, text, served) = line.get_untracked();
+                    render! {
+                        View(
+                            style: css!(
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                gap: px(8),
+                            ),
+                        ) {
+                            View(style: check_box_style(served, 14.0, false)) {
+                                Text(value: if served { "✓" } else { "" }, style: check_mark_style(10.0))
+                            }
+                            Text(
+                                value: text,
+                                max_lines: 1u32,
+                                style: css!(
+                                    color: hex(LABEL),
+                                    opacity: served_opacity(served),
+                                    font_size: px(15),
+                                    flex_grow: 1.0,
+                                    flex_shrink: 1.0,
+                                    text_overflow: TextOverflow::Ellipsis,
+                                )
+                                .flex_basis(px(0)),
+                            )
+                        }
+                    }
+                },
+            )
+            Show(when: move || rest > 0) {
+                Text(
+                    value: format!("ほか {rest} 品"),
+                    style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)),
+                )
+            }
+            Show(when: move || has_memo) {
+                Text(
+                    value: memo.clone(),
+                    max_lines: 1u32,
+                    style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)),
+                )
             }
         }
     }
@@ -4207,13 +4314,12 @@ pub fn order_detail(board: Board) -> Element {
     } = board;
     // お渡しまで進めた注文もそのまま出しておく。続けて押しても別の注文を進めて
     // しまわないよう、次の注文は自動では選ばない。
+    // 同じテーブルの追加注文も、元の注文といっしょに出す。
     let shown = computed(move || {
-        let id = selected.get();
-        orders.with(|list| {
-            list.iter()
-                .find(|o| id.is_some() && o["orderId"].as_str() == id.as_deref())
-                .cloned()
-        })
+        let id = selected.get()?;
+        table_groups(orders.get())
+            .into_iter()
+            .find(|group| group.iter().any(|o| o["orderId"].as_str() == Some(id.as_str())))
     });
     render! {
         View(style: screen_style()) {
@@ -4230,13 +4336,18 @@ pub fn order_detail(board: Board) -> Element {
             ScrollView(style: scroll_style()) {
                 View(style: scroll_content_style().padding((px(8), px(24)))) {
                     ForEach(
-                        each: move || shown.get().into_iter().collect::<Vec<_>>(),
-                        key: order_key,
-                        children: move |order: ReadSignal<Value>| {
-                            let order = order.get_untracked();
-                            let heading = order_heading(&order);
+                        each: move || shown.get().map(entries).unwrap_or_default(),
+                        key: entry_key,
+                        children: move |entry: ReadSignal<GroupEntry>| {
+                            let (index, order) = entry.get_untracked();
+                            let added = index > 0;
+                            let heading = if added {
+                                format!("追加注文　#{}", order["orderNumber"].as_str().unwrap_or_default())
+                            } else {
+                                order_heading(&order)
+                            };
                             let time_and_total = time_and_total(&order);
-                            let badge = order_badge(&order);
+                            let badge = if added { "追加".to_owned() } else { order_badge(&order) };
                             let (for_stage, for_items, for_actions) = (order.clone(), order.clone(), order);
                             render! {
                                 View(
@@ -4246,6 +4357,9 @@ pub fn order_detail(board: Board) -> Element {
                                         gap: px(20),
                                     ),
                                 ) {
+                                    Show(when: move || added) {
+                                        View(style: css!(height: px(1), background_color: hex(SEPARATOR), margin: (px(8), px(0))))
+                                    }
                                     View(
                                         style: css!(
                                             display: Display::Flex,
@@ -4886,6 +5000,45 @@ mod tests {
             quantity,
             ..CartLine::default()
         }
+    }
+
+    #[test]
+    fn add_on_orders_share_the_table_card() {
+        let order = |id: &str, table: &str, at: &str, paid: &str| {
+            json!({
+                "orderId": id,
+                "tableNumber": table,
+                "placedAt": at,
+                "paymentStatus": paid,
+                "status": "confirmed",
+            })
+        };
+        let ids = |groups: &[Vec<Value>]| -> Vec<Vec<String>> {
+            groups
+                .iter()
+                .map(|g| g.iter().map(|o| o["orderId"].as_str().unwrap().to_owned()).collect())
+                .collect()
+        };
+        // 新しい順に並んでいても、カードの中は元の注文が先。
+        let groups = table_groups(vec![
+            order("add", "3", "2026-12-14T12:30:00+09:00", "unpaid"),
+            order("other", "5", "2026-12-14T12:10:00+09:00", "unpaid"),
+            order("first", " 3 ", "2026-12-14T12:00:00+09:00", "unpaid"),
+            order("takeout", "", "2026-12-14T11:50:00+09:00", "unpaid"),
+            order("takeout2", "", "2026-12-14T11:40:00+09:00", "unpaid"),
+            // 会計の済んだ前のお客さまの注文は、同じテーブルでもまとめない。
+            order("before", "3", "2026-12-14T10:00:00+09:00", "paid"),
+        ]);
+        assert_eq!(
+            ids(&groups),
+            [
+                vec!["first", "add"],
+                vec!["other"],
+                vec!["takeout"],
+                vec!["takeout2"],
+                vec!["before"],
+            ]
+        );
     }
 
     #[test]
