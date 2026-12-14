@@ -886,24 +886,17 @@ pub struct Pad {
     owner: Option<whisker::Owner>,
 }
 
-/// 「追加注文」：同じ席の注文を、注文入力の画面で新しく始める。ホームが用意する。
-/// Field の注文は確定したあとに品目を足せないので、同じテーブル番号の別の注文にする。
-#[derive(Clone, Copy)]
-pub struct AddOnOrder(pub Callback<String>);
-
 /// 注文履歴の 1 件に出す操作。注文ボードと同じ「テーブル番号・客層・メモ」「数量の訂正」
-/// 「追加注文」を出す。ダイアログは [`BoardDialogs`] がスクロールの外に出す。
+/// を出す。ダイアログは [`BoardDialogs`] がスクロールの外に出す。
 #[component]
 pub fn history_order_actions(order: Value) -> Element {
     let Some(board) = use_context::<Board>() else {
-        let order = signal(order.clone());
-        return render! { AddOnButton(order: order.get_untracked()) };
+        return render! { View() };
     };
     let cancelled = order["status"] == "cancelled";
     let amendable = can_amend(&order);
     let heading = signal(order_heading(&order));
     let id = signal(order["orderId"].as_str().unwrap_or_default().to_owned());
-    let for_add_on = order.clone();
     render! {
         View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(8))) {
             Show(when: move || !cancelled) {
@@ -921,9 +914,6 @@ pub fn history_order_actions(order: Value) -> Element {
                 ) {
                     Text(value: "数量の訂正・削除", style: css!(color: hex(LABEL), font_size: px(17)))
                 }
-            }
-            Show(when: move || !cancelled) {
-                AddOnButton(order: for_add_on.clone())
             }
         }
     }
@@ -964,48 +954,7 @@ pub fn placed_day_label(order: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// 追加注文のボタン。注文ボードと注文履歴で同じものを使う。
-#[component]
-pub fn add_on_button(order: Value) -> Element {
-    let table = order["tableNumber"]
-        .as_str()
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    let label = if table.is_empty() {
-        "追加注文".to_owned()
-    } else {
-        format!("テーブル {table} に追加注文")
-    };
-    let start = use_context::<AddOnOrder>();
-    render! {
-        View(
-            style: on_card_button_style(),
-            on_tap: move |_| {
-                if let Some(AddOnOrder(start)) = start {
-                    start.run(table.clone());
-                }
-            },
-        ) {
-            Text(value: label, style: css!(color: hex(TINT), font_size: px(17), font_weight: FontWeight::Numeric(600)))
-        }
-    }
-}
-
 impl Pad {
-    /// 追加注文を始める。入れかけの品目は残し、テーブル番号だけ元の注文にそろえる。
-    /// 来店区分と客層は元の注文で数えてあるので、二重に数えないよう空にする。
-    pub fn start_add_on(self, table: String) {
-        if self.busy.get_untracked() {
-            return;
-        }
-        self.table.set(table);
-        self.visit.set(None);
-        self.guests.set(GuestTally::default());
-        self.placed.set(String::new());
-        self.error.set(String::new());
-    }
-
     /// ホームの中で 1 回だけ呼ぶ。
     pub fn new(
         token: RwSignal<Option<String>>,
@@ -3682,7 +3631,6 @@ fn order_actions(board: Board, order: Value) -> Element {
     let busy = board.busy;
     let amendable = can_amend(&order);
     let cancelled = order["status"] == "cancelled";
-    let for_add_on = order.clone();
     let heading = signal(order_heading(&order));
     let id_for_busy = order["orderId"].as_str().unwrap_or_default().to_owned();
     let id = signal(id_for_busy.clone());
@@ -3776,9 +3724,6 @@ fn order_actions(board: Board, order: Value) -> Element {
                         style: css!(color: hex(LABEL), font_size: px(17)),
                     )
                 }
-            }
-            Show(when: move || !cancelled) {
-                AddOnButton(order: for_add_on.clone())
             }
             // 入れ間違いを直す。調理を始めたあとと入金後は Field が受けないので出さない。
             Show(when: move || amendable) {

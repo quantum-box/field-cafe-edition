@@ -727,15 +727,6 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
         area.set(0);
         page.set(Page::Board);
     };
-    // 注文ボード・注文履歴の「追加注文」：同じ席で注文入力を開く。
-    provide_context(staff::AddOnOrder(Callback::new(move |table: String| {
-        pad.start_add_on(table);
-        if let Some(selected) = back.target.get_untracked() {
-            selected.set(None);
-        }
-        area.set(0);
-        page.set(Page::Pad);
-    })));
 
     let offset = computed(move || {
         drag.get()
