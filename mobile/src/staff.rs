@@ -110,6 +110,38 @@ fn add_cart_line(cart: &mut Vec<CartLine>, line: CartLine) {
     }
 }
 
+/// カートの 1 行を見分ける印。同じ商品でも、選んだ種類・選択肢が違えば別の行。
+fn cart_line_key(line: &CartLine) -> String {
+    format!(
+        "{}|{}|{}",
+        line.product_id,
+        line.variant_id.as_deref().unwrap_or_default(),
+        line.option_ids.join(",")
+    )
+}
+
+/// 送信ダイアログで、1 行の数を増やす・減らす。0 になった行は消す。
+fn change_cart_line(cart: &mut Vec<CartLine>, key: &str, delta: i32) {
+    let Some(pos) = cart.iter().position(|line| cart_line_key(line) == key) else {
+        return;
+    };
+    let quantity = i64::from(cart[pos].quantity) + i64::from(delta);
+    if quantity <= 0 {
+        cart.remove(pos);
+    } else {
+        cart[pos].quantity = (quantity as u32).min(MAX_LINE_QUANTITY);
+    }
+}
+
+/// 送信ダイアログの 1 行に出す名前（選択肢つき）。
+fn cart_line_label(line: &CartLine) -> String {
+    if line.choice_names.is_empty() {
+        line.name.clone()
+    } else {
+        format!("{}（{}）", line.name, line.choice_names.join("・"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Choice {
@@ -372,26 +404,22 @@ fn visit_and_guests(
     }
 }
 
-/// 送信の前に見せる注文の中身。「商品名 × 個数」を 1 行ずつ、入れた順に並べる。
-/// お客さんに読み上げて確かめるので、多くても省略せずに全部出す
-/// （画面に収まらない分はスクロールで見る）。
-fn cart_summary(cart: &[CartLine]) -> String {
-    cart.iter()
-        .map(|line| {
-            let name = &line.name;
-            let quantity = line.quantity;
-            if line.choice_names.is_empty() {
-                format!("{name} × {quantity}")
-            } else {
-                format!("{name}（{}） × {quantity}", line.choice_names.join("・"))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
+/// 品目の一覧の 1 行の高さ（−・＋のボタン 32 と行の間 8）。一覧の枠の高さを決めるのに使う。
+const SUMMARY_LINE_HEIGHT: f32 = 40.0;
 
-/// 品目の一覧の 1 行の高さ（文字 15pt の行送り）。一覧の枠の高さを決めるのに使う。
-const SUMMARY_LINE_HEIGHT: f32 = 18.0;
+/// 送信ダイアログの −・＋ の丸いボタン。
+fn dialog_step_style() -> Css {
+    css!(
+        width: px(32),
+        height: px(32),
+        border_radius: px(16),
+        background_color: hex(FILL),
+        display: Display::Flex,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        flex_shrink: 0.0,
+    )
+}
 
 /// 送信ダイアログの、品目の一覧より下の高さ。合計（18）、入力欄 2 つ（44 × 2）、
 /// 来店区分と客層 2 行（32 × 3）、その間のすき間（12 × 6）。
@@ -1874,11 +1902,85 @@ pub fn order_pad(pad: Pad) -> Element {
                                         gap: px(12),
                                     ),
                                 ) {
-                                    // 送る前に、選んだ品目と合計を確かめられるようにする。
-                                    Text(
-                                        value: computed(move || cart.with(|cart| cart_summary(cart))),
-                                        style: css!(color: hex(LABEL), font_size: px(15), flex_shrink: 0.0),
-                                    )
+                                    // 送る前に、選んだ品目と合計を確かめ、ここで数も直せるようにする。
+                                    View(
+                                        style: css!(
+                                            display: Display::Flex,
+                                            flex_direction: FlexDirection::Column,
+                                            gap: px(8),
+                                            flex_shrink: 0.0,
+                                        ),
+                                    ) {
+                                        ForEach(
+                                            each: move || cart.with(|lines| lines.iter().map(cart_line_key).collect::<Vec<_>>()),
+                                            key: |key: &String| key.clone(),
+                                            children: move |key: ReadSignal<String>| {
+                                                let key = key.get_untracked();
+                                                let for_label = key.clone();
+                                                let for_qty = key.clone();
+                                                let for_minus = key.clone();
+                                                let for_plus = key.clone();
+                                                let label = computed(move || cart.with(|lines| {
+                                                    lines.iter().find(|line| cart_line_key(line) == for_label).map(cart_line_label).unwrap_or_default()
+                                                }));
+                                                let qty = computed(move || cart.with(|lines| {
+                                                    lines.iter().find(|line| cart_line_key(line) == for_qty).map(|line| line.quantity).unwrap_or_default()
+                                                }));
+                                                render! {
+                                                    View(
+                                                        style: css!(
+                                                            display: Display::Flex,
+                                                            flex_direction: FlexDirection::Row,
+                                                            align_items: AlignItems::Center,
+                                                            gap: px(10),
+                                                            height: px(32),
+                                                        ),
+                                                    ) {
+                                                        Text(
+                                                            value: label,
+                                                            max_lines: 1u32,
+                                                            style: css!(color: hex(LABEL), font_size: px(15), flex_grow: 1.0, flex_shrink: 1.0),
+                                                        )
+                                                        View(
+                                                            style: dialog_step_style(),
+                                                            on_tap_catch: move |_| {
+                                                                if busy.get_untracked() {
+                                                                    return;
+                                                                }
+                                                                cart.update(|cart| change_cart_line(cart, &for_minus, -1));
+                                                                // 全部なくしたら、送るものが無いのでダイアログを閉じる。
+                                                                if cart.with_untracked(Vec::is_empty) {
+                                                                    confirming.set(false);
+                                                                }
+                                                            },
+                                                        ) {
+                                                            Text(value: "−", style: css!(color: hex(LABEL), font_size: px(20)))
+                                                        }
+                                                        Text(
+                                                            value: computed(move || qty.get().to_string()),
+                                                            style: css!(
+                                                                color: hex(TINT),
+                                                                font_size: px(17),
+                                                                font_weight: FontWeight::Numeric(600),
+                                                                width: px(28),
+                                                                text_align: TextAlign::Center,
+                                                            ),
+                                                        )
+                                                        View(
+                                                            style: dialog_step_style(),
+                                                            on_tap_catch: move |_| {
+                                                                if !busy.get_untracked() {
+                                                                    cart.update(|cart| change_cart_line(cart, &for_plus, 1));
+                                                                }
+                                                            },
+                                                        ) {
+                                                            Text(value: "+", style: css!(color: hex(LABEL), font_size: px(20)))
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
                                     Text(
                                         value: computed(move || format!("合計 {}点 {}", count.get(), yen(total.get()))),
                                         style: css!(
@@ -5308,10 +5410,8 @@ mod tests {
             );
         }
 
-        assert_eq!(
-            cart_summary(&cart),
-            "抹茶ラテ（HOT） × 2\n抹茶ラテ（ICE） × 1"
-        );
+        let labels: Vec<String> = cart.iter().map(cart_line_label).collect();
+        assert_eq!(labels, ["抹茶ラテ（HOT）", "抹茶ラテ（ICE）"]);
         let body = order_body("s", &cart, "", "", None, &GuestTally::default());
         assert_eq!(
             body["items"],
@@ -5323,13 +5423,29 @@ mod tests {
     }
 
     #[test]
-    fn cart_summary_lists_every_item() {
-        let cart = vec![test_line("抹茶ラテ", 2), test_line("パンケーキ", 1)];
-        assert_eq!(cart_summary(&cart), "抹茶ラテ × 2\nパンケーキ × 1");
-
-        let many: Vec<CartLine> = (0..7).map(|i| test_line(&format!("x{i}"), 1)).collect();
-        let summary = cart_summary(&many);
-        assert_eq!(summary.lines().count(), 7);
+    fn 送信ダイアログで数を減らし0で行を消す() {
+        let line = |product: &str, option: &str| CartLine {
+            name: product.into(),
+            product_id: product.into(),
+            quantity: 2,
+            option_ids: if option.is_empty() {
+                vec![]
+            } else {
+                vec![option.into()]
+            },
+            ..CartLine::default()
+        };
+        let mut cart = vec![line("latte", "hot"), line("latte", "ice")];
+        let ice = cart_line_key(&cart[1]);
+        change_cart_line(&mut cart, &ice, -1);
+        assert_eq!(cart[1].quantity, 1);
+        assert_eq!(cart[0].quantity, 2, "HOT の行は変えない");
+        change_cart_line(&mut cart, &ice, -1);
+        assert_eq!(cart.len(), 1);
+        assert_eq!(cart[0].option_ids, ["hot"]);
+        let hot = cart_line_key(&cart[0]);
+        change_cart_line(&mut cart, &hot, 1);
+        assert_eq!(cart[0].quantity, 3);
     }
 
     #[test]

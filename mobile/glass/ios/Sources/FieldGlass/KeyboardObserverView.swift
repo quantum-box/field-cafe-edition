@@ -33,7 +33,11 @@ public final class FieldKeyboardObserverView: WhiskerUI<UIView> {
     private func keyboardWillChange(_ note: Notification) {
         guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
         let screen = window?.windowScene?.screen.bounds ?? UIScreen.main.bounds
-        let height = max(0, screen.maxY - frame.minY)
+        // 画面の下にくっついたキーボードだけを数える。iPad の浮いたキーボード・分割キーボード
+        // は画面の途中にあり、下端から測ると画面の大半を隠したことになって、ダイアログが
+        // 潰れて入力欄が消えた（2026-12-14）。くっついていても隠すのは重なった分だけ。
+        let docked = frame.maxY >= screen.maxY - 1
+        let height = docked ? max(0, screen.intersection(frame).height) : 0
         dismiss.keyboardShown = height > 0
         // 一覧やダイアログのスクロールでも閉じる（iOS のメモやメッセージと同じ）。
         if height > 0, let window { KeyboardSwipeDown.dismissOnDrag(in: window) }
