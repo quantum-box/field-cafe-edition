@@ -12,6 +12,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 use crate::{
     field::{yen_from_nanodollar, CartLineInput, CheckoutInput, Order, OrderTransition},
@@ -581,16 +582,28 @@ pub async fn list_orders(
 
     let today = updated_after.is_none() && query.scope.as_deref() == Some("today");
     let today_start = day_start_utc();
-    let orders = if today {
-        state
-            .field
-            .list_orders_since(credentials.as_field(), today_start)
+    let field = &state.field;
+    let credentials = credentials.as_field();
+    let orders = if updated_after.is_some() || query.scope.as_deref() == Some("all") {
+        field
+            .list_orders(credentials, ORDER_QUEUE_LIMIT, updated_after)
             .await?
     } else {
-        state
-            .field
-            .list_orders(credentials.as_field(), ORDER_QUEUE_LIMIT, updated_after)
-            .await?
+        // 新しい順の一覧だけでは、何日も前の注文に足した品目が届かない。日付をまたいでも
+        // 残るよう、昨日から変わった注文も合わせる。
+        let newest = async {
+            if today {
+                field.list_orders_since(credentials, today_start).await
+            } else {
+                field
+                    .list_orders(credentials, ORDER_QUEUE_LIMIT, None)
+                    .await
+            }
+        };
+        let changed =
+            field.list_orders_changed_since(credentials, today_start - chrono::Duration::days(1));
+        let (newest, changed) = tokio::try_join!(newest, changed)?;
+        with_changed(newest, changed)
     };
 
     // A delta read must carry closed orders so the caller can drop them.
@@ -605,19 +618,36 @@ pub async fn list_orders(
             (kept || order.status == "picked_up").then(|| (into_order_response(order), kept))
         })
         .unzip();
-    crate::order_board::attach_positions(&state, credentials.as_field(), &mut orders).await;
+    let read = crate::order_board::attach_positions(&state, credentials, &mut orders).await;
     Ok(Json(OrderListResponse {
-        orders: without_finished(orders, &kept),
+        orders: without_finished(orders, &kept, read),
     }))
 }
 
+/// `orders` に、まだ入っていない `changed` の注文を足して、受けた時刻の新しい順に並べる。
+fn with_changed(mut orders: Vec<Order>, changed: Vec<Order>) -> Vec<Order> {
+    let mut known: HashSet<String> = orders.iter().map(|order| order.id.clone()).collect();
+    orders.extend(
+        changed
+            .into_iter()
+            .filter(|order| known.insert(order.id.clone())),
+    );
+    orders.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    orders
+}
+
 /// `kept` でない注文（この一覧ではもう終わっている、お渡しした注文）は、お渡しのあとで
-/// 足した品目が残っているものだけにする。
-fn without_finished(orders: Vec<OrderResponse>, kept: &[bool]) -> Vec<OrderResponse> {
+/// 足した品目が残っているものだけにする。「出した」の記録を読めなかった（`served_read` が
+/// false）ときは、残っているか分からないので出さない。
+fn without_finished(
+    orders: Vec<OrderResponse>,
+    kept: &[bool],
+    served_read: bool,
+) -> Vec<OrderResponse> {
     orders
         .into_iter()
         .zip(kept)
-        .filter(|(order, kept)| **kept || has_late_items(order))
+        .filter(|(order, kept)| **kept || (served_read && has_late_items(order)))
         .map(|(order, _)| order)
         .collect()
 }
@@ -1207,9 +1237,11 @@ mod tests {
             order
         };
         let orders = || vec![handed_over(&["oi_1"]), handed_over(&[])];
-        let left = without_finished(orders(), &[false, false]);
+        let left = without_finished(orders(), &[false, false], true);
         assert_eq!(left.len(), 1);
         assert!(left[0].served_item_ids.is_empty());
-        assert_eq!(without_finished(orders(), &[true, true]).len(), 2);
+        assert_eq!(without_finished(orders(), &[true, true], true).len(), 2);
+        // 「出した」の記録を読めないと、全部が残っているように見える。終わった注文は出さない。
+        assert!(without_finished(orders(), &[false, false], false).is_empty());
     }
 }

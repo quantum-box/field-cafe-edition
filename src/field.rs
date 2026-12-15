@@ -379,6 +379,34 @@ impl FieldClient {
         Ok(orders)
     }
 
+    /// `since` 以降に変わった注文を、受けた日に関係なく全部読む。何日も前の注文に今日足した
+    /// 品目は、新しい順の一覧では届かないので、これで拾う。
+    pub async fn list_orders_changed_since(
+        &self,
+        credentials: FieldCredentials<'_>,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<Order>, FieldError> {
+        let since = since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let mut orders = Vec::new();
+        for offset in (0..1_000).step_by(100) {
+            let page: StoreKitList<Order> = self
+                .request(
+                    Method::GET,
+                    &format!("{ORDERS_PATH}?limit=100&offset={offset}&updated_after={since}"),
+                    credentials,
+                    None,
+                )
+                .await?;
+            let done = page.items.len() < 100;
+            orders.extend(page.items);
+            if done {
+                return Ok(orders);
+            }
+        }
+        tracing::warn!(%since, "more than 1,000 orders changed; the rest are left out of the list");
+        Ok(orders)
+    }
+
     /// メニューに公開していない商品を、カートで使う ID（`pd_…`）にする。
     pub async fn prepare_counter_product(
         &self,

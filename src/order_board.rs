@@ -180,12 +180,12 @@ struct FieldPositions {
 }
 
 /// 注文ごとに、Field に記録した段階を付ける。読めなくても注文ボードは止めない
-/// （段階は状態から決まる）。
+/// （段階は状態から決まる）。全部読めたら true。
 pub(crate) async fn attach_positions(
     state: &AppState,
     credentials: FieldCredentials<'_>,
     orders: &mut [OrderResponse],
-) {
+) -> bool {
     // お渡し済みの注文にも、出した品目と客数を付ける（今日の一覧に残るため）。
     for orders in orders.chunks_mut(POSITIONS_PER_READ) {
         let ids: Vec<&str> = orders
@@ -202,7 +202,7 @@ pub(crate) async fn attach_positions(
             .request::<FieldPositions>(Method::GET, &path, credentials, None)
             .await
         else {
-            return;
+            return false;
         };
         for order in orders.iter_mut() {
             order.board_stage_id = found.positions.get(&order.order_id).cloned();
@@ -214,6 +214,7 @@ pub(crate) async fn attach_positions(
             order.guest_count = found.guests.get(&order.order_id).copied();
         }
     }
+    true
 }
 
 #[cfg(test)]
