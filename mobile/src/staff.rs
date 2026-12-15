@@ -2649,6 +2649,14 @@ impl Board {
         self.edit_target.with(|target| target.handed_over) && self.edit_cancels()
     }
 
+    /// 追加注文を送ったが、届いたか分からないままか。送り直すと注文が 2 つできるかも
+    /// しれないので、このダイアログからはもう送らせず、注文ボードで確かめてもらう。
+    fn follow_up_unsettled(self) -> bool {
+        self.edit_target.with(|target| target.paid)
+            && self.edit_pending.with(Option::is_some)
+            && !self.edit_busy.get()
+    }
+
     /// 進行中の注文を読み直す。
     fn reload(self) {
         let Board {
@@ -3244,27 +3252,45 @@ impl Board {
         ) else {
             return;
         };
-        if edit_busy.get_untracked() || !self.edit_changed() || self.edit_empties_handed_over() {
+        if edit_busy.get_untracked()
+            || !self.edit_changed()
+            || self.edit_empties_handed_over()
+            || self.follow_up_unsettled()
+        {
             return;
         }
         let target = self.edit_target.get_untracked();
         if target.paid {
             let body = follow_up_body(&session_id(), &target, &edit_lines.get_untracked());
+            edit_pending.set(Some(body.clone()));
             edit_busy.set(true);
             edit_error.set(String::new());
             spawn_owned_by(owner, async move {
                 let result = authed(token, move |access| {
-                    api::place_order(access, &current, &body)
+                    api::place_follow_up(access, &current, &body)
                 })
                 .await;
                 edit_busy.set(false);
                 match result {
-                    Ok(_) => {
+                    Ok(Ok(_)) => {
+                        edit_pending.set(None);
                         editing.set(None);
                         self.reload();
                     }
                     // 失敗したらダイアログは開いたままにして、そこにエラーを出す。
-                    Err(message) => edit_error.set(message),
+                    Ok(Err(failure)) => {
+                        // 断られたと確定したときだけ、直して送れるように戻す。
+                        if !failure.uncertain {
+                            edit_pending.set(None);
+                        }
+                        edit_error.set(failure.message);
+                        self.reload();
+                    }
+                    // トークンを取り直せなかった。Field には届いていない。
+                    Err(message) => {
+                        edit_pending.set(None);
+                        edit_error.set(message);
+                    }
                 }
             });
             return;
@@ -4611,6 +4637,7 @@ fn amend_dialog(board: Board) -> Element {
     on_cleanup(move || board.close_edit());
     let edit_changed = computed(move || board.edit_changed());
     let edit_cancels = computed(move || board.edit_cancels());
+    let follow_up_unsettled = computed(move || board.follow_up_unsettled());
     let Board {
         edit_choosing,
         edit_loading_choices,
@@ -4800,7 +4827,10 @@ fn amend_dialog(board: Board) -> Element {
                         Show(when: move || !edit_error.get().is_empty()) {
                             ErrorNotice(message: computed(move || edit_error.get()))
                         }
-                        Show(when: move || edit_pending.with(Option::is_some) && !edit_busy.get()) {
+                        Show(when: move || follow_up_unsettled.get()) {
+                            Notice(message: "送れたか分かりません。閉じて、進行中にこのテーブルの新しい注文があれば送れています。無ければ、もう一度足してください。")
+                        }
+                        Show(when: move || edit_pending.with(Option::is_some) && !edit_busy.get() && !paid.get()) {
                             Notice(message: "訂正できたか分かりません。同じ内容で再送するか、閉じて注文を確かめてください。")
                         }
                         View(
@@ -4825,7 +4855,10 @@ fn amend_dialog(board: Board) -> Element {
                             View(
                                 style: computed(move || {
                                     let cancels = edit_cancels.get() && !empties_handed_over.get();
-                                    let enabled = edit_changed.get() && !edit_busy.get() && !empties_handed_over.get();
+                                    let enabled = edit_changed.get()
+                                        && !edit_busy.get()
+                                        && !empties_handed_over.get()
+                                        && !follow_up_unsettled.get();
                                     button_style(if cancels { RED } else { TINT }, enabled)
                                         .flex_grow(1.0)
                                         .flex_basis(px(0))
@@ -4836,10 +4869,10 @@ fn amend_dialog(board: Board) -> Element {
                                     value: computed(move || {
                                         if edit_busy.get() {
                                             "送信中…"
-                                        } else if edit_pending.with(Option::is_some) {
-                                            "同じ内容で再送"
                                         } else if paid.get() {
                                             "追加注文を送る"
+                                        } else if edit_pending.with(Option::is_some) {
+                                            "同じ内容で再送"
                                         } else if edit_cancels.get() && !empties_handed_over.get() {
                                             "注文を取り消す"
                                         } else {

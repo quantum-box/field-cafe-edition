@@ -596,21 +596,30 @@ pub async fn list_orders(
     // A delta read must carry closed orders so the caller can drop them.
     let include_closed = updated_after.is_some() || query.scope.as_deref() == Some("all");
     // お渡しした注文は、あとから足した品目が残っているかを「出した」の記録で見てから外す。
-    let mut orders: Vec<OrderResponse> = orders
+    let (mut orders, kept): (Vec<OrderResponse>, Vec<bool>) = orders
         .into_iter()
-        .filter(|order| {
-            include_closed
+        .filter_map(|order| {
+            let kept = include_closed
                 || !is_closed(&order.status)
-                || order.status == "picked_up"
-                || (today && stays_on_todays_list(order, today_start))
+                || (today && stays_on_todays_list(&order, today_start));
+            (kept || order.status == "picked_up").then(|| (into_order_response(order), kept))
         })
-        .map(into_order_response)
-        .collect();
+        .unzip();
     crate::order_board::attach_positions(&state, credentials.as_field(), &mut orders).await;
-    if !include_closed && !today {
-        orders.retain(|order| !is_closed(&order.status) || has_late_items(order));
-    }
-    Ok(Json(OrderListResponse { orders }))
+    Ok(Json(OrderListResponse {
+        orders: without_finished(orders, &kept),
+    }))
+}
+
+/// `kept` でない注文（この一覧ではもう終わっている、お渡しした注文）は、お渡しのあとで
+/// 足した品目が残っているものだけにする。
+fn without_finished(orders: Vec<OrderResponse>, kept: &[bool]) -> Vec<OrderResponse> {
+    orders
+        .into_iter()
+        .zip(kept)
+        .filter(|(order, kept)| **kept || has_late_items(order))
+        .map(|(order, _)| order)
+        .collect()
 }
 
 /// 今日（日本時間）の始まり。
@@ -1175,5 +1184,32 @@ mod tests {
         assert!(has_late_items(&order));
         order.status = "cancelled".to_owned();
         assert!(!has_late_items(&order));
+    }
+
+    /// 昨日お渡しした注文も、足した品目が残っている間だけ今日の一覧に出る。
+    #[test]
+    fn finished_orders_stay_only_while_an_added_item_is_left() {
+        let handed_over = |served: &[&str]| {
+            let mut order = field_order(None, None, None);
+            order.status = "picked_up".to_owned();
+            order.items = vec![OrderItem {
+                id: "oi_1".to_owned(),
+                product_id: "pd_latte".to_owned(),
+                product_name: "カフェラテ".to_owned(),
+                quantity: 1,
+                subtotal_nanodollar: 560_000_000,
+                variant_name: None,
+                options: Vec::new(),
+                note: None,
+            }];
+            let mut order = into_order_response(order);
+            order.served_item_ids = served.iter().map(|id| (*id).to_owned()).collect();
+            order
+        };
+        let orders = || vec![handed_over(&["oi_1"]), handed_over(&[])];
+        let left = without_finished(orders(), &[false, false]);
+        assert_eq!(left.len(), 1);
+        assert!(left[0].served_item_ids.is_empty());
+        assert_eq!(without_finished(orders(), &[true, true]).len(), 2);
     }
 }
