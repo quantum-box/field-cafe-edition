@@ -1141,6 +1141,112 @@ async fn the_counter_queue_hides_orders_it_has_finished() {
     assert_eq!(all["orders"].as_array().expect("orders").len(), 2);
 }
 
+/// 新しい順の 1 ページ目が昨日までの注文で埋まり、それより前の注文は「変わった注文」の
+/// 読み取りにだけ出てくる Field。`positions_ok` が false なら「出した」の記録を返さない。
+async fn start_busy_field_stub(positions_ok: bool) -> SocketAddr {
+    let order = |id: &str, status: &str, days_ago: i64, items: &[&str]| {
+        let mut order = order_json(status);
+        let at = chrono::Utc::now() - chrono::Duration::days(days_ago);
+        order["id"] = json!(id);
+        order["created_at"] = json!(at.to_rfc3339());
+        let line = order["items"][0].clone();
+        order["items"] = items
+            .iter()
+            .map(|item| {
+                let mut line = line.clone();
+                line["id"] = json!(item);
+                line
+            })
+            .collect();
+        order
+    };
+    let newest: Vec<Value> = (0..100)
+        .map(|index| order(&format!("co_y{index}"), "picked_up", 2, &["oi_1"]))
+        .collect();
+    let changed = vec![
+        order("co_added", "picked_up", 9, &["oi_1", "oi_added"]),
+        order("co_paid", "picked_up", 8, &["oi_1"]),
+        order("co_cancelled", "cancelled", 8, &["oi_1"]),
+        order("co_waiting", "ready", 7, &["oi_1"]),
+        // 新しい順の一覧にもある注文は、1 回だけ出す。
+        newest[0].clone(),
+    ];
+    let router = Router::new()
+        .route(
+            "/v1/storekit/orders",
+            get(
+                move |Query(query): Query<HashMap<String, String>>| async move {
+                    let items = match query.get("updated_after") {
+                        Some(since) => {
+                            let since = chrono::DateTime::parse_from_rfc3339(since)
+                                .expect("Field reads the bound as RFC 3339");
+                            let age = chrono::Utc::now() - since.to_utc();
+                            assert!(
+                                age >= chrono::Duration::days(1) && age < chrono::Duration::days(3)
+                            );
+                            changed
+                        }
+                        None => newest,
+                    };
+                    Json(json!({ "items": items, "limit": 100, "offset": 0, "has_more": true }))
+                },
+            ),
+        )
+        .route(
+            "/v1/storekit/order-board/positions",
+            get(
+                move |Query(query): Query<HashMap<String, String>>| async move {
+                    let served: HashMap<&str, [&str; 1]> = query["orderIds"]
+                        .split(',')
+                        .map(|id| (id, ["oi_1"]))
+                        .collect();
+                    let status = if positions_ok {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    };
+                    (status, Json(json!({ "positions": {}, "served": served })))
+                },
+            ),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+    let address = listener.local_addr().expect("the port should be readable");
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.expect("stub served");
+    });
+    address
+}
+
+/// 何日も前にお渡しした注文でも、足した品目が残っていれば一覧に出る。
+#[tokio::test]
+async fn an_old_order_with_an_added_item_comes_back_to_the_board() {
+    let ids = |body: &Value| -> Vec<String> {
+        body["orders"]
+            .as_array()
+            .expect("orders")
+            .iter()
+            .map(|order| order["orderId"].as_str().expect("an id").to_owned())
+            .collect()
+    };
+    let field = start_busy_field_stub(true).await;
+    for path in ["/v1/orders?scope=today", "/v1/orders"] {
+        let (status, body) = call(field, "GET", path, None).await;
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(ids(&body), ["co_waiting", "co_added"], "{path}");
+        assert_eq!(
+            body["orders"][1]["servedItemIds"],
+            json!(["oi_1"]),
+            "{path}"
+        );
+    }
+
+    // 「出した」の記録を読めないときに、終わった注文を並べない。
+    let field = start_busy_field_stub(false).await;
+    let (status, body) = call(field, "GET", "/v1/orders?scope=today", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(&body), ["co_waiting"]);
+}
+
 #[tokio::test]
 async fn marking_an_order_ready_calls_the_field_lifecycle_route() {
     let (field, mut seen) = start_field_stub().await;
