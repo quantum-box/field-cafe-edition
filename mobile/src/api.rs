@@ -686,9 +686,26 @@ pub fn amend_order(
         Some(&tenant.id),
     )
     .send_json(body.clone());
+    settle(response)
+}
+
+/// 会計済みの注文に足した品目を、新しい注文として出す（POST /v1/orders）。
+/// 注文は送るたびに新しくできるので、成立したか分からない失敗は送り直さない。
+pub fn place_follow_up(
+    token: &str,
+    tenant: &Tenant,
+    body: &Value,
+) -> Result<Result<Value, AmendFailure>, String> {
+    settle(cafe_request("POST", "/v1/orders", token, Some(&tenant.id)).send_json(body.clone()))
+}
+
+/// 応答を、成立・断られた・成立したか分からない、に分ける。
+fn settle(
+    response: Result<ureq::Response, ureq::Error>,
+) -> Result<Result<Value, AmendFailure>, String> {
     match response {
         Ok(response) => Ok(response.into_json().map_err(|e| AmendFailure {
-            // 応答が読めないだけで、訂正は成立しているかもしれない。
+            // 応答が読めないだけで、成立しているかもしれない。
             message: format!("応答を読めません: {e}"),
             uncertain: true,
         })),
@@ -1014,5 +1031,10 @@ mod amend_tests {
         assert!(!outcome_is_uncertain(&status(409)));
         assert!(!outcome_is_uncertain(&status(400)));
         assert!(outcome_is_uncertain(&status(502)));
+        // 成立したあとに応答だけ壊れることがある。断られたことにして送り直させない。
+        let garbled = ureq::Response::new(200, "OK", "<html>").unwrap();
+        assert!(settle(Ok(garbled)).unwrap().unwrap_err().uncertain);
+        assert!(!settle(Err(status(409))).unwrap().unwrap_err().uncertain);
+        assert_eq!(settle(Err(status(401))), Err(EXPIRED.into()));
     }
 }

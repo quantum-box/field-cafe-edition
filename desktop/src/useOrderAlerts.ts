@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Order } from './api'
+import { hasLateItems } from './queuePolling'
 
 export function useOrderAlerts(
   tenantId: string | undefined,
@@ -17,7 +18,10 @@ export function useOrderAlerts(
   }, [tenantId])
   useEffect(() => {
     if (!loaded) return
-    const ids = new Set(orders.map((order) => order.orderId))
+    // 調理中の注文にも品目を足せるので、足された品目も新しい注文と同じように知らせる。
+    const itemKeys = (order: Order) =>
+      order.items.flatMap((item) => (item.itemId ? [`${order.orderId}/${item.itemId}`] : []))
+    const ids = new Set(orders.flatMap((order) => [order.orderId, ...itemKeys(order)]))
     if (seen.current === null) {
       seen.current = ids
       return
@@ -25,9 +29,19 @@ export function useOrderAlerts(
     const fresh = orders.filter(
       (order) => !seen.current!.has(order.orderId) && order.status === 'placed',
     )
+    // お渡しした注文は一覧に無いので、品目が足されて戻ってきたときに初めて見ることがある。
+    const added = orders.filter((order) =>
+      seen.current!.has(order.orderId)
+        ? itemKeys(order).some((key) => !seen.current!.has(key))
+        : hasLateItems(order),
+    )
     for (const id of ids) seen.current.add(id)
-    if (!fresh.length) return
-    setMessage(`新しい注文が${fresh.length}件入りました`)
+    if (!fresh.length && !added.length) return
+    setMessage(
+      fresh.length
+        ? `新しい注文が${fresh.length}件入りました`
+        : `${added.length}件の注文に品目が追加されました`,
+    )
     if (enabled && audio.current?.state === 'running') {
       const context = audio.current
       const oscillator = context.createOscillator()

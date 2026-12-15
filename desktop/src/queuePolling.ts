@@ -9,8 +9,19 @@ import type { Order } from './api'
 
 export type QueueScope = 'open' | 'all'
 
-export function isClosed(status: string): boolean {
-  return status === 'picked_up' || status === 'delivered' || status === 'cancelled'
+/**
+ * お渡しのあとで足した品目を、まだ出していない注文か。お渡しのときにあった品目は、Field が
+ * すべて「出した」として返す。だから、残る品目はあとから足したもの。
+ */
+export function hasLateItems(order: Pick<Order, 'status' | 'items' | 'servedItemIds'>): boolean {
+  return (
+    order.status === 'picked_up' &&
+    order.items.some((item) => item.itemId && !order.servedItemIds?.includes(item.itemId))
+  )
+}
+
+export function isClosed(order: Pick<Order, 'status' | 'items' | 'servedItemIds'>): boolean {
+  return ['picked_up', 'delivered', 'cancelled'].includes(order.status) && !hasLateItems(order)
 }
 
 /**
@@ -36,7 +47,7 @@ export function mergeOrderChanges(current: Order[], changes: Order[], scope: Que
   if (changes.length === 0) return current
   const byId = new Map(current.map((order) => [order.orderId, order]))
   for (const change of changes) {
-    if (scope === 'open' && isClosed(change.status)) byId.delete(change.orderId)
+    if (scope === 'open' && isClosed(change)) byId.delete(change.orderId)
     else byId.set(change.orderId, change)
   }
   return [...byId.values()].sort((left, right) => right.placedAt.localeCompare(left.placedAt))

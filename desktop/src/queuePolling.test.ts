@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { Order } from './api'
-import { mergeOrderChanges, nextCursor } from './queuePolling'
+import { isClosed, mergeOrderChanges, nextCursor } from './queuePolling'
 
 function order(orderId: string, status: string, placedAt: string, updatedAt = placedAt): Order {
   return {
@@ -49,6 +49,19 @@ describe('polling the queue for changes', () => {
       ['co_c', 'placed'],
       ['co_a', 'ready'],
     ])
+  })
+
+  test('items added after handover bring the order back until they are served', () => {
+    const items = ['oi_1', 'oi_2'].map((itemId) => ({ itemId, productId: itemId, name: itemId, variantName: null, quantity: 1, amount: 500, options: [], note: null }))
+    const handedOver = (servedItemIds: string[]) => ({
+      ...order('co_a', 'picked_up', '2026-09-04T01:00:00Z'),
+      items,
+      servedItemIds,
+    })
+
+    expect(isClosed(handedOver(['oi_1']))).toBe(false)
+    expect(isClosed(handedOver(['oi_1', 'oi_2']))).toBe(true)
+    expect(mergeOrderChanges([], [handedOver(['oi_1'])], 'open')).toHaveLength(1)
   })
 
   test('the full view keeps finished orders and the same row twice is harmless', () => {

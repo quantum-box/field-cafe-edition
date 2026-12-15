@@ -267,7 +267,7 @@ export default function CounterOrderEditor({
             disabled={
               locked ||
               order.paymentStatus !== 'unpaid' ||
-              !['placed', 'confirmed'].includes(order.status)
+              !['placed', 'confirmed', 'preparing', 'ready', 'picked_up'].includes(order.status)
             }
             onClick={() => void send('amend')}
           >

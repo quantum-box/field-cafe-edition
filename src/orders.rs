@@ -595,17 +595,31 @@ pub async fn list_orders(
 
     // A delta read must carry closed orders so the caller can drop them.
     let include_closed = updated_after.is_some() || query.scope.as_deref() == Some("all");
-    let mut orders: Vec<OrderResponse> = orders
+    // お渡しした注文は、あとから足した品目が残っているかを「出した」の記録で見てから外す。
+    let (mut orders, kept): (Vec<OrderResponse>, Vec<bool>) = orders
         .into_iter()
-        .filter(|order| {
-            include_closed
+        .filter_map(|order| {
+            let kept = include_closed
                 || !is_closed(&order.status)
-                || (today && stays_on_todays_list(order, today_start))
+                || (today && stays_on_todays_list(&order, today_start));
+            (kept || order.status == "picked_up").then(|| (into_order_response(order), kept))
         })
-        .map(into_order_response)
-        .collect();
+        .unzip();
     crate::order_board::attach_positions(&state, credentials.as_field(), &mut orders).await;
-    Ok(Json(OrderListResponse { orders }))
+    Ok(Json(OrderListResponse {
+        orders: without_finished(orders, &kept),
+    }))
+}
+
+/// `kept` でない注文（この一覧ではもう終わっている、お渡しした注文）は、お渡しのあとで
+/// 足した品目が残っているものだけにする。
+fn without_finished(orders: Vec<OrderResponse>, kept: &[bool]) -> Vec<OrderResponse> {
+    orders
+        .into_iter()
+        .zip(kept)
+        .filter(|(order, kept)| **kept || has_late_items(order))
+        .map(|(order, _)| order)
+        .collect()
 }
 
 /// 今日（日本時間）の始まり。
@@ -714,6 +728,16 @@ pub(crate) fn is_closed(status: &str) -> bool {
     CLOSED_STATUSES.contains(&status)
 }
 
+/// お渡しのあとで足した品目を、まだ出していない注文か。お渡しのときにあった品目は、Field が
+/// すべて「出した」として返す。だから、残る品目はあとから足したもの。
+fn has_late_items(order: &OrderResponse) -> bool {
+    order.status == "picked_up"
+        && order
+            .items
+            .iter()
+            .any(|item| !order.served_item_ids.contains(&item.item_id))
+}
+
 /// Reads the detail this app writes, and the one it used to write.
 ///
 /// Until 2026-09-05 Field had no table column, so both the route and the seat
@@ -780,6 +804,13 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
             );
             format!("SK-{}", &digest[..16])
         });
+    // お渡しした注文の品目は、すべて出している。あとから足した品目があるかは、Field の記録を
+    // 読めたときだけ分かる（`attach_positions`）。
+    let served_item_ids = if order.status == "picked_up" {
+        order.items.iter().map(|item| item.id.clone()).collect()
+    } else {
+        Vec::new()
+    };
     OrderResponse {
         order_id: order.id,
         order_number,
@@ -813,7 +844,7 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
             })
             .collect(),
         board_stage_id: None,
-        served_item_ids: Vec::new(),
+        served_item_ids,
         guest_count: None,
     }
 }
@@ -1122,5 +1153,63 @@ mod tests {
         assert!(!is_closed("ready"));
         assert!(is_closed("picked_up"));
         assert!(is_closed("cancelled"));
+    }
+
+    #[test]
+    fn items_added_after_handover_keep_the_order_in_the_open_queue() {
+        let mut handed_over = field_order(None, None, None);
+        handed_over.status = "picked_up".to_owned();
+        handed_over.items = ["oi_1", "oi_2"]
+            .map(|id| OrderItem {
+                id: id.to_owned(),
+                product_id: "pd_latte".to_owned(),
+                product_name: "カフェラテ".to_owned(),
+                quantity: 1,
+                subtotal_nanodollar: 560_000_000,
+                variant_name: None,
+                options: Vec::new(),
+                note: None,
+            })
+            .into();
+        // Field の記録を読む前は、お渡しした注文に残りがあるとは見せない。
+        let mut order = into_order_response(handed_over);
+        assert!(!has_late_items(&order));
+
+        order.served_item_ids = vec!["oi_1".to_owned()];
+        assert!(has_late_items(&order));
+        order.served_item_ids.push("oi_2".to_owned());
+        assert!(!has_late_items(&order));
+        // お渡しした品目を消して、足した品目だけになった注文も残す。
+        order.served_item_ids = vec!["oi_removed".to_owned()];
+        assert!(has_late_items(&order));
+        order.status = "cancelled".to_owned();
+        assert!(!has_late_items(&order));
+    }
+
+    /// 昨日お渡しした注文も、足した品目が残っている間だけ今日の一覧に出る。
+    #[test]
+    fn finished_orders_stay_only_while_an_added_item_is_left() {
+        let handed_over = |served: &[&str]| {
+            let mut order = field_order(None, None, None);
+            order.status = "picked_up".to_owned();
+            order.items = vec![OrderItem {
+                id: "oi_1".to_owned(),
+                product_id: "pd_latte".to_owned(),
+                product_name: "カフェラテ".to_owned(),
+                quantity: 1,
+                subtotal_nanodollar: 560_000_000,
+                variant_name: None,
+                options: Vec::new(),
+                note: None,
+            }];
+            let mut order = into_order_response(order);
+            order.served_item_ids = served.iter().map(|id| (*id).to_owned()).collect();
+            order
+        };
+        let orders = || vec![handed_over(&["oi_1"]), handed_over(&[])];
+        let left = without_finished(orders(), &[false, false]);
+        assert_eq!(left.len(), 1);
+        assert!(left[0].served_item_ids.is_empty());
+        assert_eq!(without_finished(orders(), &[true, true]).len(), 2);
     }
 }
