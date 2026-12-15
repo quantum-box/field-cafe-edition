@@ -2303,6 +2303,7 @@ fn placed_time(order: &Value) -> String {
 
 /// 前に読んだときには無かった、まだ誰も確認していない注文（`placed`）と、前からある注文に
 /// 品目が足された注文の数。調理中の注文にも足せるので、足された分に気づけるよう鳴らす。
+/// 昨日お渡しした注文は一覧に無いので、足されて戻ってきたときに初めて見る。それも数える。
 /// 読んだ注文と品目は `seen` に覚える。
 fn count_fresh(seen: &mut HashSet<String>, orders: &[Value]) -> usize {
     let mut fresh = 0;
@@ -2315,7 +2316,12 @@ fn count_fresh(seen: &mut HashSet<String>, orders: &[Value]) -> usize {
                 new_items |= seen.insert(format!("{id}/{item_id}"));
             }
         }
-        if (first_time && order["status"] == "placed") || (!first_time && new_items) {
+        let counts = if first_time {
+            order["status"] == "placed" || has_late_items(order)
+        } else {
+            new_items
+        };
+        if counts {
             fresh += 1;
         }
     }
@@ -5763,6 +5769,18 @@ mod tests {
         assert_eq!(count_fresh(&mut seen, &next), 2);
         // 一覧から消えたあとに同じ番号が戻ってきても、もう数えない。
         assert_eq!(count_fresh(&mut seen, &[order("c", "placed")]), 0);
+        // お渡ししたあとに足されて戻ってきた注文は、初めて見たものでも数える。
+        let handed_over = |id: &str, served: &[&str]| {
+            json!({
+                "orderId": id, "status": "picked_up", "servedItemIds": served,
+                "items": [{ "itemId": "latte" }, { "itemId": "cake" }],
+            })
+        };
+        let next = [
+            handed_over("f", &["latte", "cake"]),
+            handed_over("g", &["latte"]),
+        ];
+        assert_eq!(count_fresh(&mut seen, &next), 1);
     }
 
     #[test]

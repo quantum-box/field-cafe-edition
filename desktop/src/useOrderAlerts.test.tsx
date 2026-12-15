@@ -27,6 +27,23 @@ it('announces items added to an order already on the board once', () => {
   view.rerender({ orders: [order('latte', 'cake')] })
   expect(view.result.current.message).toBe('1件の注文に品目が追加されました')
 })
+it('announces a handed-over order that comes back with an item still to be made', () => {
+  const handedOver = (orderId: string, servedItemIds: string[]) =>
+    ({
+      orderId,
+      status: 'picked_up',
+      servedItemIds,
+      items: [{ itemId: 'latte' }, { itemId: 'cake' }],
+    }) as unknown as Order
+  const view = renderHook(
+    ({ orders }) => useOrderAlerts('tenant', orders, true),
+    { initialProps: { orders: [] as Order[] } },
+  )
+  view.rerender({ orders: [handedOver('done', ['latte', 'cake'])] })
+  expect(view.result.current.message).toBe('')
+  view.rerender({ orders: [handedOver('done', ['latte', 'cake']), handedOver('late', ['latte'])] })
+  expect(view.result.current.message).toBe('1件の注文に品目が追加されました')
+})
 it('unlocks sound only after a user action', async () => {
   const start = vi.fn(),
     stop = vi.fn(),

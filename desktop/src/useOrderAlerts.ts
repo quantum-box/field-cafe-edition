@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Order } from './api'
+import { hasLateItems } from './queuePolling'
 
 export function useOrderAlerts(
   tenantId: string | undefined,
@@ -28,9 +29,11 @@ export function useOrderAlerts(
     const fresh = orders.filter(
       (order) => !seen.current!.has(order.orderId) && order.status === 'placed',
     )
-    const added = orders.filter(
-      (order) =>
-        seen.current!.has(order.orderId) && itemKeys(order).some((key) => !seen.current!.has(key)),
+    // お渡しした注文は一覧に無いので、品目が足されて戻ってきたときに初めて見ることがある。
+    const added = orders.filter((order) =>
+      seen.current!.has(order.orderId)
+        ? itemKeys(order).some((key) => !seen.current!.has(key))
+        : hasLateItems(order),
     )
     for (const id of ids) seen.current.add(id)
     if (!fresh.length && !added.length) return
