@@ -595,16 +595,21 @@ pub async fn list_orders(
 
     // A delta read must carry closed orders so the caller can drop them.
     let include_closed = updated_after.is_some() || query.scope.as_deref() == Some("all");
+    // お渡しした注文は、あとから足した品目が残っているかを「出した」の記録で見てから外す。
     let mut orders: Vec<OrderResponse> = orders
         .into_iter()
         .filter(|order| {
             include_closed
                 || !is_closed(&order.status)
+                || order.status == "picked_up"
                 || (today && stays_on_todays_list(order, today_start))
         })
         .map(into_order_response)
         .collect();
     crate::order_board::attach_positions(&state, credentials.as_field(), &mut orders).await;
+    if !include_closed && !today {
+        orders.retain(|order| !is_closed(&order.status) || has_late_items(order));
+    }
     Ok(Json(OrderListResponse { orders }))
 }
 
@@ -714,6 +719,16 @@ pub(crate) fn is_closed(status: &str) -> bool {
     CLOSED_STATUSES.contains(&status)
 }
 
+/// お渡しのあとで足した品目を、まだ出していない注文か。お渡しのときにあった品目は、Field が
+/// すべて「出した」として返す。だから、残る品目はあとから足したもの。
+fn has_late_items(order: &OrderResponse) -> bool {
+    order.status == "picked_up"
+        && order
+            .items
+            .iter()
+            .any(|item| !order.served_item_ids.contains(&item.item_id))
+}
+
 /// Reads the detail this app writes, and the one it used to write.
 ///
 /// Until 2026-09-05 Field had no table column, so both the route and the seat
@@ -780,6 +795,13 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
             );
             format!("SK-{}", &digest[..16])
         });
+    // お渡しした注文の品目は、すべて出している。あとから足した品目があるかは、Field の記録を
+    // 読めたときだけ分かる（`attach_positions`）。
+    let served_item_ids = if order.status == "picked_up" {
+        order.items.iter().map(|item| item.id.clone()).collect()
+    } else {
+        Vec::new()
+    };
     OrderResponse {
         order_id: order.id,
         order_number,
@@ -813,7 +835,7 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
             })
             .collect(),
         board_stage_id: None,
-        served_item_ids: Vec::new(),
+        served_item_ids,
         guest_count: None,
     }
 }
@@ -1122,5 +1144,36 @@ mod tests {
         assert!(!is_closed("ready"));
         assert!(is_closed("picked_up"));
         assert!(is_closed("cancelled"));
+    }
+
+    #[test]
+    fn items_added_after_handover_keep_the_order_in_the_open_queue() {
+        let mut handed_over = field_order(None, None, None);
+        handed_over.status = "picked_up".to_owned();
+        handed_over.items = ["oi_1", "oi_2"]
+            .map(|id| OrderItem {
+                id: id.to_owned(),
+                product_id: "pd_latte".to_owned(),
+                product_name: "カフェラテ".to_owned(),
+                quantity: 1,
+                subtotal_nanodollar: 560_000_000,
+                variant_name: None,
+                options: Vec::new(),
+                note: None,
+            })
+            .into();
+        // Field の記録を読む前は、お渡しした注文に残りがあるとは見せない。
+        let mut order = into_order_response(handed_over);
+        assert!(!has_late_items(&order));
+
+        order.served_item_ids = vec!["oi_1".to_owned()];
+        assert!(has_late_items(&order));
+        order.served_item_ids.push("oi_2".to_owned());
+        assert!(!has_late_items(&order));
+        // お渡しした品目を消して、足した品目だけになった注文も残す。
+        order.served_item_ids = vec!["oi_removed".to_owned()];
+        assert!(has_late_items(&order));
+        order.status = "cancelled".to_owned();
+        assert!(!has_late_items(&order));
     }
 }

@@ -4,8 +4,8 @@ import { useOrderAlerts } from './useOrderAlerts'
 import type { Order } from './api'
 afterEach(() => vi.unstubAllGlobals())
 it('ignores the initial backlog and announces new orders only once', () => {
-  const one = { orderId: 'one', status: 'placed' } as Order,
-    two = { orderId: 'two', status: 'placed' } as Order
+  const one = { orderId: 'one', status: 'placed', items: [] as Order['items'] } as Order,
+    two = { orderId: 'two', status: 'placed', items: [] as Order['items'] } as Order
   const view = renderHook(
     ({ orders }) => useOrderAlerts('tenant', orders, true),
     { initialProps: { orders: [one] } },
@@ -15,6 +15,17 @@ it('ignores the initial backlog and announces new orders only once', () => {
   expect(view.result.current.message).toContain('1件')
   view.rerender({ orders: [{ ...two, status: 'preparing' }, one] })
   expect(view.result.current.message).toContain('1件')
+})
+it('announces items added to an order already on the board once', () => {
+  const order = (...itemIds: string[]) =>
+    ({ orderId: 'one', status: 'preparing', items: itemIds.map((itemId) => ({ itemId })) }) as Order
+  const view = renderHook(
+    ({ orders }) => useOrderAlerts('tenant', orders, true),
+    { initialProps: { orders: [order('latte')] } },
+  )
+  expect(view.result.current.message).toBe('')
+  view.rerender({ orders: [order('latte', 'cake')] })
+  expect(view.result.current.message).toBe('1件の注文に品目が追加されました')
 })
 it('unlocks sound only after a user action', async () => {
   const start = vi.fn(),
@@ -44,7 +55,7 @@ it('unlocks sound only after a user action', async () => {
   )
   expect(start).not.toHaveBeenCalled()
   await act(() => view.result.current.toggle())
-  view.rerender({ orders: [{ orderId: 'one', status: 'placed' } as Order] })
+  view.rerender({ orders: [{ orderId: 'one', status: 'placed', items: [] as Order['items'] } as Order] })
   expect(start).toHaveBeenCalledOnce()
   view.unmount()
   expect(close).toHaveBeenCalledOnce()

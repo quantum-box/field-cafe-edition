@@ -41,6 +41,11 @@ it('removes a mistaken line without asking for a reason',async()=>{
  expect(body.reason).not.toBe('')
  expect(body.expectedVersion).toBe(3)
 })
+it.each(['placed','confirmed','preparing','ready','picked_up'])('records a quantity change on an unpaid order at %s',async(status)=>{
+ vi.mocked(getCounterOrder).mockResolvedValue({storeId:'store',version:3,total:300_000_000,refunded:0,paymentStatus:'unpaid',paymentMethod:'in_store',status,items:[{itemId:'a',productId:'coffee',name:'Coffee',quantity:1,unitPrice:300_000_000}]})
+ render(<CounterOrderEditor id="order" onChanged={vi.fn()} onClose={vi.fn()}/>)
+ expect(await screen.findByRole('button',{name:'数量変更を記録'})).toBeEnabled()
+})
 it('shows the store by name and says up front that payments need a reason',async()=>{
  vi.mocked(getCounterOrder).mockResolvedValue({storeId:'sto_main',version:1,total:500_000_000,refunded:0,paymentStatus:'unpaid',paymentMethod:'in_store',status:'placed',items:[]})
  render(<CounterOrderEditor id="order" onChanged={vi.fn()} onClose={vi.fn()}/>)

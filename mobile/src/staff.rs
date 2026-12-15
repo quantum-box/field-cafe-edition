@@ -912,7 +912,7 @@ pub fn history_order_actions(order: Value) -> Element {
                     style: on_card_button_style(),
                     on_tap: move |_| board.open_edit(id.get_untracked(), heading.get_untracked()),
                 ) {
-                    Text(value: "数量の訂正・削除", style: css!(color: hex(LABEL), font_size: px(17)))
+                    Text(value: "注文の修正・追加", style: css!(color: hex(LABEL), font_size: px(17)))
                 }
             }
         }
@@ -2025,12 +2025,25 @@ pub(crate) fn spawn_owned_by(
     }
 }
 
-/// お渡しまで終わったか、取り消した注文。
+/// お渡しまで終わったか、取り消した注文。お渡しのあとで足した品目が残っていれば、
+/// 出し終えるまで進行中に戻す。
 fn is_closed(order: &Value) -> bool {
     matches!(
         order["status"].as_str(),
         Some("picked_up" | "delivered" | "cancelled" | "completed")
-    )
+    ) && !has_late_items(order)
+}
+
+/// お渡しのあとで足した品目を、まだ出していない注文か。お渡しのときにあった品目は、Field が
+/// すべて「出した」として返す。だから、残る品目はあとから足したもの。
+fn has_late_items(order: &Value) -> bool {
+    let served = served_item_ids(order);
+    order["status"] == "picked_up"
+        && order_items(order).any(|item| {
+            item["itemId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && !served.contains(&id))
+        })
 }
 
 /// 進行中の注文だけ。
@@ -2056,13 +2069,15 @@ fn placed_today(order: &Value, today: &str) -> bool {
 }
 
 /// 段階を進めた応答を、一覧の注文に当てる。終わった注文も一覧に残す。応答に入らない
-/// 「出した」と客数は、次に読み直すまで前のものを使う。
+/// 「出した」と客数は、次に読み直すまで前のものを使う。お渡しした注文の応答には、全部の
+/// 品目が「出した」で入っているので、それを使う。
 fn apply_advance(list: &mut [Value], mut order: Value) {
     let Some(shown) = list.iter_mut().find(|o| o["orderId"] == order["orderId"]) else {
         return;
     };
     for key in ["servedItemIds", "guestCount"] {
-        if !shown[key].is_null() {
+        let answered = key == "servedItemIds" && order["status"] == "picked_up";
+        if !shown[key].is_null() && !answered {
             order[key] = shown[key].clone();
         }
     }
@@ -2286,24 +2301,83 @@ fn placed_time(order: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// 前に読んだときには無かった、まだ誰も確認していない注文（`placed`）の数。
-/// 読んだ注文は `seen` に覚える（desktop の useOrderAlerts と同じ数え方）。
+/// 前に読んだときには無かった、まだ誰も確認していない注文（`placed`）と、前からある注文に
+/// 品目が足された注文の数。調理中の注文にも足せるので、足された分に気づけるよう鳴らす。
+/// 読んだ注文と品目は `seen` に覚える。
 fn count_fresh(seen: &mut HashSet<String>, orders: &[Value]) -> usize {
     let mut fresh = 0;
     for order in orders {
         let id = order["orderId"].as_str().unwrap_or_default();
-        if seen.insert(id.to_owned()) && order["status"] == "placed" {
+        let first_time = seen.insert(id.to_owned());
+        let mut new_items = false;
+        for item in order_items(order) {
+            if let Some(item_id) = item["itemId"].as_str() {
+                new_items |= seen.insert(format!("{id}/{item_id}"));
+            }
+        }
+        if (first_time && order["status"] == "placed") || (!first_time && new_items) {
             fresh += 1;
         }
     }
     fresh
 }
 
-/// 数量を訂正できる注文か。Field が受けるのは、未入金で調理を始める前の注文だけ
-/// （desktop の CounterOrderEditor と同じ条件）。
+/// 「注文の修正・追加」を出す注文か。調理中でも、お渡しや会計のあとでも、同じボタンから
+/// 足せるようにする。出さないのは、取り消した注文と、支払いの確認を待っている注文だけ。
 fn can_amend(order: &Value) -> bool {
-    matches!(order["status"].as_str(), Some("placed" | "confirmed"))
-        && order["paymentStatus"] == "unpaid"
+    matches!(
+        order["status"].as_str(),
+        Some("placed" | "confirmed" | "preparing" | "ready" | "picked_up")
+    )
+}
+
+/// 訂正ダイアログで開いている注文の、直し方が変わるところ。
+#[derive(Clone, Debug, Default, PartialEq)]
+struct EditTarget {
+    /// 会計済み。受け取った金額が変わらないよう今の品目は直さず、足した品目を
+    /// 同じテーブルの新しい注文として送る。
+    paid: bool,
+    /// お渡し済み。Field は、お渡しした注文をまるごとは取り消せない。
+    handed_over: bool,
+    table: String,
+    store_id: String,
+}
+
+/// `GET /v1/orders/{id}/counter` から読む。テーブル番号は入っていない。
+fn edit_target(counter: &Value) -> EditTarget {
+    EditTarget {
+        paid: counter["paymentStatus"] != "unpaid",
+        handed_over: counter["status"] == "picked_up",
+        table: String::new(),
+        store_id: counter["storeId"].as_str().unwrap_or_default().to_owned(),
+    }
+}
+
+/// 会計済みの注文に足した品目を、同じテーブルの新しい注文にする本文（`POST /v1/orders`）。
+/// 来店区分と客層は元の注文で数えてあるので付けない。
+fn follow_up_body(session_id: &str, target: &EditTarget, lines: &[AmendLine]) -> Value {
+    let added: Vec<CartLine> = lines
+        .iter()
+        .filter(|line| line.quantity > 0)
+        .filter_map(|line| {
+            Some(CartLine {
+                quantity: line.quantity,
+                ..line.addition.clone()?
+            })
+        })
+        .collect();
+    let mut body = order_body(
+        session_id,
+        &added,
+        &target.table,
+        "",
+        None,
+        &GuestTally::default(),
+    );
+    if !target.store_id.is_empty() {
+        body["storeId"] = json!(target.store_id);
+    }
+    body
 }
 
 /// 訂正ダイアログの 1 行。`original` は読んだときの数量、`quantity` は直したあとの数量。
@@ -2466,6 +2540,7 @@ pub struct Board {
     editing: RwSignal<Option<(String, String)>>,
     edit_lines: RwSignal<Vec<AmendLine>>,
     edit_version: RwSignal<Option<u64>>,
+    edit_target: RwSignal<EditTarget>,
     edit_busy: RwSignal<bool>,
     edit_error: RwSignal<String>,
     /// 送ったが、成立したか分からない訂正の本文。Some の間は数量を変えさせず、
@@ -2530,6 +2605,7 @@ impl Board {
             editing: signal(None),
             edit_lines: signal(Vec::new()),
             edit_version: signal(None),
+            edit_target: signal(EditTarget::default()),
             edit_busy: signal(false),
             edit_error: signal(String::new()),
             edit_pending: signal(None),
@@ -2566,6 +2642,11 @@ impl Board {
     fn edit_cancels(self) -> bool {
         let lines = self.edit_lines.get();
         !lines.is_empty() && lines.iter().all(|line| line.quantity == 0)
+    }
+
+    /// お渡しした注文を全部 0 にしているか。取り消せないので保存させない。
+    fn edit_empties_handed_over(self) -> bool {
+        self.edit_target.with(|target| target.handed_over) && self.edit_cancels()
     }
 
     /// 進行中の注文を読み直す。
@@ -2962,6 +3043,7 @@ impl Board {
         };
         edit_lines.set(Vec::new());
         edit_version.set(None);
+        self.edit_target.set(EditTarget::default());
         edit_pending.set(None);
         edit_error.set(String::new());
         self.edit_picking.set(false);
@@ -2972,7 +3054,16 @@ impl Board {
         spawn_owned_by(owner, async move {
             let id = order_id.clone();
             let result = authed(token, move |access| {
-                api::fetch_counter_order(access, &current, &id)
+                let counter = api::fetch_counter_order(access, &current, &id)?;
+                let mut target = edit_target(&counter);
+                if target.paid {
+                    let details = api::fetch_order_details(access, &current, &id)?;
+                    target.table = details["tableNumber"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                }
+                Ok((counter, target))
             })
             .await;
             // 読んでいる間に閉じたり、別の注文を開いたりしていたら捨てる。
@@ -2980,8 +3071,9 @@ impl Board {
                 return;
             }
             match result {
-                Ok(counter) => match counter["version"].as_u64() {
+                Ok((counter, target)) => match counter["version"].as_u64() {
                     Some(version) => {
+                        self.edit_target.set(target);
                         edit_lines.set(amend_lines(&counter));
                         edit_version.set(Some(version));
                     }
@@ -3116,8 +3208,12 @@ impl Board {
         if edit_busy.get_untracked() || edit_pending.with_untracked(Option::is_some) {
             return;
         }
+        let paid = self.edit_target.with_untracked(|target| target.paid);
         edit_lines.update(|lines| {
-            if let Some(line) = lines.iter_mut().find(|line| line.item_id == item_id) {
+            if let Some(line) = lines
+                .iter_mut()
+                .find(|line| line.item_id == item_id && (!paid || line.addition.is_some()))
+            {
                 line.quantity = if up {
                     (line.quantity + 1).min(MAX_LINE_QUANTITY)
                 } else {
@@ -3148,7 +3244,29 @@ impl Board {
         ) else {
             return;
         };
-        if edit_busy.get_untracked() || !self.edit_changed() {
+        if edit_busy.get_untracked() || !self.edit_changed() || self.edit_empties_handed_over() {
+            return;
+        }
+        let target = self.edit_target.get_untracked();
+        if target.paid {
+            let body = follow_up_body(&session_id(), &target, &edit_lines.get_untracked());
+            edit_busy.set(true);
+            edit_error.set(String::new());
+            spawn_owned_by(owner, async move {
+                let result = authed(token, move |access| {
+                    api::place_order(access, &current, &body)
+                })
+                .await;
+                edit_busy.set(false);
+                match result {
+                    Ok(_) => {
+                        editing.set(None);
+                        self.reload();
+                    }
+                    // 失敗したらダイアログは開いたままにして、そこにエラーを出す。
+                    Err(message) => edit_error.set(message),
+                }
+            });
             return;
         }
         let body = match edit_pending.get_untracked() {
@@ -3360,11 +3478,20 @@ impl Board {
         })
     }
 
-    /// 今の段階の名前。段階にあたらない状態なら、状態の呼び方。
+    /// 今の段階の名前。段階にあたらない状態なら、状態の呼び方。お渡しのあとで足した品目が
+    /// 残っていれば、そう分かるようにする。
     fn stage_label(self, order: &Value) -> String {
-        self.step(order)
+        let label = self
+            .step(order)
             .map(|(_, label, _, _)| label)
-            .unwrap_or_else(|| features::status_label(order["status"].as_str().unwrap_or_default()))
+            .unwrap_or_else(|| {
+                features::status_label(order["status"].as_str().unwrap_or_default())
+            });
+        if has_late_items(order) {
+            format!("{label}・追加あり")
+        } else {
+            label
+        }
     }
 
     fn stage_color(self, order: &Value) -> u32 {
@@ -3437,6 +3564,9 @@ fn order_items_list(board: Board, order: Value, font: f32) -> Element {
         ..
     } = board;
     let can_serve = !is_closed(&order);
+    // お渡しのあとは、足した品目だけにチェックを付ける。お渡しした品目のチェックは外させない
+    // （外すと、足した品目が残っているか分からなくなる）。
+    let handed_over = order["status"] == "picked_up";
     let order_id = signal(order["orderId"].as_str().unwrap_or_default().to_owned());
     let order = order.clone();
     let rows = computed(move || {
@@ -3452,7 +3582,10 @@ fn order_items_list(board: Board, order: Value, font: f32) -> Element {
                 children: move |row: ReadSignal<CardRow>| {
                     let row = row.get_untracked();
                     let served = row.served;
-                    let item_id = row.item_id.clone().filter(|_| can_serve);
+                    let item_id = row
+                        .item_id
+                        .clone()
+                        .filter(|_| can_serve && !(handed_over && served));
                     let has_box = item_id.is_some();
                     let item_for_busy = item_id.clone().unwrap_or_default();
                     let item_id = signal(item_id);
@@ -3725,7 +3858,7 @@ fn order_actions(board: Board, order: Value) -> Element {
                     )
                 }
             }
-            // 入れ間違いを直す。調理を始めたあとと入金後は Field が受けないので出さない。
+            // 入れ間違いを直す・品目を足す。どの段階でも、会計のあとでも同じ場所に出す。
             Show(when: move || amendable) {
                 View(
                     style: on_card_button_style(),
@@ -4223,7 +4356,11 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
 /// 左の一覧のカードの中の 1 件。追加注文は席の番号の代わりに「追加」を出し、上に線を引く。
 #[component]
 fn rail_entry(board: Board, order: Value, added: bool) -> Element {
-    let badge = if added { "追加".to_owned() } else { order_badge(&order) };
+    let badge = if added {
+        "追加".to_owned()
+    } else {
+        order_badge(&order)
+    };
     let meta = format!(
         "#{} · {}{}",
         order["orderNumber"].as_str().unwrap_or_default(),
@@ -4234,8 +4371,11 @@ fn rail_entry(board: Board, order: Value, added: bool) -> Element {
     let memo = rail_memo(&order);
     let has_memo = !memo.is_empty();
     let paid = order["paymentStatus"] == "paid";
-    let lines: Vec<(usize, String, bool)> =
-        lines.into_iter().enumerate().map(|(i, (text, served))| (i, text, served)).collect();
+    let lines: Vec<(usize, String, bool)> = lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, (text, served))| (i, text, served))
+        .collect();
     let for_label = order.clone();
     render! {
         View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(6))) {
@@ -4364,9 +4504,11 @@ pub fn order_detail(board: Board) -> Element {
     // 同じテーブルの追加注文も、元の注文といっしょに出す。
     let shown = computed(move || {
         let id = selected.get()?;
-        table_groups(orders.get())
-            .into_iter()
-            .find(|group| group.iter().any(|o| o["orderId"].as_str() == Some(id.as_str())))
+        table_groups(orders.get()).into_iter().find(|group| {
+            group
+                .iter()
+                .any(|o| o["orderId"].as_str() == Some(id.as_str()))
+        })
     });
     render! {
         View(style: screen_style()) {
@@ -4472,8 +4614,11 @@ fn amend_dialog(board: Board) -> Element {
     let Board {
         edit_choosing,
         edit_loading_choices,
+        edit_target,
         ..
     } = board;
+    let paid = computed(move || edit_target.with(|target| target.paid));
+    let empties_handed_over = computed(move || board.edit_empties_handed_over());
     render! {
         Show(when: move || editing.get().is_some()) {
             View(
@@ -4602,7 +4747,7 @@ fn amend_dialog(board: Board) -> Element {
                                                     )
                                                 }
                                                 View(
-                                                    style: computed(move || stepper_style(quantity.get() > 0)),
+                                                    style: computed(move || stepper_style(quantity.get() > 0 && (added || !paid.get()))),
                                                     on_tap_catch: move |_| board.step_line(id_for_down.get_untracked(), false),
                                                 ) {
                                                     Text(value: "−", style: css!(color: hex(LABEL), font_size: px(20)))
@@ -4618,7 +4763,7 @@ fn amend_dialog(board: Board) -> Element {
                                                     ),
                                                 )
                                                 View(
-                                                    style: computed(move || stepper_style(quantity.get() < MAX_LINE_QUANTITY)),
+                                                    style: computed(move || stepper_style(quantity.get() < MAX_LINE_QUANTITY && (added || !paid.get()))),
                                                     on_tap_catch: move |_| board.step_line(id_for_up.get_untracked(), true),
                                                 ) {
                                                     Text(value: "＋", style: css!(color: hex(LABEL), font_size: px(20)))
@@ -4645,6 +4790,12 @@ fn amend_dialog(board: Board) -> Element {
                                     style: css!(color: hex(TINT), font_size: px(17), font_weight: FontWeight::Numeric(600)),
                                 )
                             }
+                        }
+                        Show(when: move || paid.get()) {
+                            Notice(message: "会計済みの品目は変えられません。足した品目は、同じテーブルの新しい注文として送ります。")
+                        }
+                        Show(when: move || empties_handed_over.get()) {
+                            Notice(message: "お渡しした注文は、まるごとは取り消せません。1 品は残してください。")
                         }
                         Show(when: move || !edit_error.get().is_empty()) {
                             ErrorNotice(message: computed(move || edit_error.get()))
@@ -4673,8 +4824,9 @@ fn amend_dialog(board: Board) -> Element {
                             }
                             View(
                                 style: computed(move || {
-                                    let color = if edit_cancels.get() { RED } else { TINT };
-                                    button_style(color, edit_changed.get() && !edit_busy.get())
+                                    let cancels = edit_cancels.get() && !empties_handed_over.get();
+                                    let enabled = edit_changed.get() && !edit_busy.get() && !empties_handed_over.get();
+                                    button_style(if cancels { RED } else { TINT }, enabled)
                                         .flex_grow(1.0)
                                         .flex_basis(px(0))
                                 }),
@@ -4686,7 +4838,9 @@ fn amend_dialog(board: Board) -> Element {
                                             "送信中…"
                                         } else if edit_pending.with(Option::is_some) {
                                             "同じ内容で再送"
-                                        } else if edit_cancels.get() {
+                                        } else if paid.get() {
+                                            "追加注文を送る"
+                                        } else if edit_cancels.get() && !empties_handed_over.get() {
                                             "注文を取り消す"
                                         } else {
                                             "訂正を保存"
@@ -5063,7 +5217,11 @@ mod tests {
         let ids = |groups: &[Vec<Value>]| -> Vec<Vec<String>> {
             groups
                 .iter()
-                .map(|g| g.iter().map(|o| o["orderId"].as_str().unwrap().to_owned()).collect())
+                .map(|g| {
+                    g.iter()
+                        .map(|o| o["orderId"].as_str().unwrap().to_owned())
+                        .collect()
+                })
                 .collect()
         };
         // 新しい順に並んでいても、カードの中は元の注文が先。
@@ -5575,13 +5733,82 @@ mod tests {
     }
 
     #[test]
-    fn amend_is_offered_only_before_cooking_and_payment() {
+    fn amend_is_offered_at_every_stage_and_after_payment() {
         let order =
             |status: &str, payment: &str| json!({ "status": status, "paymentStatus": payment });
-        assert!(can_amend(&order("placed", "unpaid")));
-        assert!(can_amend(&order("confirmed", "unpaid")));
-        assert!(!can_amend(&order("preparing", "unpaid")));
-        assert!(!can_amend(&order("placed", "paid")));
+        for status in ["placed", "confirmed", "preparing", "ready", "picked_up"] {
+            for payment in ["unpaid", "paid"] {
+                assert!(can_amend(&order(status, payment)), "{status}/{payment}");
+            }
+        }
+        assert!(!can_amend(&order("cancelled", "unpaid")));
+        assert!(!can_amend(&order("pending", "unpaid")));
+    }
+
+    #[test]
+    fn items_added_after_handover_bring_the_order_back_until_served() {
+        let order = |status: &str, served: &[&str]| {
+            json!({
+                "orderId": "o",
+                "status": status,
+                "items": [{ "itemId": "latte" }, { "itemId": "cake" }],
+                "servedItemIds": served,
+            })
+        };
+        assert!(!is_closed(&order("picked_up", &["latte"])));
+        assert!(has_late_items(&order("picked_up", &["latte"])));
+        assert!(is_closed(&order("picked_up", &["latte", "cake"])));
+        assert!(is_closed(&order("cancelled", &["latte"])));
+        assert!(!has_late_items(&order("preparing", &["latte"])));
+        // お渡しした品目を消して、足した品目だけになった注文も進行中に残す。
+        assert!(!is_closed(&order("picked_up", &["removed"])));
+    }
+
+    #[test]
+    fn a_paid_order_keeps_its_lines_and_sends_additions_as_a_new_order() {
+        let counter = json!({
+            "version": 3, "status": "preparing", "paymentStatus": "paid", "storeId": "sto_1",
+            "items": [{ "itemId": "oi_1", "name": "ラテ", "quantity": 2 }],
+        });
+        let mut target = edit_target(&counter);
+        assert!(target.paid && !target.handed_over);
+        target.table = "3".to_owned();
+        let mut lines = amend_lines(&counter);
+        add_amend_line(&mut lines, test_line("cake", 1));
+        add_amend_line(&mut lines, test_line("cake", 1));
+        add_amend_line(&mut lines, test_line("tea", 1));
+        lines[2].quantity = 0;
+        let body = follow_up_body("s", &target, &lines);
+        assert_eq!(body["tableNumber"], "3");
+        assert_eq!(body["fulfillmentMethod"], "dine_in");
+        assert_eq!(body["storeId"], "sto_1");
+        assert_eq!(
+            body["items"],
+            json!([{ "productId": "cake", "quantity": 2 }])
+        );
+        let unpaid = edit_target(&json!({ "status": "picked_up", "paymentStatus": "unpaid" }));
+        assert!(!unpaid.paid && unpaid.handed_over);
+    }
+
+    #[test]
+    fn an_item_added_to_a_known_order_rings_once() {
+        let order = |items: &[&str]| {
+            let items: Vec<Value> = items.iter().map(|id| json!({ "itemId": id })).collect();
+            json!({ "orderId": "a", "status": "preparing", "items": items })
+        };
+        let mut seen = HashSet::new();
+        count_fresh(&mut seen, &[order(&["latte"])]);
+        assert_eq!(count_fresh(&mut seen, &[order(&["latte"])]), 0);
+        assert_eq!(
+            count_fresh(&mut seen, &[order(&["latte", "cake", "tea"])]),
+            1
+        );
+        assert_eq!(
+            count_fresh(&mut seen, &[order(&["latte", "cake", "tea"])]),
+            0
+        );
+        // 品目が減っただけでは鳴らさない。
+        assert_eq!(count_fresh(&mut seen, &[order(&["latte"])]), 0);
     }
 
     #[test]
@@ -5788,15 +6015,22 @@ mod tests {
     fn お渡しまで進めても今日の一覧に残す() {
         let mut list = vec![
             json!({ "orderId": "a", "status": "ready", "servedItemIds": ["oi_1"], "guestCount": 3 }),
-            json!({ "orderId": "b", "status": "placed" }),
+            json!({ "orderId": "b", "status": "placed", "servedItemIds": ["oi_9"] }),
         ];
+        // チェックの付いていない品目があってもお渡しできる。応答では全部が「出した」になる。
+        let items = json!([{ "itemId": "oi_1" }, { "itemId": "oi_2" }]);
         apply_advance(
             &mut list,
-            json!({ "orderId": "a", "status": "picked_up", "servedItemIds": [] }),
+            json!({ "orderId": "a", "status": "picked_up", "items": items, "servedItemIds": ["oi_1", "oi_2"] }),
+        );
+        apply_advance(
+            &mut list,
+            json!({ "orderId": "b", "status": "confirmed", "servedItemIds": [] }),
         );
         assert_eq!(list.len(), 2);
         assert_eq!(list[0]["status"], "picked_up");
-        assert_eq!(list[0]["servedItemIds"], json!(["oi_1"]));
+        assert!(!has_late_items(&list[0]));
+        assert_eq!(list[1]["servedItemIds"], json!(["oi_9"]));
         assert_eq!(list[0]["guestCount"], 3);
         assert_eq!(in_progress(&list).len(), 1);
     }

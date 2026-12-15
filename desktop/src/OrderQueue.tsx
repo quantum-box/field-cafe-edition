@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { advanceBoardStage, advanceOrder, markItemServed, fetchMenu, fetchMenuItems, fetchOrderBoard, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
 import { DEFAULT_BOARD_STAGES, boardStep, groupOrderItems, type BoardStage, type ItemGroup } from './boardStages'
 import { categoryNamesByProduct, groupByCategory, type MenuGroup } from './menuGroups'
-import { isClosed, mergeOrderChanges, nextCursor, type QueueScope } from './queuePolling'
+import { hasLateItems, isClosed, mergeOrderChanges, nextCursor, type QueueScope } from './queuePolling'
 import TableVisitControl from './TableVisitControl'
 import CounterOrderEditor from './CounterOrderEditor'
 import { printOrder } from './orderPrinting'
@@ -75,7 +75,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   for (const group of categories) for (const item of group.items) categoryByProduct[item.id] = group.name
   const selectedCategory = categories.find(group => group.id === category)
   const productIds = selectedCategory ? new Set(selectedCategory.items.map(item => item.id)) : null
-  const displayed = storeOrders.filter(order => !kitchen || ['placed', 'confirmed', 'preparing', 'ready'].includes(order.status)).filter(order => !productIds || order.items.some(item => productIds.has(item.productId)))
+  const displayed = storeOrders.filter(order => !kitchen || ['placed', 'confirmed', 'preparing', 'ready'].includes(order.status) || hasLateItems(order)).filter(order => !productIds || order.items.some(item => productIds.has(item.productId)))
 
   const loadAll = useCallback(
     async (signal?: AbortSignal) => {
@@ -262,7 +262,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
                         {item.note && <small className="queue-line-note">備考: {item.note}</small>}
                       </span>
                       <span>× {item.quantity} · {formatYen(item.amount)}</span>
-                      {item.itemId && !isClosed(order.status) && (
+                      {item.itemId && !isClosed(order) && !(order.status === 'picked_up' && served) && (
                         <button
                           type="button"
                           className="queue-serve"
@@ -291,9 +291,9 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
                     「{next.label}」にする
                   </button>
                 ) : (
-                  <span className="queue-closed">{isClosed(order.status) ? '対応済み' : '支払いの確認待ち'}</span>
+                  <span className="queue-closed">{isClosed(order) ? '対応済み' : order.status === 'picked_up' ? 'お渡しのあとに追加あり' : '支払いの確認待ち'}</span>
                 )}
-                {!isClosed(order.status) && (
+                {!isClosed(order) && order.status !== 'picked_up' && (
                   <button
                     type="button"
                     className="back-button"

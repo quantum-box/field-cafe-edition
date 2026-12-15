@@ -80,6 +80,23 @@ test('offers only the next step of the Field lifecycle', async () => {
   expect(JSON.parse(String(request?.body))).toEqual({ fromStageId: 'preparing' })
 })
 
+test('an item added after handover stays to be served, and the served ones stay put', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ categories: [], items: [], orders: [order({
+    status: 'picked_up',
+    items: [
+      { itemId: 'oi_1', productId: 'pd_latte', name: 'カフェラテ', quantity: 1, amount: 560 },
+      { itemId: 'oi_2', productId: 'pd_cake', name: 'チーズケーキ', quantity: 1, amount: 450 },
+    ],
+    servedItemIds: ['oi_1'],
+  })] }))
+  render(<OrderQueue kitchen />)
+
+  expect(await screen.findByRole('button', { name: 'チーズケーキを出した' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'カフェラテを出していないに戻す' })).not.toBeInTheDocument()
+  expect(screen.getByText('お渡しのあとに追加あり')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '取り消す' })).not.toBeInTheDocument()
+})
+
 test('uses the stages the store chose', async () => {
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
     if (String(input).includes('/v1/order-board')) {
