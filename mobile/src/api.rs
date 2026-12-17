@@ -242,6 +242,188 @@ pub fn refresh(refresh_token: &str) -> Result<Session, String> {
     .map_err(|_| EXPIRED.to_owned())
 }
 
+// ---------------------------------------------------------------- Google・パスキー
+//
+// Cognito のマネージドログインの画面を iOS のサインイン用ブラウザで開き、
+// 認可コード＋PKCE で受け取る（tachyonfield の hosted-sign-in.ts、
+// field-exec-ios の WebSignIn と同じ流れ）。受け取るトークンはパスワードの
+// ときと同じなので、保存と更新もこれまでどおり。
+
+/// マネージドログインのドメイン（Field 本体と同じユーザープール）。
+const AUTH_DOMAIN: &str = "https://auth-pool.n1.tachy.one";
+/// サインインが終わったあとに戻ってくる先。app client の戻り先に登録が要る
+/// （tachyonfield の tachyon.yml、fieldv2-public-pkce）。
+pub const WEB_SIGN_IN_SCHEME: &str = "fieldcafe-staff";
+const WEB_SIGN_IN_REDIRECT: &str = "fieldcafe-staff://auth/callback";
+const WEB_SIGN_IN_SCOPES: &str = "openid email profile aws.cognito.signin.user.admin";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WebMethod {
+    Google,
+    Passkey,
+}
+
+/// ブラウザで開くサインイン 1 回分。`state` と `verifier` は、戻ってきたときの
+/// 照合とトークンの受け取りに使う。
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebSignIn {
+    pub url: String,
+    state: String,
+    verifier: String,
+}
+
+fn random_value(bytes: usize) -> Result<String, String> {
+    use base64::Engine;
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut buffer = vec![0u8; bytes];
+    SystemRandom::new()
+        .fill(&mut buffer)
+        .map_err(|_| "サインインの準備ができませんでした".to_owned())?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buffer))
+}
+
+fn code_challenge(verifier: &str) -> String {
+    use base64::Engine;
+    let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
+}
+
+fn url_encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn url_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+                match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+                    Some(byte) => {
+                        out.push(byte);
+                        i += 2;
+                    }
+                    None => out.push(b'%'),
+                }
+            }
+            byte => out.push(byte),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn web_sign_in_url(method: WebMethod, challenge: &str, state: &str) -> String {
+    let mut parameters = vec![
+        ("client_id", COGNITO_CLIENT_ID),
+        ("code_challenge", challenge),
+        ("code_challenge_method", "S256"),
+        ("lang", "ja"),
+        ("redirect_uri", WEB_SIGN_IN_REDIRECT),
+        ("response_type", "code"),
+        ("scope", WEB_SIGN_IN_SCOPES),
+        ("state", state),
+    ];
+    match method {
+        // Cognito の画面を飛ばして Google へ。複数の Google アカウントから選べるようにする。
+        WebMethod::Google => {
+            parameters.push(("identity_provider", "Google"));
+            parameters.push(("prompt", "select_account"));
+        }
+        // 前のサインインが残っていても、パスキーを使う画面を必ず出す。
+        WebMethod::Passkey => parameters.push(("prompt", "login")),
+    }
+    let query = parameters
+        .iter()
+        .map(|(key, value)| format!("{key}={}", url_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{AUTH_DOMAIN}/oauth2/authorize?{query}")
+}
+
+/// Google またはパスキーでのサインインを始める。返った `url` をブラウザで開く。
+pub fn start_web_sign_in(method: WebMethod) -> Result<WebSignIn, String> {
+    let verifier = random_value(64)?;
+    let state = random_value(32)?;
+    Ok(WebSignIn {
+        url: web_sign_in_url(method, &code_challenge(&verifier), &state),
+        state,
+        verifier,
+    })
+}
+
+const WEB_SIGN_IN_FAILED: &str = "サインインできませんでした。もう一度お試しください。";
+
+/// 戻ってきた URL から認可コードを取り出す。始めたときのものと照合する。
+pub fn code_from_callback(request: &WebSignIn, callback: &str) -> Result<String, String> {
+    let (base, query) = callback.split_once('?').unwrap_or((callback, ""));
+    if base != WEB_SIGN_IN_REDIRECT {
+        return Err(WEB_SIGN_IN_FAILED.into());
+    }
+    let query = query.split('#').next().unwrap_or_default();
+    let item = |name: &str| {
+        query.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (key == name).then(|| url_decode(value))
+        })
+    };
+    if item("state").as_deref() != Some(request.state.as_str()) {
+        return Err(WEB_SIGN_IN_FAILED.into());
+    }
+    if item("error").is_some() {
+        return Err(WEB_SIGN_IN_FAILED.into());
+    }
+    item("code")
+        .filter(|code| !code.is_empty())
+        .ok_or_else(|| WEB_SIGN_IN_FAILED.into())
+}
+
+fn session_from_token_response(value: Value) -> Result<Session, String> {
+    let access_token = value["access_token"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or("サインイン結果にトークンがありません")?;
+    Ok(Session {
+        access_token,
+        refresh_token: value["refresh_token"].as_str().map(str::to_owned),
+    })
+}
+
+fn token_form<'a>(request: &'a WebSignIn, code: &'a str) -> [(&'static str, &'a str); 5] {
+    [
+        ("grant_type", "authorization_code"),
+        ("client_id", COGNITO_CLIENT_ID),
+        ("code", code),
+        ("redirect_uri", WEB_SIGN_IN_REDIRECT),
+        ("code_verifier", request.verifier.as_str()),
+    ]
+}
+
+/// 認可コードをトークンに替えて、サインインを終える。
+pub fn finish_web_sign_in(request: &WebSignIn, code: &str) -> Result<Session, String> {
+    let response = agent()
+        .post(&format!("{AUTH_DOMAIN}/oauth2/token"))
+        .send_form(&token_form(request, code));
+    match response {
+        Ok(response) => {
+            session_from_token_response(response.into_json().map_err(|e| e.to_string())?)
+        }
+        Err(ureq::Error::Status(..)) => Err(WEB_SIGN_IN_FAILED.into()),
+        Err(error) => Err(format!("通信できません: {error}")),
+    }
+}
+
 /// Cognito がトークンやパスワードを受け付けなかったときの文言（`cognito` が返す）。
 const REJECTED: &str = "メールアドレスかパスワードが違います";
 
@@ -1216,6 +1398,89 @@ mod sign_in_tests {
     fn only_digits_are_kept_from_the_code() {
         assert_eq!(code_digits(" 123 456 "), "123456");
         assert_eq!(code_digits("12345678"), "123456");
+    }
+}
+
+#[cfg(test)]
+mod web_sign_in_tests {
+    use super::*;
+
+    fn request() -> WebSignIn {
+        WebSignIn {
+            url: String::new(),
+            state: "state-1".into(),
+            verifier: "verifier-1".into(),
+        }
+    }
+
+    #[test]
+    fn the_challenge_follows_rfc_7636() {
+        assert_eq!(
+            code_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn google_goes_straight_to_google_and_passkey_shows_the_login_page() {
+        let google = web_sign_in_url(WebMethod::Google, "challenge", "state");
+        assert!(google.starts_with("https://auth-pool.n1.tachy.one/oauth2/authorize?"));
+        assert!(google.contains("identity_provider=Google"));
+        assert!(google.contains("prompt=select_account"));
+        assert!(google.contains("redirect_uri=fieldcafe-staff%3A%2F%2Fauth%2Fcallback"));
+        assert!(google.contains("scope=openid%20email%20profile%20aws.cognito.signin.user.admin"));
+        assert!(google.contains("code_challenge_method=S256"));
+        assert!(google.contains(&format!("client_id={COGNITO_CLIENT_ID}")));
+
+        let passkey = web_sign_in_url(WebMethod::Passkey, "challenge", "state");
+        assert!(passkey.contains("prompt=login"));
+        assert!(!passkey.contains("identity_provider"));
+    }
+
+    #[test]
+    fn each_start_uses_a_fresh_state_and_verifier() {
+        let a = start_web_sign_in(WebMethod::Passkey).unwrap();
+        let b = start_web_sign_in(WebMethod::Passkey).unwrap();
+        assert_ne!(a.state, b.state);
+        assert_ne!(a.verifier, b.verifier);
+        assert!(
+            a.url
+                .contains(&format!("code_challenge={}", code_challenge(&a.verifier)))
+        );
+    }
+
+    #[test]
+    fn the_code_is_taken_only_from_the_matching_callback() {
+        let ok = "fieldcafe-staff://auth/callback?code=abc%2D1&state=state-1";
+        assert_eq!(code_from_callback(&request(), ok).unwrap(), "abc-1");
+        for wrong in [
+            "fieldcafe-staff://auth/callback?code=abc&state=other",
+            "fieldcafe-staff://auth/callback?error=access_denied&state=state-1",
+            "fieldcafe-staff://auth/callback?state=state-1",
+            "other://auth/callback?code=abc&state=state-1",
+        ] {
+            assert_eq!(
+                code_from_callback(&request(), wrong),
+                Err(WEB_SIGN_IN_FAILED.into())
+            );
+        }
+    }
+
+    #[test]
+    fn the_code_is_exchanged_with_the_verifier() {
+        let request = request();
+        let form = token_form(&request, "abc");
+        assert!(form.contains(&("grant_type", "authorization_code")));
+        assert!(form.contains(&("code_verifier", "verifier-1")));
+        assert!(form.contains(&("redirect_uri", "fieldcafe-staff://auth/callback")));
+        let session = session_from_token_response(json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "id_token": "id",
+        }))
+        .unwrap();
+        assert_eq!(session.access_token, "access");
+        assert_eq!(session.refresh_token.as_deref(), Some("refresh"));
     }
 }
 

@@ -85,6 +85,12 @@ public final class GlassModule: Module {
                 Events("pick")
             }
             View("field-glass:KeepAwake", FieldKeepAwakeView.self) {}
+            View("field-glass:WebSignIn", FieldWebSignInView.self) {
+                Prop("request") { (view: FieldWebSignInView, value: WhiskerValue) in
+                    view.setRequest(value.asString ?? "")
+                }
+                Events("finish")
+            }
             View("field-glass:Chime", FieldChimeView.self) {
                 Prop("count") { (view: FieldChimeView, value: WhiskerValue) in
                     let count = value.asInt.map { Int($0) } ?? Int(value.asString ?? "") ?? 0

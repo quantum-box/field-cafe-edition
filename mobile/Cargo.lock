@@ -217,6 +217,7 @@ dependencies = [
  "field-glass",
  "futures-channel",
  "futures-util",
+ "ring",
  "security-framework",
  "serde",
  "serde_json",

@@ -40,6 +40,7 @@ pub fn __whisker_element_module_definition() -> whisker::ElementModuleDefinition
             native_sheet_schema::element_provider(),
             native_backdrop_schema::element_provider(),
             native_attach_button_schema::element_provider(),
+            native_web_sign_in_schema::element_provider(),
         ],
     )
 }
@@ -538,5 +539,52 @@ pub fn attach_button(on_pick: Callback<PickedFile>, style: Style) -> Element {
 #[component]
 pub fn attach_button(on_pick: Callback<PickedFile>, style: Style) -> Element {
     let _ = (&on_pick, &style);
+    render! { View() }
+}
+
+/// ブラウザでのサインインが終わったときの知らせ。
+/// `url` は戻ってきた URL（戻り先の scheme で始まる）。取りやめたときは
+/// `error` が "cancelled"、開けなかったときは "failed" になる。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[non_exhaustive]
+pub struct WebSignInResult {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[non_exhaustive]
+pub struct WebSignInEvent {
+    #[serde(default)]
+    pub detail: WebSignInResult,
+}
+
+#[doc(hidden)]
+#[whisker::module_element(name = "field-glass:WebSignIn", measurement = None)]
+pub fn native_web_sign_in(request: Signal<String>, style: Style, on_finish: WebSignInEvent) {}
+
+/// 見えない部品。`request` に `{"id","url","scheme"}` の JSON が入るたびに
+/// （`id` が変わるたびに）、iOS のサインイン用ブラウザ（ASWebAuthenticationSession）で
+/// `url` を開く。`scheme` の URL に戻ってきたら `on_finish` で知らせる。
+/// 空の文字列のあいだは何もしない。iOS 以外は "unsupported" を返す。
+#[cfg(target_os = "ios")]
+#[component]
+pub fn web_sign_in(request: Signal<String>, on_finish: Callback<WebSignInResult>) -> Element {
+    use whisker::css::PositionKind;
+    NativeWebSignIn::builder()
+        .request(request)
+        .style(css!(position: PositionKind::Absolute, width: px(0), height: px(0)))
+        .on_finish(move |e: WebSignInEvent| on_finish.run(e.detail))
+        .build()
+}
+
+#[cfg(not(target_os = "ios"))]
+#[component]
+pub fn web_sign_in(request: Signal<String>, on_finish: Callback<WebSignInResult>) -> Element {
+    let _ = (&request, &on_finish);
     render! { View() }
 }
