@@ -25,7 +25,9 @@ mod storage;
 use agent::AgentScreen;
 use api::Tenant;
 use features::{Feature, MENU};
-use field_glass::{AppearanceObserver, AttachButton, Backdrop, Glass, KeyboardObserver};
+use field_glass::{
+    AppearanceObserver, AttachButton, Backdrop, Glass, KeyboardObserver, WebSignIn, WebSignInResult,
+};
 #[cfg(target_os = "ios")]
 use field_glass::{
     MenuList as SystemMenuList, NavBar as SystemNavBar, RecordList as SystemRecordList,
@@ -370,6 +372,66 @@ fn login(token: RwSignal<Option<String>>) -> Element {
     };
     let asking_code = computed(move || challenge.with(Option::is_some));
 
+    // Google・パスキー：Cognito のサインイン画面をブラウザで開き、戻ってきたら受け取る。
+    // `web_request` に JSON を入れると、見えない部品 WebSignIn が開く。
+    let web = signal(None::<api::WebSignIn>);
+    let web_request = signal(String::new());
+    let web_count = signal(0_u32);
+    let start_web = move |method: api::WebMethod| {
+        if busy.get_untracked() {
+            return;
+        }
+        match api::start_web_sign_in(method) {
+            Ok(request) => {
+                let id = web_count.get_untracked() + 1;
+                web_count.set(id);
+                busy.set(true);
+                error.set(String::new());
+                web_request.set(
+                    serde_json::json!({
+                        "id": id.to_string(),
+                        "url": request.url,
+                        "scheme": api::WEB_SIGN_IN_SCHEME,
+                    })
+                    .to_string(),
+                );
+                web.set(Some(request));
+            }
+            Err(message) => error.set(message),
+        }
+    };
+    let web_finished = move |result: WebSignInResult| {
+        if result.id != web_count.get_untracked().to_string() {
+            return;
+        }
+        let Some(request) = web.get_untracked() else {
+            return;
+        };
+        web.set(None);
+        if !result.error.is_empty() {
+            busy.set(false);
+            // 自分で閉じたときは何も言わない。
+            if result.error != "cancelled" {
+                error.set("サインインの画面を開けませんでした。もう一度お試しください。".into());
+            }
+            return;
+        }
+        match api::code_from_callback(&request, &result.url) {
+            Err(message) => {
+                busy.set(false);
+                error.set(message);
+            }
+            Ok(code) => spawn_local(async move {
+                let result = run_blocking(move || api::finish_web_sign_in(&request, &code)).await;
+                busy.set(false);
+                match result {
+                    Ok(session) => finish(session),
+                    Err(message) => error.set(message),
+                }
+            }),
+        }
+    };
+
     let insets = safe_area_insets();
     let fill = |top: f32| {
         css!(
@@ -397,6 +459,10 @@ fn login(token: RwSignal<Option<String>>) -> Element {
         ) {
             // 画面の上端（時計の裏）まで絵を広げる。
             Backdrop(style: computed(move || fill(-(insets.get().top as f32))))
+            WebSignIn(
+                request: computed(move || web_request.get()),
+                on_finish: move |result: WebSignInResult| web_finished(result),
+            )
             View(
                 style: css!(
                     display: Display::Flex,
@@ -588,6 +654,82 @@ fn login(token: RwSignal<Option<String>>) -> Element {
                     )
                 }
             }
+            // パスワードのフォームの下に「または」で区切って、Google とパスキー（Field 本体と同じ並び）。
+            Show(when: move || !asking_code.get()) {
+                View(
+                    style: css!(
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                        gap: px(12),
+                    ),
+                ) {
+                    View(
+                        style: css!(
+                            display: Display::Flex,
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            gap: px(12),
+                        ),
+                    ) {
+                        View(style: css!(flex_grow: 1.0, height: px(1), background_color: Color::rgba(0, 0, 0, 0.12)))
+                        Text(
+                            value: "または",
+                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)),
+                        )
+                        View(style: css!(flex_grow: 1.0, height: px(1), background_color: Color::rgba(0, 0, 0, 0.12)))
+                    }
+                    WebSignInButton(
+                        label: "Google でサインイン",
+                        busy: busy,
+                        on_tap: move |_| start_web(api::WebMethod::Google),
+                    )
+                    WebSignInButton(
+                        label: "パスキーでサインイン",
+                        busy: busy,
+                        on_tap: move |_| start_web(api::WebMethod::Passkey),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// ガラスの板に文字を載せた、Google・パスキー用の横長のボタン。
+#[component]
+fn web_sign_in_button(label: &'static str, busy: RwSignal<bool>, on_tap: Callback<()>) -> Element {
+    render! {
+        View(
+            style: computed(move || {
+                css!(
+                    position: PositionKind::Relative,
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    height: px(52),
+                    opacity: if busy.get() { 0.5 } else { 1.0 },
+                )
+            }),
+            on_tap: move |_| on_tap.run(()),
+        ) {
+            Glass(
+                corner_radius: 26.0_f32,
+                style: css!(
+                    position: PositionKind::Absolute,
+                    top: px(0),
+                    bottom: px(0),
+                    left: px(0),
+                    right: px(0),
+                ),
+            )
+            Text(
+                value: label,
+                style: css!(
+                    color: hex(LABEL),
+                    font_size: px(17),
+                    font_weight: FontWeight::Numeric(600),
+                ),
+            )
         }
     }
 }
