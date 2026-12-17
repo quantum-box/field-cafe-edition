@@ -241,3 +241,77 @@ test('keeps a direct tenant link through sign-in', async () => {
   expect(currentStore()?.id).toBe('store-2')
   expect(window.location.pathname).toBe('/t/store-2/menu')
 })
+
+function signInWithCodeAccount() {
+  window.history.replaceState(null, '', '/t/store-2/menu')
+  const cognito = vi.fn((body: Record<string, unknown>) => {
+    if (body.AuthFlow === 'USER_PASSWORD_AUTH') {
+      return json({
+        ChallengeName: 'SOFTWARE_TOKEN_MFA',
+        Session: 'mfa-session',
+        ChallengeParameters: { USER_ID_FOR_SRP: 'user-sub' },
+      })
+    }
+    const responses = body.ChallengeResponses as Record<string, string>
+    if (responses.SOFTWARE_TOKEN_MFA_CODE === '123456') {
+      return json({ AuthenticationResult: { AccessToken: 'test-access', IdToken: 'test-id', RefreshToken: 'test-refresh', ExpiresIn: 3600 } })
+    }
+    return json({ __type: 'CodeMismatchException', message: 'Invalid code' }, 400)
+  })
+  const fetch = mockApi([
+    [/cognito\.example/, (_url: string, init?: RequestInit) => cognito(JSON.parse(String(init?.body)))],
+    [/\/v1\/session$/, () => json(STORES)],
+  ])
+  render(<AuthGate><SwitchableScreen /></AuthGate>)
+  fireEvent.change(screen.getByLabelText('ユーザー名'), { target: { value: 'test-user' } })
+  fireEvent.change(screen.getByLabelText('パスワード'), { target: { value: 'test-password' } })
+  fireEvent.click(screen.getByRole('button', { name: 'サインイン' }))
+  return { cognito, fetch }
+}
+
+/// 認証アプリを設定したアカウントは、パスワードのあと 6 桁のコードで入る。
+test('asks for the authenticator code and signs in with it', async () => {
+  const { cognito, fetch } = signInWithCodeAccount()
+  const input = await screen.findByLabelText('確認コード')
+  expect(input).toHaveAttribute('inputmode', 'numeric')
+  expect(input).toHaveAttribute('autocomplete', 'one-time-code')
+  const confirm = screen.getByRole('button', { name: '確認する' })
+  fireEvent.change(input, { target: { value: '12a3' } })
+  expect(input).toHaveValue('123')
+  expect(confirm).toBeDisabled()
+  fireEvent.change(input, { target: { value: '123456' } })
+  expect(confirm).toBeEnabled()
+  fireEvent.click(confirm)
+  await screen.findByText('業務画面')
+  expect(cognito).toHaveBeenLastCalledWith({
+    ChallengeName: 'SOFTWARE_TOKEN_MFA',
+    ClientId: 'client-1',
+    Session: 'mfa-session',
+    ChallengeResponses: { USERNAME: 'user-sub', SOFTWARE_TOKEN_MFA_CODE: '123456' },
+  })
+  const respond = fetch.mock.calls.find(([, init]) => String(init?.body).includes('ChallengeResponses'))
+  expect(new Headers(respond?.[1]?.headers).get('X-Amz-Target')).toBe('AWSCognitoIdentityProviderService.RespondToAuthChallenge')
+  expect(isSignedIn()).toBe(true)
+  expect(currentStore()?.id).toBe('store-2')
+})
+
+test('keeps the code screen when the code is wrong', async () => {
+  signInWithCodeAccount()
+  fireEvent.change(await screen.findByLabelText('確認コード'), { target: { value: '000000' } })
+  fireEvent.click(screen.getByRole('button', { name: '確認する' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('確認コードが正しくありません')
+  expect(screen.getByLabelText('確認コード')).toHaveValue('')
+  expect(isSignedIn()).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'パスワードの入力に戻る' }))
+  expect(screen.getByRole('heading', { name: 'サインイン' })).toBeInTheDocument()
+})
+
+test('returns to the password form when the sign-in step has expired', async () => {
+  const { cognito } = signInWithCodeAccount()
+  await screen.findByLabelText('確認コード')
+  cognito.mockImplementationOnce(() => json({ __type: 'NotAuthorizedException', message: 'Invalid session' }, 400))
+  fireEvent.change(screen.getByLabelText('確認コード'), { target: { value: '123456' } })
+  fireEvent.click(screen.getByRole('button', { name: '確認する' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('サインインの手続きが途中で切れました')
+  expect(screen.getByRole('heading', { name: 'サインイン' })).toBeInTheDocument()
+})
