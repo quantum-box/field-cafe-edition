@@ -19,7 +19,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { load } from 'js-yaml'
+import { loadAll } from 'js-yaml'
 
 /** この行で始まるファイルだけが、前回の実行で書いたものだと分かる。 */
 export const MARKER = '// generated from tachyon.yml by scripts/wrangler-config.mjs — do not edit'
@@ -33,6 +33,16 @@ const APP_NAME = 'fieldcafe'
  * Cloudflare へ問い合わせないので、形が合っていれば中身は問われない。
  */
 const PLACEHOLDER_KV_ID = '0'.repeat(32)
+
+/**
+ * tachyon.yml を読み、Cloud App の宣言（kind: CloudApps）を返す。
+ * 同じファイルに OAuth2Client などほかの文書も並ぶので、1 つ目とは決めない。
+ */
+export function readCloudApps(text) {
+  const manifest = loadAll(text).find((doc) => doc?.kind === 'CloudApps')
+  if (!manifest) throw new Error('tachyon.yml に kind: CloudApps の文書がありません')
+  return manifest
+}
 
 /** マニフェストから、この app の宣言を取り出す。 */
 export function findApp(manifest, name = APP_NAME) {
@@ -115,7 +125,7 @@ export function main() {
     return
   }
 
-  const manifest = load(readFileSync(join(repoRoot, 'tachyon.yml'), 'utf8'))
+  const manifest = readCloudApps(readFileSync(join(repoRoot, 'tachyon.yml'), 'utf8'))
   const target = join(appDir, 'wrangler.jsonc')
   writeFileSync(target, render(toWranglerConfig(findApp(manifest))))
   console.log(`wrote ${target} from tachyon.yml`)
