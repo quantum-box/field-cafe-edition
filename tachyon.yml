@@ -293,8 +293,9 @@ spec:
         # 共有 user pool（auth-pool.n1.tachy.one）に作られるので、Cafe API が
         # bearer を api.n1.tachy.one で検証できる（src/auth.rs）。
         # desktop/src/auth/cognito.ts が USER_PASSWORD_AUTH を、session.ts が
-        # REFRESH_TOKEN_AUTH を使うため、grantTypes はこの2つ。配布物に id が
-        # 載るので clientType は public（secret 付きだと SECRET_HASH を要求される）。
+        # REFRESH_TOKEN_AUTH を使う。Google・パスキーは認可コードで受け取る。
+        # 配布物に id が載るので clientType は public（secret 付きだと SECRET_HASH
+        # を要求される）。中身はファイル末尾の OAuth2Client が正で、ここはそれと揃える。
         - name: VITE_FIELD_CAFE_COGNITO_CLIENT_ID
           type: credential
           valueFrom:
@@ -302,9 +303,51 @@ spec:
               name: fieldcafe-console-cognito
               field: clientId
               clientType: public
-              redirectUris: []
-              allowedScopes: []
+              redirectUris:
+                - https://fieldcafe-console.txcloud.app/callback
+                - http://localhost:5173/callback
+              allowedScopes:
+                - openid
+                - email
+                - profile
               grantTypes:
+                - authorization_code
                 - password
                 - refresh_token
               useTachyonUserPool: true
+---
+# 管理コンソール（desktop/）のサインイン用 app client。上の CloudApps の
+# VITE_FIELD_CAFE_COGNITO_CLIENT_ID が oauth2ClientRef で参照している
+# fieldcafe-console-cognito と同じものを、ここで詳しく定める。
+#
+# oauth2ClientRef では書けない「サインイン方法（Google）」と「認可コード」を
+# 足すために OAuth2Client として置く。パスワードでのサインイン（password）と
+# 更新（refresh_token）はこれまでどおり残す。
+#
+# Google とパスキーは、Cognito のマネージドログインの画面を開き、認可コード＋
+# PKCE で受け取る。パスキーはプール全体で有効なので、ここに書く項目はない
+# （Field 本体の fieldv2-public-pkce と同じ書き方）。
+# Tauri 版の戻り先はまだ決めていない（Windows の http://tauri.localhost は
+# Cognito が受け付けないため、専用の戻り先を別に用意する）。
+apiVersion: apps.tachy.one/v1alpha
+kind: OAuth2Client
+metadata:
+  name: fieldcafe-console-cognito
+  tenantId: tn_01ks18jhh1xvggktfzjx5jqsen
+spec:
+  clientType: public
+  redirectUris:
+    - https://fieldcafe-console.txcloud.app/callback
+    - http://localhost:5173/callback
+  allowedScopes:
+    - openid
+    - email
+    - profile
+  grantTypes:
+    - authorization_code
+    - password
+    - refresh_token
+  identityProviders:
+    - COGNITO
+    - Google
+  useTachyonUserPool: true

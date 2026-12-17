@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { findApp, isOurs, MARKER, toWranglerConfig } from './wrangler-config.mjs'
+import { findApp, isOurs, MARKER, readCloudApps, toWranglerConfig } from './wrangler-config.mjs'
 
 /** tachyon.yml の fieldcafe が持っている形だけを写したもの。 */
 const app = {
@@ -21,6 +21,20 @@ const app = {
 }
 
 describe('wrangler-config', () => {
+  it('reads the Cloud Apps document even when other documents follow it', () => {
+    const text = [
+      'kind: CloudApps',
+      'spec:',
+      '  apps:',
+      '    - name: fieldcafe',
+      '---',
+      'kind: OAuth2Client',
+      'metadata:',
+      '  name: fieldcafe-console-cognito',
+    ].join('\n')
+    expect(findApp(readCloudApps(text)).name).toBe('fieldcafe')
+  })
+
   it('spells the worker declaration the way wrangler reads it', () => {
     const config = toWranglerConfig(app)
     expect(config.name).toBe('fieldcafe')
