@@ -296,6 +296,53 @@ fn login(token: RwSignal<Option<String>>) -> Element {
     let password = signal(String::new());
     let busy = signal(false);
     let error = signal(String::new());
+    // 認証アプリを設定したアカウントは、パスワードのあとに 6 桁の確認コードを求められる。
+    let challenge = signal(None::<api::CodeChallenge>);
+    let code = signal(String::new());
+    let code_ready = computed(move || code.with(|c| api::code_digits(c).len() == 6));
+
+    let finish = move |session: api::Session| {
+        password.set(String::new());
+        code.set(String::new());
+        challenge.set(None);
+        if let Some(refresh_token) = &session.refresh_token {
+            storage::save_refresh_token(refresh_token);
+        }
+        token.set(Some(session.access_token));
+    };
+
+    let back_to_password = move || {
+        challenge.set(None);
+        code.set(String::new());
+        password.set(String::new());
+    };
+
+    let confirm = move || {
+        if busy.get_untracked() || !code_ready.get_untracked() {
+            return;
+        }
+        let Some(current) = challenge.get_untracked() else {
+            return;
+        };
+        let digits = api::code_digits(&code.get_untracked());
+        busy.set(true);
+        error.set(String::new());
+        spawn_local(async move {
+            let result = run_blocking(move || api::confirm_code(&current, &digits)).await;
+            busy.set(false);
+            match result {
+                Ok(session) => finish(session),
+                Err(failure) => {
+                    if failure.start_over {
+                        back_to_password();
+                    } else {
+                        code.set(String::new());
+                    }
+                    error.set(failure.message);
+                }
+            }
+        });
+    };
 
     let submit = move || {
         if busy.get_untracked() {
@@ -312,17 +359,16 @@ fn login(token: RwSignal<Option<String>>) -> Element {
             let result = run_blocking(move || api::sign_in(e.trim(), &p)).await;
             busy.set(false);
             match result {
-                Ok(session) => {
-                    password.set(String::new());
-                    if let Some(refresh_token) = &session.refresh_token {
-                        storage::save_refresh_token(refresh_token);
-                    }
-                    token.set(Some(session.access_token));
+                Ok(api::SignIn::Done(session)) => finish(session),
+                Ok(api::SignIn::NeedsCode(next)) => {
+                    code.set(String::new());
+                    challenge.set(Some(next));
                 }
                 Err(message) => error.set(message),
             }
         });
     };
+    let asking_code = computed(move || challenge.with(Option::is_some));
 
     let insets = safe_area_insets();
     let fill = |top: f32| {
@@ -389,11 +435,49 @@ fn login(token: RwSignal<Option<String>>) -> Element {
                     ),
                 )
                 Text(
-                    value: "アカウントでサインイン",
-                    style: css!(color: placeholder_color(), font_size: px(17)),
+                    value: computed(move || {
+                        if asking_code.get() {
+                            "認証アプリに表示されている 6 桁の確認コードを入力してください"
+                        } else {
+                            "アカウントでサインイン"
+                        }
+                        .to_owned()
+                    }),
+                    style: css!(
+                        color: placeholder_color(),
+                        font_size: px(17),
+                        text_align: TextAlign::Center,
+                    ),
                 )
             }
+            // 確認コードの入力欄（数字だけ、6 桁まで）。
+            Show(when: move || asking_code.get()) {
+                View(
+                    style: css!(
+                        position: PositionKind::Relative,
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                    ),
+                ) {
+                    Glass(corner_radius: 20.0_f32, style: fill(0.0))
+                    View(style: form_row_style()) {
+                        Input(
+                            text: code,
+                            placeholder: "確認コード（6 桁）",
+                            keyboard_type: KeyboardType::Number,
+                            max_length: 6_u32,
+                            auto_capitalize: AutoCapitalize::None,
+                            autocorrect: false,
+                            spell_check: false,
+                            return_key: ReturnKey::Go,
+                            on_submit: move |_| confirm(),
+                            style: glass_input_style(),
+                        )
+                    }
+                }
+            }
             // ガラスの板の上に入力欄 2 行、間に区切り線。
+            Show(when: move || !asking_code.get()) {
             View(
                 style: css!(
                     position: PositionKind::Relative,
@@ -425,6 +509,7 @@ fn login(token: RwSignal<Option<String>>) -> Element {
                     )
                 }
             }
+            }
             View(
                 style: css!(
                     display: Display::Flex,
@@ -453,17 +538,28 @@ fn login(token: RwSignal<Option<String>>) -> Element {
                             height: px(52),
                             border_radius: px(26),
                             background_color: hex(TINT),
-                            opacity: if busy.get() { 0.5 } else { 1.0 },
+                            opacity: if busy.get() || (asking_code.get() && !code_ready.get()) {
+                                0.5
+                            } else {
+                                1.0
+                            },
                         )
                     }),
-                    on_tap: move |_| submit(),
+                    on_tap: move |_| {
+                        if asking_code.get_untracked() {
+                            confirm()
+                        } else {
+                            submit()
+                        }
+                    },
                 ) {
                     Text(
                         value: computed(move || {
-                            if busy.get() {
-                                "サインイン中…"
-                            } else {
-                                "サインイン"
+                            match (busy.get(), asking_code.get()) {
+                                (true, true) => "確認中…",
+                                (false, true) => "確認する",
+                                (true, false) => "サインイン中…",
+                                (false, false) => "サインイン",
                             }
                             .to_owned()
                         }),
@@ -472,6 +568,23 @@ fn login(token: RwSignal<Option<String>>) -> Element {
                             font_size: px(17),
                             font_weight: FontWeight::Numeric(600),
                         ),
+                    )
+                }
+                Show(when: move || asking_code.get()) {
+                    Text(
+                        value: "パスワードの入力に戻る",
+                        style: css!(
+                            color: hex(TINT),
+                            font_size: px(15),
+                            text_align: TextAlign::Center,
+                            padding: (px(8), px(0)),
+                        ),
+                        on_tap: move |_| {
+                            if !busy.get_untracked() {
+                                error.set(String::new());
+                                back_to_password();
+                            }
+                        },
                     )
                 }
             }

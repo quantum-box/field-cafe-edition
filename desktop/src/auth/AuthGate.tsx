@@ -16,7 +16,12 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { fetchStores } from '../api'
 import { navigatePath, tenantFromPath, usePathname, viewFromPath, viewPath } from '../routing'
-import { CognitoError, signInWithPassword } from './cognito'
+import {
+  CognitoError,
+  confirmSoftwareTokenMfa,
+  signInWithPassword,
+  type SoftwareTokenMfaChallenge,
+} from './cognito'
 import { StoreSelectionContext } from './storeSelection'
 import {
   configuredAuth,
@@ -58,6 +63,9 @@ export default function AuthGate({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>(initialPhase)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // 認証アプリを設定したアカウントは、パスワードのあとに 6 桁の確認コードを求められる。
+  const [mfa, setMfa] = useState<SoftwareTokenMfaChallenge | null>(null)
+  const [code, setCode] = useState('')
   const requestVersion = useRef(0)
 
   /**
@@ -199,7 +207,13 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     setBusy(true)
     setError(null)
     try {
-      setTokens(await signInWithPassword(config.cognitoEndpoint, config.clientId, username, password))
+      const result = await signInWithPassword(config.cognitoEndpoint, config.clientId, username, password)
+      if (result.step === 'software-token-mfa') {
+        setCode('')
+        setMfa(result.challenge)
+        return
+      }
+      setTokens(result.tokens)
       await settle()
     } catch (cause) {
       setError(
@@ -210,6 +224,72 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     } finally {
       setBusy(false)
     }
+  }
+
+  const backToPassword = () => {
+    setMfa(null)
+    setCode('')
+  }
+
+  const confirmCode = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!mfa || code.length !== 6) return
+    setBusy(true)
+    setError(null)
+    try {
+      setTokens(await confirmSoftwareTokenMfa(config.cognitoEndpoint, config.clientId, mfa, code))
+      backToPassword()
+      await settle()
+    } catch (cause) {
+      if (cause instanceof CognitoError && cause.startOver) backToPassword()
+      else setCode('')
+      setError(cause instanceof Error ? cause.message : 'サインインできませんでした。')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (mfa) {
+    return (
+      <Frame title="確認コードの入力">
+        <form className="signin-form" onSubmit={(event) => void confirmCode(event)}>
+          <p>認証アプリに表示されている 6 桁の確認コードを入力してください。</p>
+          <label className="field" htmlFor="mfa-code">
+            確認コード
+            <input
+              id="mfa-code"
+              name="code"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9]{6}"
+              maxLength={6}
+              autoFocus
+              value={code}
+              onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+            />
+          </label>
+          {error && (
+            <p className="staff-error" role="alert">
+              {error}
+            </p>
+          )}
+          <button type="submit" className="primary-button" disabled={busy || code.length !== 6}>
+            {busy ? '確認しています…' : '確認する'}
+          </button>
+          <button
+            type="button"
+            className="back-button"
+            disabled={busy}
+            onClick={() => {
+              setError(null)
+              backToPassword()
+            }}
+          >
+            パスワードの入力に戻る
+          </button>
+        </form>
+      </Frame>
+    )
   }
 
   return (
