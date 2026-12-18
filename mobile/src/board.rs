@@ -163,13 +163,37 @@ pub fn new_stage_id(stages: &[BoardStage]) -> String {
         .unwrap_or_default()
 }
 
+/// iPad の左の一覧の下「今日」に出せる項目（Field の鍵と、画面の名前）。並びは出す順。
+pub const SUMMARY_ITEMS: [(&str, &str); 4] = [
+    ("orders", "注文数"),
+    ("guests", "客数"),
+    ("sales", "金額"),
+    ("methods", "払い方ごとの金額"),
+];
+
+/// 会社が「今日」に出すと決めた項目。決めていない会社と、まだ項目を返さない Field は全部。
+pub fn summary_items(settings: &Value) -> Vec<String> {
+    match settings["summaryItems"].as_array() {
+        Some(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        None => SUMMARY_ITEMS
+            .iter()
+            .map(|(key, _)| (*key).to_owned())
+            .collect(),
+    }
+}
+
 /// 保存の本文。品目のまとめは送らない（Field にあるまとめがそのまま残る）。
-pub fn save_body(stages: &[BoardStage], revision: i64) -> Value {
+pub fn save_body(stages: &[BoardStage], revision: i64, summary: &[String]) -> Value {
     serde_json::json!({
         "stages": stages
             .iter()
             .map(|s| serde_json::json!({ "id": s.id, "label": s.label.trim(), "status": s.status }))
             .collect::<Vec<_>>(),
+        "summaryItems": summary,
         "expectedRevision": revision,
     })
 }
@@ -260,9 +284,24 @@ mod tests {
                 stage("b", "お渡し", "picked_up"),
             ],
             3,
+            &["sales".to_owned()],
         );
         assert_eq!(body["expectedRevision"], 3);
         assert_eq!(body["stages"][0]["label"], "受付");
+        assert_eq!(body["summaryItems"], json!(["sales"]));
         assert!(body.get("groups").is_none());
+    }
+
+    #[test]
+    fn every_summary_item_is_shown_until_the_company_chooses() {
+        assert_eq!(
+            summary_items(&json!({ "stages": [] })),
+            ["orders", "guests", "sales", "methods"]
+        );
+        assert_eq!(
+            summary_items(&json!({ "summaryItems": ["guests"] })),
+            ["guests"]
+        );
+        assert!(summary_items(&json!({ "summaryItems": [] })).is_empty());
     }
 }
