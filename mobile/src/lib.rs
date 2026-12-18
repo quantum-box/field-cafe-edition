@@ -1132,6 +1132,8 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
                             staff::OrderRail(board: board, on_open: open_order)
                         }
                     }
+                    // 右の画面からはみ出した分（詳細の後ろで左へ寄せた一覧など）は切る。iPad では
+                    // 左に注文の列があるので、切らないとその上に重なって見える。
                     View(
                         style: css!(
                             position: PositionKind::Relative,
@@ -1139,6 +1141,7 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
                             flex_direction: FlexDirection::Column,
                             flex_grow: 1.0,
                             flex_shrink: 1.0,
+                            overflow: Overflow::Hidden,
                         )
                         .flex_basis(px(0))
                         .min_width(px(0)),

@@ -4039,6 +4039,22 @@ fn all_served(order: &Value) -> bool {
 
 /// 会計まで済んだ注文か。取り消した注文も、もう手を付けないので同じに扱う。
 /// 品目を出し終えただけの注文は、まだお会計が残っているので含めない。
+/// iPad の左の一覧の見出し。一覧にはお渡し済みの注文も並ぶので、件数は一覧の全部と、
+/// そのうち進行中・まだ会計していない数を出す（「進行中 0件」の下にカードが並ばないように）。
+fn rail_heading(orders: &[Value]) -> String {
+    let listed = orders
+        .iter()
+        .filter(|order| order["status"] != "cancelled")
+        .count();
+    let open = in_progress(orders).len();
+    let unpaid = orders.iter().filter(|order| !is_settled(order)).count();
+    let mut heading = format!("今日 {listed}件 · 進行中 {open}件");
+    if unpaid > 0 {
+        heading.push_str(&format!(" · 未会計 {unpaid}件"));
+    }
+    heading
+}
+
 fn is_settled(order: &Value) -> bool {
     order["paymentStatus"] == "paid" || order["status"] == "cancelled"
 }
@@ -4642,7 +4658,7 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                 ),
             ) {
                 Text(
-                    value: computed(move || format!("進行中 {}件", orders.with(|list| in_progress(list).len()))),
+                    value: computed(move || orders.with(|list| rail_heading(list))),
                     style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Numeric(600)),
                 )
             }
@@ -5541,6 +5557,22 @@ fn details_dialog(board: Board) -> Element {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_rail_heading_counts_every_card_it_shows() {
+        let orders = vec![
+            serde_json::json!({"status": "picked_up", "paymentStatus": "unpaid"}),
+            serde_json::json!({"status": "picked_up", "paymentStatus": "paid"}),
+            serde_json::json!({"status": "preparing", "paymentStatus": "unpaid"}),
+            serde_json::json!({"status": "cancelled", "paymentStatus": "unpaid"}),
+        ];
+        assert_eq!(
+            super::rail_heading(&orders),
+            "今日 3件 · 進行中 1件 · 未会計 2件"
+        );
+        let paid = vec![serde_json::json!({"status": "picked_up", "paymentStatus": "paid"})];
+        assert_eq!(super::rail_heading(&paid), "今日 1件 · 進行中 0件");
+    }
+
     fn recommendation_menu() -> Vec<MenuEntry> {
         vec![
             MenuEntry {
