@@ -1180,8 +1180,11 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
                         Show(when: move || page.get() == Page::Board && !split.get()) {
                             staff::OrderBoard(board: board)
                         }
-                        Show(when: move || page.get() == Page::Board && split.get()) {
+                        Show(when: move || page.get() == Page::Board && split.get() && !board.settings_open.get()) {
                             staff::OrderDetail(board: board)
+                        }
+                        Show(when: move || page.get() == Page::Board && split.get() && board.settings_open.get()) {
+                            staff::BoardSettings(board: board)
                         }
                     }
                 }

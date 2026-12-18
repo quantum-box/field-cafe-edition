@@ -2589,6 +2589,8 @@ pub struct Board {
     today: RwSignal<Option<DayTotals>>,
     /// 会社が「今日」に出すと決めた項目（`orders`・`guests`・`sales`・`methods`）。
     summary: RwSignal<Vec<String>>,
+    /// iPad で右に「注文ボードの設定」を出しているか。
+    pub settings_open: RwSignal<bool>,
     /// 働いているお店。選んでいれば、そのお店の注文だけ出す。
     store: OrderStore,
     /// 送信の持ち主（ホーム）。カードの中で始めると、5 秒ごとの読み直しで更新時刻が
@@ -2642,6 +2644,7 @@ impl Board {
             selected: signal(None),
             today: signal(None),
             summary: signal(crate::board::summary_items(&Value::Null)),
+            settings_open: signal(false),
             owner: whisker::Owner::current(),
         }
     }
@@ -4425,6 +4428,29 @@ pub fn order_board(board: Board) -> Element {
     }
 }
 
+/// iPad の右に出す「注文ボードの設定」。保存したらすぐ左の一覧と「今日」に出す。
+#[component]
+pub fn board_settings(board: Board) -> Element {
+    let Board {
+        token,
+        tenant,
+        stages,
+        ..
+    } = board;
+    render! {
+        crate::stage_editor::StageEditor(
+            token: token,
+            tenant: tenant,
+            on_close: move |_| board.settings_open.set(false),
+            on_saved: move |settings: Value| {
+                stages.set(board_stages(&settings));
+                board.summary.set(crate::board::summary_items(&settings));
+                board.settings_open.set(false);
+            },
+        )
+    }
+}
+
 /// 今日（日本時間）の日付。`YYYY-MM-DD`。
 fn today_jst() -> String {
     chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
@@ -4677,8 +4703,21 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
             ) {
                 Text(
                     value: computed(move || orders.with(|list| rail_heading(list))),
-                    style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Numeric(600)),
+                    max_lines: 1u32,
+                    style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Numeric(600), flex_grow: 1.0, flex_shrink: 1.0),
                 )
+                // 段階と「今日」に出す数字を決める画面を、右に開く。
+                View(
+                    style: css!(padding: (px(8), px(0), px(8), px(12)), flex_shrink: 0.0),
+                    on_tap: move |_| {
+                        board.close_edit();
+                        board.close_details();
+                        board.settings_open.set(true);
+                        on_open.run(());
+                    },
+                ) {
+                    Text(value: "設定", style: css!(color: hex(TINT), font_size: px(17)))
+                }
             }
             Show(when: move || !error.get().is_empty()) {
                 ErrorNotice(message: computed(move || error.get()))
@@ -4727,6 +4766,7 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                                         // 訂正の途中で別の注文を開いたら、前の訂正は閉じる。
                                         board.close_edit();
                                         board.close_details();
+                                        board.settings_open.set(false);
                                         selected.set(Some(first.get_untracked()));
                                         on_open.run(());
                                     },
