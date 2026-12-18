@@ -289,7 +289,12 @@ fn format_field(key: &str, item: &Value) -> Option<String> {
         Kind::Date => date(value, false),
         Kind::DateTime => date(value, true),
         // 注文は会社が決めた段階の名前（`stageLabel`、board::with_stage_labels で入れる）。
-        Kind::Status => text(&item["stageLabel"]).or_else(|| text(value).map(|s| status_label(&s))),
+        // 段階の名前は注文の「状態」にだけ使う。ほかの状態の項目（在籍・公開など）は、その項目が
+        // あるときだけ、その値で出す。
+        Kind::Status if key == "status" => text(&item["stageLabel"])
+            .filter(|_| value.is_string())
+            .or_else(|| text(value).map(|s| status_label(&s))),
+        Kind::Status => text(value).map(|s| status_label(&s)),
         Kind::Address => address(value),
         Kind::Bool => value
             .as_bool()
@@ -520,7 +525,27 @@ pub fn status_label(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{address, line_rows, money};
+    use super::{ALL_ORDERS, address, detail_rows, line_rows, money};
+
+    #[test]
+    fn the_stage_name_only_names_the_order_status() {
+        let order = serde_json::json!({
+            "orderNumber": "SK-1",
+            "status": "picked_up",
+            "paymentStatus": "unpaid",
+            "stageLabel": "お渡し済み",
+        });
+        let rows = detail_rows(&ALL_ORDERS, &order);
+        let labels: Vec<&str> = rows.iter().map(|(l, _)| l.as_str()).collect();
+        assert!(!labels.contains(&"在籍"), "{rows:?}");
+        assert!(!labels.contains(&"雇用形態"), "{rows:?}");
+        assert!(!labels.contains(&"段階"), "{rows:?}");
+        let payment = rows
+            .iter()
+            .find(|(l, _)| l == "支払い")
+            .map(|(_, v)| v.as_str());
+        assert_ne!(payment, Some("お渡し済み"), "{rows:?}");
+    }
 
     #[test]
     fn writes_each_address_the_way_its_country_does() {
