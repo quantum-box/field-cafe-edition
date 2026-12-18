@@ -861,6 +861,26 @@ pub fn advance_board_stage(
     .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// 注文を前の段階へ戻す（POST /v1/orders/{id}/board-back）。押し間違いを直す。
+/// お渡し済みから戻すと、Field が在庫を取り置きに戻す。戻した注文を返す。
+pub fn back_board_stage(
+    token: &str,
+    tenant: &Tenant,
+    order_id: &str,
+    from_stage_id: &str,
+) -> Result<Value, String> {
+    cafe_request(
+        "POST",
+        &format!("/v1/orders/{order_id}/board-back"),
+        token,
+        Some(&tenant.id),
+    )
+    .send_json(json!({ "fromStageId": from_stage_id }))
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 /// 注文の品目 1 つを「出した」にする、または取り消す（POST /v1/orders/{id}/board-served）。
 /// 今の「出した」品目を `servedItemIds` で返す。
 pub fn mark_item_served(
@@ -953,6 +973,25 @@ fn outcome_is_uncertain(error: &ureq::Error) -> bool {
 /// 外側の `Err` はトークン切れ（[`EXPIRED`]）だけで、呼び出し側が取り直してやり直す。
 /// それ以外の失敗は内側に入れ、成立したか分からないものかどうかを添える。
 /// 店頭での会計を記録する（POST /v1/orders/{id}/counter-payment）。
+/// 店頭の会計を取り消して、未会計に戻す（POST /v1/orders/{id}/counter-payment-void）。
+pub fn void_payment(
+    token: &str,
+    tenant: &Tenant,
+    order_id: &str,
+    body: &Value,
+) -> Result<Value, String> {
+    cafe_request(
+        "POST",
+        &format!("/v1/orders/{order_id}/counter-payment-void"),
+        token,
+        Some(&tenant.id),
+    )
+    .send_json(body.clone())
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 pub fn pay_order(
     token: &str,
     tenant: &Tenant,

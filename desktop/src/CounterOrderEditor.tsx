@@ -26,7 +26,7 @@ export default function CounterOrderEditor({
   const [order, setOrder] = useState<CounterOrder | null>(null)
   const [quantities, setQuantities] = useState<Record<string, number>>({})
   const [amount, setAmount] = useState('')
-  const [method, setMethod] = useState<'cash' | 'card' | 'other'>('cash')
+  const [method, setMethod] = useState<'cash' | 'card' | 'qr' | 'other'>('cash')
   const [reason, setReason] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -284,7 +284,8 @@ export default function CounterOrderEditor({
               onChange={(e) => setMethod(e.target.value as typeof method)}
             >
               <option value="cash">現金</option>
-              <option value="card">店頭カード端末</option>
+              <option value="card">クレジット（店頭カード端末）</option>
+              <option value="qr">コード決済（QR）</option>
               <option value="other">その他の店頭決済</option>
             </select>
           </label>
