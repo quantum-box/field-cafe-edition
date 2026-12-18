@@ -967,13 +967,13 @@ export function extractMenuItems(photo: Blob): Promise<ExtractedMenuItem[]> {
 }
 
 export interface CounterOrder {
-  storeId: string; counterMethod?: 'cash' | 'card' | 'other' | null;
+  storeId: string; counterMethod?: 'cash' | 'card' | 'qr' | 'other' | null;
   version: number; total: number; refunded: number; paymentStatus: string; paymentMethod: string | null; status: string
   items: { itemId: string; productId: string; name: string; quantity: number; unitPrice: number }[]
   change?: number
 }
 export interface CounterCommand {
-  requestKey: string; expectedVersion: number; reason: string; amount: number; method?: 'cash' | 'card' | 'other'
+  requestKey: string; expectedVersion: number; reason: string; amount: number; method?: 'cash' | 'card' | 'qr' | 'other'
   items?: { itemId: string; quantity: number }[]
 }
 export interface CounterDay { date: string; cash: number; other: number; refundCash: number; refundOther: number; netCash: number; netTotal: number; paymentCount: number; closed: boolean; countedCash: number | null }

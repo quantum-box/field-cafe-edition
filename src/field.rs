@@ -1366,6 +1366,9 @@ pub struct Order {
     #[serde(default)]
     pub discount_nanodollar: i64,
     pub created_at: String,
+    /// 店頭で会計した払い方。Field の注文一覧だけが返す。古い Field には無い。
+    #[serde(default)]
+    pub counter_payment_method: Option<String>,
     /// Last change, which is also the cursor a delta poll hands back.
     #[serde(default)]
     pub updated_at: Option<String>,

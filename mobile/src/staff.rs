@@ -2085,12 +2085,16 @@ fn apply_advance(list: &mut [Value], mut order: Value) {
 }
 
 fn order_key(order: &Value) -> String {
-    // 「出した」を付けたり会計したりするとすぐ出し直すよう、出した品目と会計も鍵に入れる。
+    // 段階を変えたり「出した」を付けたり会計したりすると、保存を待たずにすぐ出し直すよう、
+    // 状態・段階・出した品目・会計も鍵に入れる。
     format!(
-        "{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}:{}",
         order["orderId"].as_str().unwrap_or_default(),
         order["updatedAt"].as_str().unwrap_or_default(),
+        order["status"].as_str().unwrap_or_default(),
+        order["boardStageId"].as_str().unwrap_or_default(),
         order["paymentStatus"].as_str().unwrap_or_default(),
+        order["counterPaymentMethod"].as_str().unwrap_or_default(),
         served_item_ids(order).join(",")
     )
 }
@@ -2534,10 +2538,12 @@ pub struct Board {
     loaded: RwSignal<bool>,
     error: RwSignal<String>,
     updated: RwSignal<String>,
-    /// 段階を進めている最中の注文 ID。
-    busy: RwSignal<Option<String>>,
-    /// 「出した」を送っている最中の品目 ID。
-    serving: RwSignal<Option<String>>,
+    /// 画面を先に変えて、保存を待っている注文（注文 ID → 待っている保存の数）。
+    /// 待っている間は、5 秒ごとの読み直しで画面を前の状態に戻さない。
+    pending: RwSignal<HashMap<String, u32>>,
+    /// 保存できずに画面を元に戻したときの知らせ。次の保存がうまくいくまで出しておく
+    /// （読み直しのたびに消える `error` とは分ける）。
+    failure: RwSignal<String>,
     /// これまでに読んだ注文（店舗ごと）。最初に読んだ分は、もとからあった注文として鳴らさない。
     seen: RwSignal<Option<(String, HashSet<String>)>>,
     /// 新しい注文が入るたびに 1 増やす。増えると通知音が鳴る。
@@ -2604,8 +2610,8 @@ impl Board {
             loaded: signal(false),
             error: signal(String::new()),
             updated: signal(String::new()),
-            busy: signal(None),
-            serving: signal(None),
+            pending: signal(HashMap::new()),
+            failure: signal(String::new()),
             seen: signal(None),
             chime: signal(0),
             editing: signal(None),
@@ -2712,6 +2718,27 @@ impl Board {
                         }
                     };
                     seen.set(known);
+                    // 保存を待っている注文は、画面に出している（先に変えた）ほうを残す。
+                    let mut list = list;
+                    self.pending.with_untracked(|pending| {
+                        if pending.is_empty() {
+                            return;
+                        }
+                        orders.with_untracked(|shown| {
+                            for order in &mut list {
+                                let Some(id) = order["orderId"].as_str() else {
+                                    continue;
+                                };
+                                if pending.contains_key(id) {
+                                    if let Some(now) =
+                                        shown.iter().find(|o| o["orderId"].as_str() == Some(id))
+                                    {
+                                        *order = now.clone();
+                                    }
+                                }
+                            }
+                        });
+                    });
                     if fresh > 0 {
                         chime.update(|n| *n += 1);
                     }
@@ -2839,44 +2866,120 @@ impl Board {
     }
 
     /// 注文を次の段階へ進める。
+    /// 画面の注文を先に変える。保存が終わるまで（`finish`）読み直しで上書きしない。
+    fn begin(self, order_id: &str, change: impl FnOnce(&mut Value)) {
+        self.pending
+            .update(|pending| *pending.entry(order_id.to_owned()).or_default() += 1);
+        self.orders.update(|list| {
+            if let Some(order) = list
+                .iter_mut()
+                .find(|o| o["orderId"].as_str() == Some(order_id))
+            {
+                change(order);
+            }
+        });
+    }
+
+    /// 保存が終わった（うまくいってもいかなくても）。
+    fn finish(self, order_id: &str, saved: bool) {
+        self.pending.update(|pending| {
+            if let Some(count) = pending.get_mut(order_id) {
+                *count -= 1;
+                if *count == 0 {
+                    pending.remove(order_id);
+                }
+            }
+        });
+        if saved {
+            self.failure.set(String::new());
+        }
+    }
+
+    /// 保存できなかった。先に変えた画面を元に戻して知らせる。
+    fn revert(self, order_id: &str, undo: impl FnOnce(&mut Value), message: &str) {
+        self.orders.update(|list| {
+            if let Some(order) = list
+                .iter_mut()
+                .find(|o| o["orderId"].as_str() == Some(order_id))
+            {
+                undo(order);
+            }
+        });
+        self.failure.set(failure_text(message));
+    }
+
+    /// 今の画面の一覧を、次に開いたときのために覚える。
+    fn remember(self, tenant: &Tenant) {
+        self.orders.with_untracked(|list| {
+            cache::put(tenant, TODAY_ORDERS_PATH, &Value::Array(list.clone()));
+        });
+    }
+
+    /// 注文を次の段階へ進める。画面は先に進め、保存できなければ戻す。
     fn advance(self, order_id: String, from_stage_id: String) {
+        let next = self.stages.with_untracked(|list| {
+            let index = list.iter().position(|stage| stage.id == from_stage_id)?;
+            list.get(index + 1).cloned()
+        });
+        let Some(next) = next else {
+            return;
+        };
+        self.move_stage(order_id, from_stage_id, next, false);
+    }
+
+    /// 注文を前の段階へ戻す（押し間違いを直す）。お渡し済みから戻すと、在庫も取り置きに戻る。
+    fn back(self, order_id: String, from_stage_id: String) {
+        let previous = self.stages.with_untracked(|list| {
+            let index = list.iter().position(|stage| stage.id == from_stage_id)?;
+            list.get(index.checked_sub(1)?).cloned()
+        });
+        let Some(previous) = previous else {
+            return;
+        };
+        self.move_stage(order_id, from_stage_id, previous, true);
+    }
+
+    fn move_stage(self, order_id: String, from_stage_id: String, to: BoardStage, back: bool) {
         let Board {
             token,
             tenant,
             orders,
-            error,
-            busy,
             owner,
             ..
         } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
-        if busy.get_untracked().is_some() {
-            return;
-        }
-        busy.set(Some(order_id.clone()));
+        let mut before = None;
+        self.begin(&order_id, |order| {
+            before = Some(stage_fields(order));
+            order["status"] = json!(to.status);
+            order["boardStageId"] = json!(to.id);
+        });
         let run = async move {
             let id = order_id.clone();
             let for_cache = current.clone();
             let result = authed(token, move |access| {
-                api::advance_board_stage(access, &current, &id, &from_stage_id)
+                if back {
+                    api::back_board_stage(access, &current, &id, &from_stage_id)
+                } else {
+                    api::advance_board_stage(access, &current, &id, &from_stage_id)
+                }
             })
             .await;
-            busy.set(None);
+            self.finish(&order_id, result.is_ok());
             match result {
                 Ok(order) if order.is_object() => {
                     orders.update(|list| apply_advance(list, order));
                     // 次の取り直しは画面と同じ内容を返すので、ここで覚え直す。
-                    // 覚え直さないと、次に開いたとき進める前の注文が出る。
-                    orders.with_untracked(|list| {
-                        cache::put(&for_cache, TODAY_ORDERS_PATH, &Value::Array(list.clone()));
-                    });
+                    self.remember(&for_cache);
                 }
                 Ok(_) => self.reload(),
                 Err(message) => {
+                    if let Some(before) = before {
+                        self.revert(&order_id, |order| restore_stage(order, before), &message);
+                    }
                     // 段階の設定が変わった・ほかの端末が進めたなどで断られた。読み直す。
-                    error.set(message);
                     self.load_stages();
                     self.reload();
                 }
@@ -2885,53 +2988,55 @@ impl Board {
         spawn_owned_by(owner, run);
     }
 
-    /// 品目 1 つの「出した」を付ける・外す。
+    /// 品目 1 つの「出した」を付ける・外す。画面は先に変え、保存できなければ戻す。
     fn toggle_served(self, order_id: String, item_id: String, served: bool) {
         let Board {
             token,
             tenant,
             orders,
-            error,
-            serving,
             owner,
             ..
         } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
-        if serving.get_untracked().is_some() {
-            return;
-        }
-        serving.set(Some(item_id.clone()));
+        self.begin(&order_id, |order| set_served(order, &item_id, served));
         let run = async move {
             let for_cache = current.clone();
-            let id = order_id.clone();
+            let (id, item) = (order_id.clone(), item_id.clone());
             let result = authed(token, move |access| {
-                api::mark_item_served(access, &current, &id, &item_id, served)
+                api::mark_item_served(access, &current, &id, &item, served)
             })
             .await;
-            serving.set(None);
+            self.finish(&order_id, result.is_ok());
             match result {
                 Ok(body) if body["servedItemIds"].is_array() => {
-                    orders.update(|list| {
-                        if let Some(order) = list
-                            .iter_mut()
-                            .find(|o| o["orderId"].as_str() == Some(order_id.as_str()))
-                        {
-                            order["servedItemIds"] = body["servedItemIds"].clone();
-                        }
-                    });
-                    orders.with_untracked(|list| {
-                        cache::put(&for_cache, TODAY_ORDERS_PATH, &Value::Array(list.clone()));
-                    });
+                    // ほかの品目のチェックも送っている途中なら、画面のほうを残す（最後の応答でそろう）。
+                    if self
+                        .pending
+                        .with_untracked(|pending| !pending.contains_key(&order_id))
+                    {
+                        orders.update(|list| {
+                            if let Some(order) = list
+                                .iter_mut()
+                                .find(|o| o["orderId"].as_str() == Some(order_id.as_str()))
+                            {
+                                order["servedItemIds"] = body["servedItemIds"].clone();
+                            }
+                        });
+                    }
+                    self.remember(&for_cache);
                     if served {
                         self.hand_over_when_served(order_id);
                     }
                 }
                 Ok(_) => self.reload(),
                 Err(message) => {
-                    error.set(message);
-                    self.reload();
+                    self.revert(
+                        &order_id,
+                        |order| set_served(order, &item_id, !served),
+                        &message,
+                    );
                 }
             }
         };
@@ -2946,73 +3051,106 @@ impl Board {
             .is_some_and(|next| next.status == "picked_up")
     }
 
-    /// 全部の品目にチェックが付いたら、お渡し済みまで進める。
+    /// 全部の品目にチェックが付いたら、お渡し済みまで進める。画面は先にお渡し済みにし、
+    /// 段階を 1 つずつ保存する。途中で断られたら、画面を元に戻す。
     fn hand_over_when_served(self, order_id: String) {
         let Board {
             token,
             tenant,
             orders,
             stages,
-            error,
             owner,
             ..
         } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
+        let Some(order) = orders.with_untracked(|list| {
+            list.iter()
+                .find(|o| o["orderId"].as_str() == Some(order_id.as_str()))
+                .cloned()
+        }) else {
+            return;
+        };
+        if is_closed(&order)
+            || !all_served(&order)
+            || self.pending.with_untracked(|p| p.contains_key(&order_id))
+        {
+            return;
+        }
+        let Some(last) =
+            stages.with_untracked(|list| list.iter().find(|s| s.status == "picked_up").cloned())
+        else {
+            return;
+        };
+        let before = stage_fields(&order);
+        self.begin(&order_id, |shown| {
+            shown["status"] = json!(last.status);
+            shown["boardStageId"] = json!(last.id);
+        });
         let run = async move {
-            // 段階は店ごとに違うので、1 段ずつお渡し済みまで進める（多くても段階の数まで）。
+            // 保存した側の注文。段階は店ごとに違うので、1 段ずつお渡し済みまで進める。
+            let mut saved = order;
+            let mut failed = None;
             for _ in 0..stages.with_untracked(Vec::len) {
-                let Some(order) = orders.with_untracked(|list| {
-                    list.iter()
-                        .find(|o| o["orderId"].as_str() == Some(order_id.as_str()))
-                        .cloned()
-                }) else {
-                    return;
-                };
-                if is_closed(&order) || !all_served(&order) {
-                    return;
-                }
-                let from = stages
-                    .with_untracked(|list| board_step(list, &order).map(|(now, _)| now.id.clone()));
+                let from = stages.with_untracked(|list| {
+                    board_step(list, &saved).and_then(|(now, next)| next.map(|_| now.id.clone()))
+                });
                 let Some(from) = from else {
-                    return;
+                    break;
                 };
                 let (id, tenant) = (order_id.clone(), current.clone());
-                let result = authed(token, move |access| {
+                match authed(token, move |access| {
                     api::advance_board_stage(access, &tenant, &id, &from)
                 })
-                .await;
-                match result {
-                    Ok(next) if next.is_object() => orders.update(|list| apply_advance(list, next)),
-                    Ok(_) => return self.reload(),
-                    Err(message) => {
-                        error.set(message);
-                        return self.reload();
+                .await
+                {
+                    Ok(next) if next.is_object() => {
+                        let done = next["status"] == "picked_up";
+                        saved = next;
+                        if done {
+                            break;
+                        }
                     }
+                    Ok(_) => break,
+                    Err(message) => {
+                        failed = Some(message);
+                        break;
+                    }
+                }
+            }
+            self.finish(&order_id, failed.is_none());
+            match failed {
+                None => {
+                    orders.update(|list| apply_advance(list, saved));
+                    self.remember(&current);
+                }
+                Some(message) => {
+                    self.revert(&order_id, |order| restore_stage(order, before), &message);
+                    self.reload();
                 }
             }
         };
         spawn_owned_by(owner, run);
     }
 
-    /// 会計済みにする。今の版と金額を読んでから、その金額で記録する。
+    /// 会計済みにする。画面は先に会計済みにし、今の版と金額を読んでから、その金額で記録する。
     fn pay(self, order_id: String, method: &'static str) {
         let Board {
             token,
             tenant,
-            busy,
-            error,
             owner,
             ..
         } = self;
         let Some(current) = tenant.get_untracked() else {
             return;
         };
-        if busy.get_untracked().is_some() {
-            return;
-        }
-        busy.set(Some(order_id.clone()));
+        let mut before = None;
+        self.begin(&order_id, |order| {
+            before = Some(payment_fields(order));
+            order["paymentStatus"] = json!("paid");
+            order["counterPaymentMethod"] = json!(method);
+        });
         let run = async move {
             let id = order_id.clone();
             let result = authed(token, move |access| {
@@ -3022,17 +3160,50 @@ impl Board {
                 else {
                     return Err("応答の形が想定と違います".to_owned());
                 };
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or_default();
-                let body = payment_body(&format!("mobile-pay-{nanos:x}"), version, total, method);
+                let body = payment_body(&request_key("mobile-pay"), version, total, method);
                 api::pay_order(access, &current, &id, &body)
             })
             .await;
-            busy.set(None);
-            if let Err(message) = result {
-                error.set(message);
+            self.finish(&order_id, result.is_ok());
+            if let (Err(message), Some(before)) = (result, before) {
+                self.revert(&order_id, |order| restore_payment(order, before), &message);
+            }
+            self.reload();
+        };
+        spawn_owned_by(owner, run);
+    }
+
+    /// 押し間違えた会計を取り消して、未会計に戻す。会計の記録は消さず、取り消しを記録する。
+    fn void_payment(self, order_id: String) {
+        let Board {
+            token,
+            tenant,
+            owner,
+            ..
+        } = self;
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        let mut before = None;
+        self.begin(&order_id, |order| {
+            before = Some(payment_fields(order));
+            order["paymentStatus"] = json!("unpaid");
+            order["counterPaymentMethod"] = Value::Null;
+        });
+        let run = async move {
+            let id = order_id.clone();
+            let result = authed(token, move |access| {
+                let counter = api::fetch_counter_order(access, &current, &id)?;
+                let Some(version) = counter["version"].as_u64() else {
+                    return Err("応答の形が想定と違います".to_owned());
+                };
+                let body = void_body(&request_key("mobile-void"), version);
+                api::void_payment(access, &current, &id, &body)
+            })
+            .await;
+            self.finish(&order_id, result.is_ok());
+            if let (Err(message), Some(before)) = (result, before) {
+                self.revert(&order_id, |order| restore_payment(order, before), &message);
             }
             self.reload();
         };
@@ -3510,6 +3681,12 @@ impl Board {
         })
     }
 
+    /// 戻せる前の段階（今の段階の ID, 前の段階の名前）。最初の段階・取り消した注文・
+    /// お渡しのあとに会計した注文（先に会計を取り消す）は None。
+    fn back_step(self, order: &Value) -> Option<(String, String)> {
+        back_target(&self.stages.get(), order)
+    }
+
     /// 今の段階の名前。段階にあたらない状態なら、状態の呼び方。お渡しのあとで足した品目が
     /// 残っていれば、そう分かるようにする。
     fn stage_label(self, order: &Value) -> String {
@@ -3590,10 +3767,7 @@ pub fn board_sync(board: Board) -> Element {
 #[component]
 fn order_items_list(board: Board, order: Value, font: f32) -> Element {
     let Board {
-        groups,
-        categories,
-        serving,
-        ..
+        groups, categories, ..
     } = board;
     let can_serve = !is_closed(&order);
     // お渡しのあとは、足した品目だけにチェックを付ける。お渡しした品目のチェックは外させない
@@ -3619,9 +3793,7 @@ fn order_items_list(board: Board, order: Value, font: f32) -> Element {
                         .clone()
                         .filter(|_| can_serve && !(handed_over && served));
                     let has_box = item_id.is_some();
-                    let item_for_busy = item_id.clone().unwrap_or_default();
                     let item_id = signal(item_id);
-                    let sending = computed(move || has_box && serving.get().as_deref() == Some(item_for_busy.as_str()));
                     render! {
                         View(
                             style: css!(
@@ -3639,7 +3811,7 @@ fn order_items_list(board: Board, order: Value, font: f32) -> Element {
                             },
                         ) {
                             Show(when: move || has_box) {
-                                View(style: computed(move || check_box_style(served, 26.0, sending.get()))) {
+                                View(style: check_box_style(served, 26.0, false)) {
                                     Text(value: if served { "✓" } else { "" }, style: check_mark_style(18.0))
                                 }
                             }
@@ -3713,6 +3885,15 @@ fn today_totals(board: Board) -> Element {
             ),
         ) {
             Text(value: "今日", style: css!(color: hex(SECONDARY_LABEL), font_size: px(12)))
+            Show(when: move || board.today.with(|t| t.is_some_and(|t| t.methods.is_some()))) {
+                Text(
+                    value: computed(move || {
+                        board.today.get().and_then(|t| t.methods).map(methods_text).unwrap_or_default()
+                    }),
+                    max_lines: 1u32,
+                    style: css!(color: hex(SECONDARY_LABEL), font_size: px(12)),
+                )
+            }
             View(
                 style: css!(
                     display: Display::Flex,
@@ -3747,6 +3928,91 @@ fn today_totals(board: Board) -> Element {
 fn can_pay(order: &Value) -> bool {
     order["paymentStatus"] == "unpaid"
         && !matches!(order["status"].as_str(), Some("cancelled" | "pending"))
+}
+
+/// 戻せる前の段階（今の段階の ID, 前の段階の名前）。`Board::back_step` を見る。
+fn back_target(stages: &[BoardStage], order: &Value) -> Option<(String, String)> {
+    let index = crate::board::board_index(stages, order)?;
+    let previous = stages.get(index.checked_sub(1)?)?;
+    if order["status"] == "picked_up" && order["paymentStatus"] != "unpaid" {
+        return None;
+    }
+    Some((stages[index].id.clone(), previous.label.clone()))
+}
+
+/// 送り直しても同じ記録になるよう、1 回の操作ごとに作る鍵。
+fn request_key(prefix: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    format!("{prefix}-{nanos:x}")
+}
+
+/// 会計の取り消しの本文。取り消す会計の金額と払い方は Field が記録から決める。
+fn void_body(request_key: &str, version: u64) -> Value {
+    json!({
+        "requestKey": request_key,
+        "expectedVersion": version,
+        "reason": "スタッフ用アプリで会計を取り消し",
+        "amount": 0,
+    })
+}
+
+/// 保存できずに戻したときの知らせ。
+fn failure_text(message: &str) -> String {
+    format!("保存できなかったので、元に戻しました。{message}")
+}
+
+/// 段階を先に変える前の値（状態と、記録した段階）。
+type StageFields = (Value, Value);
+
+fn stage_fields(order: &Value) -> StageFields {
+    (order["status"].clone(), order["boardStageId"].clone())
+}
+
+fn restore_stage(order: &mut Value, (status, stage): StageFields) {
+    order["status"] = status;
+    order["boardStageId"] = stage;
+}
+
+/// 会計を先に変える前の値（会計の状態と払い方）。
+type PaymentFields = (Value, Value);
+
+fn payment_fields(order: &Value) -> PaymentFields {
+    (
+        order["paymentStatus"].clone(),
+        order["counterPaymentMethod"].clone(),
+    )
+}
+
+fn restore_payment(order: &mut Value, (status, method): PaymentFields) {
+    order["paymentStatus"] = status;
+    order["counterPaymentMethod"] = method;
+}
+
+/// 品目 1 つの「出した」を付ける・外す（画面の注文だけ）。
+fn set_served(order: &mut Value, item_id: &str, served: bool) {
+    let mut ids: Vec<String> = served_item_ids(order)
+        .into_iter()
+        .filter(|id| *id != item_id)
+        .map(str::to_owned)
+        .collect();
+    if served {
+        ids.push(item_id.to_owned());
+    }
+    order["servedItemIds"] = json!(ids);
+}
+
+/// 会計した払い方の呼び方。Field の一覧が払い方を返さない注文（古い会計など）は None。
+fn payment_method_label(order: &Value) -> Option<&'static str> {
+    match order["counterPaymentMethod"].as_str()? {
+        "cash" => Some("現金"),
+        "card" => Some("クレジット"),
+        "qr" => Some("コード"),
+        "other" => Some("その他"),
+        _ => None,
+    }
 }
 
 /// 店頭の会計の本文。`total` は円の 100 万倍。会計の画面と同じく、合計をそのまま受け取った額にする。
@@ -3793,16 +4059,21 @@ fn check_mark_style(size: f32) -> Css {
 /// 注文を進めるボタンと、数量の訂正のボタン。スマホのカードと iPad の詳細で同じものを使う。
 #[component]
 fn order_actions(board: Board, order: Value) -> Element {
-    let busy = board.busy;
     let amendable = can_amend(&order);
     let cancelled = order["status"] == "cancelled";
     let heading = signal(order_heading(&order));
-    let id_for_busy = order["orderId"].as_str().unwrap_or_default().to_owned();
-    let id = signal(id_for_busy.clone());
-    // 段階は店の設定を読み終えると変わるので、設定に合わせて出し直す。
+    let id = signal(order["orderId"].as_str().unwrap_or_default().to_owned());
     let order_id = order["orderId"].as_str().unwrap_or_default().to_owned();
-    let order = order.clone();
-    let step = computed(move || board.step(&order));
+    // 今の注文（段階・チェック・会計は、保存を待たずに一覧の中で変わる）。
+    let live = computed(move || {
+        board.orders.with(|list| {
+            list.iter()
+                .find(|o| o["orderId"].as_str() == Some(order_id.as_str()))
+                .cloned()
+        })
+    });
+    // 段階は店の設定を読み終えると変わるので、設定に合わせて出し直す。
+    let step = computed(move || live.get().and_then(|order| board.step(&order)));
     let has_step = computed(move || step.get().is_some_and(|(_, _, _, next)| next.is_some()));
     let color = computed(move || step.get().map_or(TINT, |(_, _, color, _)| color));
     let label = computed(move || {
@@ -3810,14 +4081,12 @@ fn order_actions(board: Board, order: Value) -> Element {
             .and_then(|(_, _, _, next)| next)
             .unwrap_or_default()
     });
-    let working = computed(move || busy.get().as_deref() == Some(id_for_busy.as_str()));
-    // 今の注文（チェックや会計は一覧の中で変わる）。
-    let live = computed(move || {
-        board.orders.with(|list| {
-            list.iter()
-                .find(|o| o["orderId"].as_str() == Some(order_id.as_str()))
-                .cloned()
-        })
+    // 一つ前の段階に戻すボタン。お渡しのあとの会計済みは、先に会計を取り消してから。
+    let back = computed(move || live.get().and_then(|order| board.back_step(&order)));
+    let back_label = computed(move || {
+        back.get()
+            .map(|(_, previous)| format!("↩ 「{previous}」に戻す"))
+            .unwrap_or_default()
     });
     // お渡し済みは、全部の品目にチェックを付けてから。
     let waiting_serve = computed(move || {
@@ -3829,11 +4098,19 @@ fn order_actions(board: Board, order: Value) -> Element {
         live.get()
             .is_some_and(|order| order["paymentStatus"] == "paid")
     });
+    let paid_label = computed(move || {
+        live.get()
+            .and_then(|order| payment_method_label(&order))
+            .map_or_else(
+                || "✓ 会計済み".to_owned(),
+                |method| format!("✓ 会計済み（{method}）"),
+            )
+    });
     render! {
         View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(8))) {
             Show(when: move || has_step.get()) {
                 View(
-                    style: computed(move || button_style(color.get(), !working.get() && !waiting_serve.get())),
+                    style: computed(move || button_style(color.get(), !waiting_serve.get())),
                     on_tap: move |_| {
                         if waiting_serve.get_untracked() {
                             return;
@@ -3845,9 +4122,7 @@ fn order_actions(board: Board, order: Value) -> Element {
                 ) {
                     Text(
                         value: computed(move || {
-                            if working.get() {
-                                "送信中…".to_owned()
-                            } else if waiting_serve.get() {
+                            if waiting_serve.get() {
                                 "全部チェックするとお渡し済みにできます".to_owned()
                             } else {
                                 label.get()
@@ -3865,18 +4140,37 @@ fn order_actions(board: Board, order: Value) -> Element {
                         Text(value: "現金", style: css!(color: hex(LABEL), font_size: px(17)))
                     }
                     View(style: on_card_button_style().flex_grow(1.0).flex_basis(px(0)), on_tap: move |_| board.pay(id.get_untracked(), "card")) {
-                        Text(value: "カード", style: css!(color: hex(LABEL), font_size: px(17)))
+                        Text(value: "クレジット", style: css!(color: hex(LABEL), font_size: px(17)))
                     }
-                    View(style: on_card_button_style().flex_grow(1.0).flex_basis(px(0)), on_tap: move |_| board.pay(id.get_untracked(), "other")) {
-                        Text(value: "その他", style: css!(color: hex(LABEL), font_size: px(17)))
+                    View(style: on_card_button_style().flex_grow(1.0).flex_basis(px(0)), on_tap: move |_| board.pay(id.get_untracked(), "qr")) {
+                        Text(value: "コード", style: css!(color: hex(LABEL), font_size: px(17)))
                     }
                 }
             }
+            // 押し間違えた段階を戻す。
+            Show(when: move || back.with(Option::is_some)) {
+                View(
+                    style: on_card_button_style(),
+                    on_tap: move |_| {
+                        if let Some((from, _)) = back.get_untracked() {
+                            board.back(id.get_untracked(), from);
+                        }
+                    },
+                ) {
+                    Text(value: back_label, style: css!(color: hex(LABEL), font_size: px(17)))
+                }
+            }
             Show(when: move || paid.get()) {
-                Text(
-                    value: "✓ 会計済み",
-                    style: css!(color: hex(GREEN), font_size: px(17), font_weight: FontWeight::Numeric(600), text_align: TextAlign::Center),
-                )
+                View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, align_items: AlignItems::Center, gap: px(8))) {
+                    Text(
+                        value: paid_label,
+                        style: css!(color: hex(GREEN), font_size: px(17), font_weight: FontWeight::Numeric(600), flex_grow: 1.0, text_align: TextAlign::Center),
+                    )
+                    // 押し間違えた会計を取り消して、未会計に戻す。
+                    View(style: on_card_button_style(), on_tap: move |_| board.void_payment(id.get_untracked())) {
+                        Text(value: "会計を取り消す", style: css!(color: hex(LABEL), font_size: px(15)))
+                    }
+                }
             }
             // 席や客層は、確定したあと（お渡しのあとも）に入れ直せる。
             Show(when: move || !cancelled) {
@@ -3975,6 +4269,9 @@ pub fn order_board(board: Board) -> Element {
             }
             Show(when: move || !error.get().is_empty()) {
                 ErrorNotice(message: computed(move || error.get()))
+            }
+            Show(when: move || !board.failure.get().is_empty()) {
+                ErrorNotice(message: computed(move || board.failure.get()))
             }
             ScrollView(style: scroll_style()) {
                 View(
@@ -4108,6 +4405,9 @@ struct DayTotals {
     orders: i64,
     guests: i64,
     yen: i64,
+    /// 会計した金額の払い方ごとの内訳（現金・クレジット・コード・その他、返金と取消を
+    /// 引いた円）。古い Field は返さないので None。
+    methods: Option<[i64; 4]>,
 }
 
 /// GET /v1/counter/day の応答から読む。古い Field は件数を返さないので None。
@@ -4117,7 +4417,27 @@ fn day_totals(day: &Value) -> Option<DayTotals> {
         guests: day["guestCount"].as_i64()?,
         // Field の金額は 1 円 = 1,000,000。
         yen: day["orderTotal"].as_i64()? / 1_000_000,
+        methods: day["byMethod"].as_object().map(|by| {
+            ["cash", "card", "qr", "other"].map(|method| {
+                by.get(method).and_then(|m| m["net"].as_i64()).unwrap_or(0) / 1_000_000
+            })
+        }),
     })
+}
+
+/// 払い方ごとの会計の行。「現金 ¥1,200 · クレジット ¥0 · コード ¥800」。
+/// 「その他」は、前の版で記録した分があるときだけ出す。
+fn methods_text(methods: [i64; 4]) -> String {
+    let [cash, card, qr, other] = methods;
+    let mut parts = vec![
+        format!("現金 {}", yen(cash)),
+        format!("クレジット {}", yen(card)),
+        format!("コード {}", yen(qr)),
+    ];
+    if other != 0 {
+        parts.push(format!("その他 {}", yen(other)));
+    }
+    parts.join(" · ")
 }
 
 /// 客数の表示。人数を入れた注文が 1 つも無い日は「0名」ではなく「–」。
@@ -4191,6 +4511,16 @@ fn table_groups(orders: Vec<Value>) -> Vec<Vec<Value>> {
         });
     }
     groups
+}
+
+/// 会計まで済んだカードを下にまとめる。会計の残る注文（お渡し済みでも）が会計済みに
+/// 押し出されて見えなくならないよう、上に寄せる。どちらの中も元の並び（新しい順）のまま。
+fn unsettled_first(groups: Vec<Vec<Value>>) -> Vec<Vec<Value>> {
+    let (mut open, done): (Vec<_>, Vec<_>) = groups
+        .into_iter()
+        .partition(|group| !group.iter().all(is_settled));
+    open.extend(done);
+    open
 }
 
 /// まとめたカードの鍵。中のどれかが変わったら出し直す。
@@ -4288,7 +4618,7 @@ fn badge_style(size: f32) -> Css {
 }
 
 /// iPad の左の一覧。どの画面を開いていても、今日の注文が新しい順に見える。会計まで
-/// 済んだ注文も、その日のうちはグレーにして「会計済み」を付け、同じ場所に残す。
+/// 済んだ注文も、その日のうちはグレーにして「会計済み」を付け、一覧の下にまとめて残す。
 /// 押すと、右にその注文の詳細を出す。
 #[component]
 pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
@@ -4319,6 +4649,9 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
             Show(when: move || !error.get().is_empty()) {
                 ErrorNotice(message: computed(move || error.get()))
             }
+            Show(when: move || !board.failure.get().is_empty()) {
+                ErrorNotice(message: computed(move || board.failure.get()))
+            }
             ScrollView(style: scroll_style()) {
                 View(
                     style: scroll_content_style().gap(px(10)).padding((px(4), px(12), px(24), px(12))),
@@ -4327,7 +4660,7 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                         Notice(message: "今日の注文はまだありません")
                     }
                     ForEach(
-                        each: move || table_groups(newest_first(orders.get())),
+                        each: move || unsettled_first(table_groups(newest_first(orders.get()))),
                         key: group_key,
                         children: move |group: ReadSignal<Vec<Value>>| {
                             let group = group.get_untracked();
@@ -4403,6 +4736,10 @@ fn rail_entry(board: Board, order: Value, added: bool) -> Element {
     let memo = rail_memo(&order);
     let has_memo = !memo.is_empty();
     let paid = order["paymentStatus"] == "paid";
+    let paid_text = payment_method_label(&order).map_or_else(
+        || "会計済み".to_owned(),
+        |method| format!("会計済み・{method}"),
+    );
     let lines: Vec<(usize, String, bool)> = lines
         .into_iter()
         .enumerate()
@@ -4445,7 +4782,7 @@ fn rail_entry(board: Board, order: Value, added: bool) -> Element {
                 }
                 Show(when: move || paid) {
                     Text(
-                        value: "会計済み",
+                        value: paid_text.clone(),
                         style: css!(
                             color: hex(GREEN),
                             font_size: px(13),
@@ -5666,6 +6003,112 @@ mod tests {
     }
 
     #[test]
+    fn a_check_is_put_on_and_taken_off_on_screen_first() {
+        let mut order = json!({ "servedItemIds": ["oi_1"] });
+        set_served(&mut order, "oi_2", true);
+        assert_eq!(order["servedItemIds"], json!(["oi_1", "oi_2"]));
+        set_served(&mut order, "oi_1", false);
+        assert_eq!(order["servedItemIds"], json!(["oi_2"]));
+        // 同じ品目を 2 回付けても 1 つ。
+        set_served(&mut order, "oi_2", true);
+        assert_eq!(order["servedItemIds"], json!(["oi_2"]));
+    }
+
+    #[test]
+    fn a_failed_save_puts_the_stage_and_payment_back() {
+        let mut order =
+            json!({ "status": "ready", "boardStageId": "ready", "paymentStatus": "unpaid" });
+        let stage = stage_fields(&order);
+        let payment = payment_fields(&order);
+        order["status"] = json!("picked_up");
+        order["boardStageId"] = json!("picked_up");
+        order["paymentStatus"] = json!("paid");
+        order["counterPaymentMethod"] = json!("qr");
+        restore_stage(&mut order, stage);
+        restore_payment(&mut order, payment);
+        assert_eq!(order["status"], "ready");
+        assert_eq!(order["boardStageId"], "ready");
+        assert_eq!(order["paymentStatus"], "unpaid");
+        assert!(order["counterPaymentMethod"].is_null());
+        assert!(
+            failure_text("Order changed").starts_with("保存できなかったので、元に戻しました。")
+        );
+    }
+
+    #[test]
+    fn a_stage_goes_back_one_step_but_not_a_paid_handover() {
+        let stages = default_board_stages();
+        let ready = json!({ "status": "ready", "paymentStatus": "unpaid" });
+        assert_eq!(
+            back_target(&stages, &ready),
+            Some(("ready".into(), "準備中".into()))
+        );
+        let first = json!({ "status": "placed", "paymentStatus": "unpaid" });
+        assert_eq!(back_target(&stages, &first), None);
+        let handed = json!({ "status": "picked_up", "paymentStatus": "unpaid" });
+        assert_eq!(
+            back_target(&stages, &handed),
+            Some(("picked_up".into(), "できあがり".into()))
+        );
+        // 会計したお渡し済みは、先に会計を取り消す。
+        let paid = json!({ "status": "picked_up", "paymentStatus": "paid" });
+        assert_eq!(back_target(&stages, &paid), None);
+        let cancelled = json!({ "status": "cancelled", "paymentStatus": "unpaid" });
+        assert_eq!(back_target(&stages, &cancelled), None);
+    }
+
+    #[test]
+    fn a_payment_is_cancelled_by_version_without_an_amount() {
+        let body = void_body("k", 4);
+        assert_eq!(body["expectedVersion"], 4);
+        assert_eq!(body["amount"], 0);
+        assert!(body.get("method").is_none());
+    }
+
+    #[test]
+    fn the_card_is_redrawn_when_the_stage_or_method_changes_on_screen() {
+        let order = json!({ "orderId": "o", "status": "ready", "paymentStatus": "unpaid" });
+        let mut moved = order.clone();
+        moved["status"] = json!("picked_up");
+        assert_ne!(order_key(&order), order_key(&moved));
+        let mut paid = order.clone();
+        paid["counterPaymentMethod"] = json!("cash");
+        assert_ne!(order_key(&order), order_key(&paid));
+    }
+
+    #[test]
+    fn paid_cards_go_below_cards_still_to_be_paid() {
+        let order = |id: &str, payment: &str, status: &str| json!({ "orderId": id, "paymentStatus": payment, "status": status });
+        let groups = vec![
+            vec![order("paid-new", "paid", "picked_up")],
+            vec![order("handed-unpaid", "unpaid", "picked_up")],
+            vec![order("cancelled", "unpaid", "cancelled")],
+            vec![order("cooking", "unpaid", "preparing")],
+        ];
+        let ids: Vec<String> = unsettled_first(groups)
+            .iter()
+            .map(|g| g[0]["orderId"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(ids, ["handed-unpaid", "cooking", "paid-new", "cancelled"]);
+    }
+
+    #[test]
+    fn the_payment_method_is_named_in_plain_words() {
+        for (method, label) in [
+            ("cash", "現金"),
+            ("card", "クレジット"),
+            ("qr", "コード"),
+            ("other", "その他"),
+        ] {
+            assert_eq!(
+                payment_method_label(&json!({ "counterPaymentMethod": method })),
+                Some(label)
+            );
+        }
+        assert_eq!(payment_method_label(&json!({})), None);
+    }
+
+    #[test]
     fn todays_totals_need_the_new_field() {
         let day = json!({ "orderCount": 42, "guestCount": 88, "orderTotal": 61_200_000_000_i64 });
         assert_eq!(
@@ -5673,9 +6116,26 @@ mod tests {
             Some(DayTotals {
                 orders: 42,
                 guests: 88,
-                yen: 61_200
+                yen: 61_200,
+                methods: None,
             })
         );
+        let by_method = json!({
+            "orderCount": 3, "guestCount": 3, "orderTotal": 3_000_000_000_i64,
+            "byMethod": {
+                "cash": { "net": 1_200_000_000_i64 },
+                "card": { "net": 0 },
+                "qr": { "net": 800_000_000_i64 },
+                "other": { "net": 0 },
+            },
+        });
+        let methods = day_totals(&by_method).and_then(|t| t.methods).unwrap();
+        assert_eq!(methods, [1_200, 0, 800, 0]);
+        assert_eq!(
+            methods_text(methods),
+            "現金 ¥1,200 · クレジット ¥0 · コード ¥800"
+        );
+        assert!(methods_text([0, 0, 0, 500]).ends_with("その他 ¥500"));
         assert_eq!(
             day_totals(&json!({ "netTotal": 0, "paymentCount": 0 })),
             None

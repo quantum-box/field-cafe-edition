@@ -288,6 +288,10 @@ pub struct OrderResponse {
     /// 客数。注文のときに人数を入れなかった注文と、古い Field では無い。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_count: Option<u32>,
+    /// 店頭で会計した払い方（`cash` / `card` / `qr` / `other`）。まだ会計していない注文と、
+    /// 古い Field では無い。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter_payment_method: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -876,6 +880,7 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
         board_stage_id: None,
         served_item_ids,
         guest_count: None,
+        counter_payment_method: order.counter_payment_method,
     }
 }
 
@@ -1065,6 +1070,7 @@ mod tests {
             store_id: None,
             total_nanodollar: 600_000_000,
             created_at: "2026-08-29T00:00:00+00:00".to_owned(),
+            counter_payment_method: None,
             updated_at: None,
             items: Vec::new(),
         }

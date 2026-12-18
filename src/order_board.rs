@@ -102,11 +102,31 @@ pub async fn advance(
     Path(order_id): Path<String>,
     Json(input): Json<AdvanceRequest>,
 ) -> Result<Json<OrderResponse>, ApiError> {
+    move_stage(state, headers, order_id, input, "board-advance").await
+}
+
+/// 注文を前の段階へ戻す。押し間違いを直す。
+pub async fn back(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(order_id): Path<String>,
+    Json(input): Json<AdvanceRequest>,
+) -> Result<Json<OrderResponse>, ApiError> {
+    move_stage(state, headers, order_id, input, "board-back").await
+}
+
+async fn move_stage(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: String,
+    input: AdvanceRequest,
+    action: &str,
+) -> Result<Json<OrderResponse>, ApiError> {
     let credentials = resolve_credentials(&state, &headers).await?;
     if !is_order_id(&order_id) {
         return Err(ApiError::bad_request("注文を確認できません。"));
     }
-    let path = format!("/v1/storekit/orders/{order_id}/board-advance");
+    let path = format!("/v1/storekit/orders/{order_id}/{action}");
     let result: FieldAdvance = state
         .field
         .request(

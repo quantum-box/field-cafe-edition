@@ -101,6 +101,7 @@ pub async fn amend(
 }
 handler!(pay, "counter-payment");
 handler!(refund, "counter-refund");
+handler!(void_payment, "counter-payment-void");
 #[derive(Deserialize)]
 pub struct DayQuery {
     pub date: NaiveDate,

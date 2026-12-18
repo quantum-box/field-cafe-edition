@@ -244,6 +244,11 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route("/v1/orders/{order_id}/counter", get(counter::inspect))
         .route("/v1/orders/{order_id}/amend", post(counter::amend))
         .route("/v1/orders/{order_id}/counter-payment", post(counter::pay))
+        // 押し間違えた会計を取り消して、未会計に戻す。
+        .route(
+            "/v1/orders/{order_id}/counter-payment-void",
+            post(counter::void_payment),
+        )
         .route(
             "/v1/orders/{order_id}/counter-refund",
             post(counter::refund),
@@ -256,6 +261,8 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             "/v1/orders/{order_id}/board-advance",
             post(order_board::advance),
         )
+        // 押し間違えた段階を戻す。
+        .route("/v1/orders/{order_id}/board-back", post(order_board::back))
         .route(
             "/v1/orders/{order_id}/board-served",
             post(order_board::serve),
