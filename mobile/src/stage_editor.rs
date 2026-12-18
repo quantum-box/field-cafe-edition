@@ -79,6 +79,8 @@ pub fn stage_editor(
 ) -> Element {
     // 読み込みが終わるまで None。
     let stages = signal(None::<Vec<BoardStage>>);
+    // iPad の左の一覧の下「今日」に出す項目。
+    let summary = signal(Vec::<String>::new());
     let revision = signal(0_i64);
     let busy = signal(false);
     let error = signal(String::new());
@@ -105,6 +107,7 @@ pub fn stage_editor(
             match result {
                 Ok(settings) => {
                     revision.set(settings["revision"].as_i64().unwrap_or(0));
+                    summary.set(board::summary_items(&settings));
                     stages.set(Some(board::board_stages(&settings)));
                 }
                 Err(message) => error.set(message),
@@ -126,7 +129,7 @@ pub fn stage_editor(
         if let Some(message) = board::stages_problem(&list) {
             return error.set(message.to_owned());
         }
-        let body = board::save_body(&list, revision.get_untracked());
+        let body = board::save_body(&list, revision.get_untracked(), &summary.get_untracked());
         busy.set(true);
         error.set(String::new());
         spawn_local(async move {
@@ -152,7 +155,7 @@ pub fn stage_editor(
     render! {
         View(style: screen_style().background_color(hex(SYSTEM_BACKGROUND))) {
             NavBar(
-                title: "注文ボードの段階",
+                title: "注文ボードの設定",
                 back_label: "キャンセル",
                 on_back: move |_| {
                     if !busy.get_untracked() {
@@ -218,6 +221,7 @@ pub fn stage_editor(
                                     style: css!(color: hex(RED), font_size: px(14), padding: (px(0), px(16))),
                                 )
                             }
+                            SummaryChoice(summary: summary)
                         }
                     }
                     // キーボードとタブの帯に隠れないだけの余白。
@@ -226,6 +230,55 @@ pub fn stage_editor(
             }
         }
     }
+}
+
+/// iPad の左の一覧の下「今日」に出す項目を、押して出す・出さないを切り替える。会社ごとに保存する。
+#[component]
+fn summary_choice(summary: RwSignal<Vec<String>>) -> Element {
+    render! {
+        View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(8), padding: (px(16), px(16), px(0), px(16)))) {
+            Text(
+                value: "今日の集計に出す項目",
+                style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Numeric(600)),
+            )
+            Text(
+                value: "iPad の注文ボードの左下に出す数字を選びます。会社のすべての端末に同じように出ます。",
+                style: css!(color: hex(SECONDARY_LABEL), font_size: px(14)),
+            )
+            View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::Wrap, gap: px(8))) {
+                ForEach(
+                    each: move || board::SUMMARY_ITEMS.to_vec(),
+                    key: |item: &(&'static str, &'static str)| item.0,
+                    children: move |item: ReadSignal<(&'static str, &'static str)>| {
+                        let (key, label) = item.get_untracked();
+                        let on = computed(move || summary.with(|list| list.iter().any(|k| k == key)));
+                        render! {
+                            View(
+                                style: computed(move || chip_style(on.get())),
+                                on_tap: move |_| summary.update(|list| toggle_summary(list, key)),
+                            ) {
+                                Text(value: label, style: computed(move || chip_text_style(on.get())))
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+/// 出す項目を 1 つ切り替える。並びは画面に出す順にそろえる。
+fn toggle_summary(list: &mut Vec<String>, key: &str) {
+    if let Some(at) = list.iter().position(|k| k == key) {
+        list.remove(at);
+    } else {
+        list.push(key.to_owned());
+    }
+    list.sort_by_key(|k| {
+        board::SUMMARY_ITEMS
+            .iter()
+            .position(|(known, _)| known == k)
+    });
 }
 
 /// 段階 1 つ：名前、あたる状態、並べ替えと削除。
@@ -331,6 +384,15 @@ fn stage_card(stages: RwSignal<Option<Vec<BoardStage>>>, stage: BoardStage) -> E
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn summary_items_are_turned_on_and_off_in_board_order() {
+        let mut list = vec!["sales".to_owned()];
+        super::toggle_summary(&mut list, "orders");
+        assert_eq!(list, ["orders", "sales"]);
+        super::toggle_summary(&mut list, "sales");
+        assert_eq!(list, ["orders"]);
+    }
+
     use super::*;
 
     #[test]

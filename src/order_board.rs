@@ -35,6 +35,7 @@ fn default_settings() -> Value {
             { "id": "picked_up", "label": "お渡し済み", "status": "picked_up" },
         ],
         "groups": [],
+        "summaryItems": ["orders", "guests", "sales", "methods"],
         "revision": 0,
     })
 }

@@ -2587,6 +2587,10 @@ pub struct Board {
     selected: RwSignal<Option<String>>,
     /// 今日の件数・客数・金額。読めないとき（古い Field など）は None で、出さない。
     today: RwSignal<Option<DayTotals>>,
+    /// 会社が「今日」に出すと決めた項目（`orders`・`guests`・`sales`・`methods`）。
+    summary: RwSignal<Vec<String>>,
+    /// iPad で右に「注文ボードの設定」を出しているか。
+    pub settings_open: RwSignal<bool>,
     /// 働いているお店。選んでいれば、そのお店の注文だけ出す。
     store: OrderStore,
     /// 送信の持ち主（ホーム）。カードの中で始めると、5 秒ごとの読み直しで更新時刻が
@@ -2639,6 +2643,8 @@ impl Board {
             categories: signal(HashMap::new()),
             selected: signal(None),
             today: signal(None),
+            summary: signal(crate::board::summary_items(&Value::Null)),
+            settings_open: signal(false),
             owner: whisker::Owner::current(),
         }
     }
@@ -2828,6 +2834,7 @@ impl Board {
             };
             cache::put(&current, crate::board::BOARD_PATH, &settings);
             stages.set(board_stages(&settings));
+            self.summary.set(crate::board::summary_items(&settings));
             let found = item_groups(&settings);
             let wants_categories = !found.is_empty();
             groups.set(found);
@@ -3857,6 +3864,22 @@ fn check_box_style(checked: bool, size: f32, sending: bool) -> Css {
 
 /// 出した品目の文字の薄さ。文字の色では分けない：Whisker は同じ文字・同じ大きさの
 /// 描画を使い回すので、ほかの注文の同じ商品まで、出していないのに灰色になる。
+/// 「今日」に並べる数字。会社が選んだ項目だけを、決まった順に。
+fn summary_cells(t: &DayTotals, shown: &[String]) -> Vec<(&'static str, String)> {
+    let wants = |key: &str| shown.iter().any(|k| k == key);
+    let mut cells = Vec::new();
+    if wants("orders") {
+        cells.push(("注文", format!("{}件", t.orders)));
+    }
+    if wants("guests") {
+        cells.push(("客数", guests_text(t.guests)));
+    }
+    if wants("sales") {
+        cells.push(("金額", yen(t.yen)));
+    }
+    cells
+}
+
 /// 今日の件数・客数・金額。iPad の左の一覧の下に出す。
 #[component]
 fn today_totals(board: Board) -> Element {
@@ -3864,13 +3887,7 @@ fn today_totals(board: Board) -> Element {
         board
             .today
             .get()
-            .map(|t| {
-                vec![
-                    ("注文", format!("{}件", t.orders)),
-                    ("客数", guests_text(t.guests)),
-                    ("金額", yen(t.yen)),
-                ]
-            })
+            .map(|t| board.summary.with(|shown| summary_cells(&t, shown)))
             .unwrap_or_default()
     };
     render! {
@@ -3885,7 +3902,10 @@ fn today_totals(board: Board) -> Element {
             ),
         ) {
             Text(value: "今日", style: css!(color: hex(SECONDARY_LABEL), font_size: px(12)))
-            Show(when: move || board.today.with(|t| t.is_some_and(|t| t.methods.is_some()))) {
+            Show(when: move || {
+                board.today.with(|t| t.is_some_and(|t| t.methods.is_some()))
+                    && board.summary.with(|shown| shown.iter().any(|k| k == "methods"))
+            }) {
                 Text(
                     value: computed(move || {
                         board.today.get().and_then(|t| t.methods).map(methods_text).unwrap_or_default()
@@ -4398,12 +4418,36 @@ pub fn order_board(board: Board) -> Element {
                         on_close: move |_| editing_stages.set(false),
                         on_saved: move |settings: Value| {
                             stages.set(board_stages(&settings));
+                            board.summary.set(crate::board::summary_items(&settings));
                             editing_stages.set(false);
                         },
                     )
                 }
             }
         }
+    }
+}
+
+/// iPad の右に出す「注文ボードの設定」。保存したらすぐ左の一覧と「今日」に出す。
+#[component]
+pub fn board_settings(board: Board) -> Element {
+    let Board {
+        token,
+        tenant,
+        stages,
+        ..
+    } = board;
+    render! {
+        crate::stage_editor::StageEditor(
+            token: token,
+            tenant: tenant,
+            on_close: move |_| board.settings_open.set(false),
+            on_saved: move |settings: Value| {
+                stages.set(board_stages(&settings));
+                board.summary.set(crate::board::summary_items(&settings));
+                board.settings_open.set(false);
+            },
+        )
     }
 }
 
@@ -4659,8 +4703,21 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
             ) {
                 Text(
                     value: computed(move || orders.with(|list| rail_heading(list))),
-                    style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Numeric(600)),
+                    max_lines: 1u32,
+                    style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Numeric(600), flex_grow: 1.0, flex_shrink: 1.0),
                 )
+                // 段階と「今日」に出す数字を決める画面を、右に開く。
+                View(
+                    style: css!(padding: (px(8), px(0), px(8), px(12)), flex_shrink: 0.0),
+                    on_tap: move |_| {
+                        board.close_edit();
+                        board.close_details();
+                        board.settings_open.set(true);
+                        on_open.run(());
+                    },
+                ) {
+                    Text(value: "設定", style: css!(color: hex(TINT), font_size: px(17)))
+                }
             }
             Show(when: move || !error.get().is_empty()) {
                 ErrorNotice(message: computed(move || error.get()))
@@ -4709,6 +4766,7 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                                         // 訂正の途中で別の注文を開いたら、前の訂正は閉じる。
                                         board.close_edit();
                                         board.close_details();
+                                        board.settings_open.set(false);
                                         selected.set(Some(first.get_untracked()));
                                         on_open.run(());
                                     },
@@ -4727,7 +4785,7 @@ pub fn order_rail(board: Board, on_open: Callback<()>) -> Element {
                     )
                 }
             }
-            Show(when: move || board.today.with(Option::is_some)) {
+            Show(when: move || board.today.with(Option::is_some) && board.summary.with(|shown| !shown.is_empty())) {
                 TodayTotals(board: board)
             }
         }
@@ -5557,6 +5615,29 @@ fn details_dialog(board: Board) -> Element {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_day_shows_only_the_numbers_the_company_chose() {
+        let day = super::DayTotals {
+            orders: 12,
+            guests: 20,
+            yen: 9800,
+            methods: None,
+        };
+        let labels = |shown: &[&str]| {
+            let shown: Vec<String> = shown.iter().map(|s| (*s).to_owned()).collect();
+            super::summary_cells(&day, &shown)
+                .into_iter()
+                .map(|(l, _)| l)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(&["orders", "guests", "sales", "methods"]),
+            ["注文", "客数", "金額"]
+        );
+        assert_eq!(labels(&["sales", "orders"]), ["注文", "金額"]);
+        assert!(labels(&["methods"]).is_empty());
+    }
+
     #[test]
     fn the_rail_heading_counts_every_card_it_shows() {
         let orders = vec![
