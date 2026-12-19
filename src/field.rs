@@ -1491,6 +1491,10 @@ pub struct EditableOptionGroup {
     pub max_select: u32,
     pub status: String,
     pub options: Vec<EditableOption>,
+    /// このまとまりが従う選択肢セット（`opp_…`）。そのメニューだけの選択肢なら `None`。
+    /// 中身はセットの画面で直す。
+    #[serde(default)]
+    pub preset_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
@@ -1588,6 +1592,9 @@ pub struct VariantInput {
 #[serde(rename_all = "camelCase")]
 pub struct OptionGroupInput {
     pub id: Option<String>,
+    /// 選択肢セット（`opp_…`）を当てる。名前と選択肢はセットの中身が使われる。
+    #[serde(default)]
+    pub preset_id: Option<String>,
     pub min_select: Option<u32>,
     pub max_select: Option<u32>,
     pub status: Option<String>,
@@ -1726,6 +1733,7 @@ fn attach_option_groups(body: &mut Value, input: &MenuItemInput) {
             let option_count = group.options.len() as u32;
             json!({
                 "id": group.id,
+                "presetId": group.preset_id,
                 "status": group.status,
                 "name": group.name,
                 "selectionType": if multiple { "multiple" } else { "single" },
@@ -1838,6 +1846,29 @@ mod tests {
             sale_starts_at: None,
             sale_ends_at: None,
         }
+    }
+
+    /// A preset group goes to Field as a pointer to the preset; Field fills in
+    /// its name and choices, so the screen cannot drift from the preset.
+    #[test]
+    fn a_preset_group_is_sent_as_its_preset() {
+        let body = update_menu_item_body(&plain_input(Some(vec![OptionGroupInput {
+            id: Some("opg_size".to_owned()),
+            preset_id: Some("opp_coffee".to_owned()),
+            name: "サイズ".to_owned(),
+            ..Default::default()
+        }])));
+        assert_eq!(body["optionGroups"][0]["presetId"], "opp_coffee");
+        assert_eq!(body["optionGroups"][0]["id"], "opg_size");
+        let own = update_menu_item_body(&plain_input(Some(vec![OptionGroupInput {
+            name: "ミルク".to_owned(),
+            options: vec![OptionInput {
+                name: "牛乳".to_owned(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }])));
+        assert!(own["optionGroups"][0]["presetId"].is_null());
     }
 
     /// Choices ride along only when the screen sent them, so a save that
