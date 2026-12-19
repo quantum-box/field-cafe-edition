@@ -2934,6 +2934,70 @@ fn section_header(title: Signal<String>) -> Element {
     }
 }
 
+/// iOS の切り替えボタン（セグメント）。長い画面を「基本」「選択肢」のように分けて見せる。
+/// `selected` は選んでいる番号（`labels` の何番目か）。
+#[component]
+fn segmented_control(labels: Vec<&'static str>, selected: RwSignal<usize>) -> Element {
+    let labels: Vec<(usize, &'static str)> = labels.iter().copied().enumerate().collect();
+    render! {
+        View(
+            style: css!(
+                display: Display::Flex,
+                flex_direction: FlexDirection::Row,
+                height: px(34),
+                margin: (px(8), px(16)),
+                padding: px(2),
+                border_radius: px(9),
+                background_color: Color::rgba(118, 118, 128, if is_dark() { 0.24 } else { 0.12 }),
+                flex_shrink: 0.0,
+            ),
+        ) {
+            ForEach(
+                each: move || labels.clone(),
+                key: |(index, _): &(usize, &'static str)| *index,
+                children: move |segment: ReadSignal<(usize, &'static str)>| {
+                    let (index, label) = segment.get_untracked();
+                    render! {
+                        View(
+                            style: computed(move || {
+                                let on = selected.get() == index;
+                                css!(
+                                    display: Display::Flex,
+                                    flex_direction: FlexDirection::Row,
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
+                                    flex_grow: 1.0,
+                                    border_radius: px(7),
+                                    background_color: match (on, is_dark()) {
+                                        (false, _) => Color::rgba(0, 0, 0, 0.0),
+                                        (true, true) => Color::hex(0x636366),
+                                        (true, false) => Color::hex(0xFFFFFF),
+                                    },
+                                )
+                                .flex_basis(px(0))
+                            }),
+                            on_tap: move |_| selected.set(index),
+                        ) {
+                            Text(
+                                value: label,
+                                max_lines: 1u32,
+                                style: computed(move || {
+                                    let on = selected.get() == index;
+                                    css!(
+                                        color: hex(LABEL),
+                                        font_size: px(14),
+                                        font_weight: FontWeight::Numeric(if on { 600 } else { 400 }),
+                                    )
+                                }),
+                            )
+                        }
+                    }
+                },
+            )
+        }
+    }
+}
+
 /// 一覧の 1 行：丸いアイコン、名前、2 行目、右端の状態と「›」。
 /// 区切り線はアイコンの右から引く（iOS と同じ）。最後の行には引かない。
 #[component]

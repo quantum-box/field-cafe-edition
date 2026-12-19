@@ -23,7 +23,7 @@ use crate::order_store::{self, OrderStore};
 /// 注文ボードを読み直す間隔（desktop の POLL_INTERVAL_MS と同じ）。
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
-fn yen(amount: i64) -> String {
+pub(crate) fn yen(amount: i64) -> String {
     let digits = amount.abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {

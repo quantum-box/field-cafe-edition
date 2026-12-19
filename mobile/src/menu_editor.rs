@@ -276,26 +276,12 @@ fn preset_groups(preset: &Value) -> Result<Vec<ChoiceGroup>, String> {
     Ok(groups)
 }
 
-/// セットの名前と、画面に出す中身の要約（「サイズ：ショート／トール +50円」）。
 /// このメニューにそのセットが付いているか。
 fn uses_preset(groups: Option<&[ChoiceGroup]>, preset_id: &str) -> bool {
     groups
         .into_iter()
         .flatten()
         .any(|group| group.preset.as_deref() == Some(preset_id))
-}
-
-/// チェックの行に出すセットの中身（「サイズ：トール・グランデ／ショット追加：+¥50」など）。
-fn preset_contents(preset: &Value) -> String {
-    preset_groups(preset)
-        .map(|groups| {
-            groups
-                .iter()
-                .map(preset_summary)
-                .collect::<Vec<_>>()
-                .join("｜")
-        })
-        .unwrap_or_default()
 }
 
 pub(crate) fn preset_summary(group: &ChoiceGroup) -> String {
@@ -310,6 +296,28 @@ pub(crate) fn preset_summary(group: &ChoiceGroup) -> String {
         .collect::<Vec<_>>()
         .join("／");
     format!("{}：{options}", group.name.trim())
+}
+
+/// `shift` と同じだが、`movable` でない行（画面のこの欄に出していない、セットのまとまり）は
+/// 飛ばして、見えている隣の行と入れ替える。
+fn shift_movable<T>(
+    rows: &mut [T],
+    key: usize,
+    step: isize,
+    key_of: impl Fn(&T) -> usize,
+    movable: impl Fn(&T) -> bool,
+) {
+    let Some(index) = rows.iter().position(|row| key_of(row) == key) else {
+        return;
+    };
+    let mut target = index as isize + step;
+    while (0..rows.len() as isize).contains(&target) {
+        if movable(&rows[target as usize]) {
+            rows.swap(index, target as usize);
+            return;
+        }
+        target += step;
+    }
 }
 
 /// 写すときに、同じ名前のものは重ねない。
@@ -599,6 +607,171 @@ pub fn upsert(items: &mut Vec<Value>, saved: Value) {
     }
 }
 
+/// 画面の上の切り替え。長い 1 枚を、見たいところだけに分ける。
+const TAB_LABELS: [&str; 3] = ["基本", "選択肢", "公開・期間"];
+/// 名前・価格・写真・カテゴリ・説明と、今日の売り切れ。
+const BASIC_TAB: usize = 0;
+/// 種類・選択肢セット・このメニューだけの選択肢。
+const CHOICES_TAB: usize = 1;
+/// お客さまへの公開と販売期間。
+const SALE_TAB: usize = 2;
+
+/// カテゴリを選ぶシートの行の key。
+const NO_CATEGORY_KEY: &str = "category:none";
+const EDIT_CATEGORIES_KEY: &str = "category:edit";
+const CATEGORY_KEY_PREFIX: &str = "category:name:";
+
+/// カテゴリを選ぶシートに並べる名前。いま入っている名前が店のカテゴリに無い
+/// （前に打った名前など）ときも、消えないよう先頭に出す。
+fn category_options(categories: &[String], current: &str) -> Vec<String> {
+    let current = current.trim();
+    let mut names: Vec<String> = Vec::new();
+    if !current.is_empty() && !categories.iter().any(|name| name.trim() == current) {
+        names.push(current.to_owned());
+    }
+    for name in categories.iter().map(|name| name.trim()) {
+        if !name.is_empty() && !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+/// カテゴリを選ぶシートの中身（`Sheet` の JSON）。いま選んでいる行に ✓ を付け、
+/// 下に「カテゴリを足す・名前や順番を変える」を置く。
+fn category_sections(categories: &[String], current: &str) -> String {
+    let current = current.trim();
+    let check = |on: bool| if on { "check" } else { "none" };
+    let mut rows = vec![json!({
+        "key": NO_CATEGORY_KEY,
+        "title": "カテゴリなし",
+        "accessory": check(current.is_empty()),
+    })];
+    rows.extend(
+        category_options(categories, current)
+            .into_iter()
+            .map(|name| {
+                json!({
+                    "key": format!("{CATEGORY_KEY_PREFIX}{name}"),
+                    "accessory": check(name == current),
+                    "title": name,
+                })
+            }),
+    );
+    json!([
+        { "title": "", "rows": rows },
+        { "title": "", "rows": [{
+            "key": EDIT_CATEGORIES_KEY,
+            "title": "カテゴリを足す・名前や順番を変える",
+            "symbol": "pencil",
+            "color": "#8E8E93",
+            "accessory": "chevron",
+        }] },
+    ])
+    .to_string()
+}
+
+/// シートで押した行から、選んだカテゴリ（空はカテゴリなし）。カテゴリの行でなければ `None`。
+fn picked_category(key: &str) -> Option<String> {
+    if key == NO_CATEGORY_KEY {
+        return Some(String::new());
+    }
+    key.strip_prefix(CATEGORY_KEY_PREFIX).map(str::to_owned)
+}
+
+/// カテゴリの画面で 1 つだけ新しく足したら、その名前（そのまま選ぶ）。
+/// 名前を変えただけのものは足したうちに数えない。
+fn added_category(before: &[String], saved: &SavedCategories) -> Option<String> {
+    let mut added = saved.names.iter().filter(|name| {
+        !before.iter().any(|old| old.trim() == name.trim())
+            && !saved.renamed.iter().any(|(_, new)| new == *name)
+    });
+    match (added.next(), added.next()) {
+        (Some(name), None) => Some(name.trim().to_owned()),
+        _ => None,
+    }
+}
+
+/// 種類・選択肢を写せる、ほかのメニュー 1 件。
+#[derive(Clone, Debug, PartialEq)]
+struct CopySource {
+    id: String,
+    name: String,
+    price: Option<i64>,
+    /// 同じ名前のメニューを見分けるための「ドリンク · ¥500」。
+    detail: String,
+}
+
+/// 写せるメニュー。自分と、名前の無いものは外し、同じメニューは 1 回だけ出す。
+fn copy_sources(others: &[Value], own_id: &str) -> Vec<CopySource> {
+    let mut sources: Vec<CopySource> = Vec::new();
+    for other in others {
+        let id = features::id(other);
+        let name = other["name"].as_str().unwrap_or_default().trim().to_owned();
+        if id.is_empty() || id == own_id || name.is_empty() {
+            continue;
+        }
+        if sources.iter().any(|known| known.id == id) {
+            continue;
+        }
+        let price = other["price"].as_i64();
+        let detail = [
+            other["category"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
+            price.map(crate::staff::yen).unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+        sources.push(CopySource {
+            id,
+            name,
+            price,
+            detail,
+        });
+    }
+    sources
+}
+
+const COPY_KEY_PREFIX: &str = "copy:";
+
+/// 写すメニューを選ぶシートの中身（`Sheet` の JSON）。
+fn copy_sections(sources: &[CopySource]) -> String {
+    let rows: Vec<Value> = sources
+        .iter()
+        .map(|source| {
+            json!({
+                "key": format!("{COPY_KEY_PREFIX}{}", source.id),
+                "title": source.name,
+                "subtitle": source.detail,
+                "accessory": "none",
+            })
+        })
+        .collect();
+    json!([{ "title": "押したメニューの種類と選択肢を、このメニューに足します", "rows": rows }])
+        .to_string()
+}
+
+/// 選択肢セットの行に出す、中のまとまりの名前（「サイズ・ショット追加」）。
+fn preset_group_names(preset: &Value) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for group in preset["optionGroups"].as_array().into_iter().flatten() {
+        let name = group["name"].as_str().unwrap_or_default().trim();
+        if !name.is_empty() && !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
+    if names.is_empty() {
+        "選択肢がまだありません".to_owned()
+    } else {
+        names.join("・")
+    }
+}
+
 fn field_style() -> Css {
     css!(
         height: px(48),
@@ -753,23 +926,21 @@ pub fn menu_editor(
         }
     });
     // ほかのメニューから種類と選択肢を写す。写すのは画面の中だけで、保存で Field に入る。
-    let others: Vec<(String, String, Option<i64>)> = others
-        .iter()
-        .map(|other| {
-            (
-                features::id(other),
-                other["name"].as_str().unwrap_or_default().trim().to_owned(),
-                other["price"].as_i64(),
-            )
-        })
-        .filter(|(other_id, name, _)| !other_id.is_empty() && *other_id != id && !name.is_empty())
-        .collect();
-    let has_others = !others.is_empty();
-    let others = signal(others);
+    // 写せるメニューは、押すと下から出るシートに並べる（画面の途中には並べない）。
+    let sources = copy_sources(&others, &id);
+    let has_others = !sources.is_empty();
+    let copy_list = signal(copy_sections(&sources));
+    let sources = signal(sources);
+    let picking_copy = signal(false);
     let copy_note = signal(String::new());
     let copying = signal(false);
     let copy_from = Callback::new(
-        move |(source_id, source_name, source_price): (String, String, Option<i64>)| {
+        move |CopySource {
+                  id: source_id,
+                  name: source_name,
+                  price: source_price,
+                  ..
+              }: CopySource| {
             let Some(current) = tenant.get_untracked() else {
                 return;
             };
@@ -918,9 +1089,14 @@ pub fn menu_editor(
         });
     });
     let categories = signal(categories.clone());
-    let has_categories = computed(move || categories.with(|names| !names.is_empty()));
+    // カテゴリは 1 行だけ置き、押すと下から出るシートで選ぶ。
+    let picking_category = signal(false);
+    let category_list =
+        computed(move || categories.with(|names| category_sections(names, &category.get())));
     // カテゴリそのものを整える画面を重ねているか。
     let arranging = signal(false);
+    // いま見せている切り替え（基本・選択肢・公開・期間）。
+    let tab = signal(BASIC_TAB);
 
     // 入力中に右へ引いて戻ると打った内容が消えるので、この画面の間は止める。
     if let Some(back) = use_context::<BackSwipe>() {
@@ -949,7 +1125,10 @@ pub fn menu_editor(
             published: published.get_untracked(),
         }) {
             Ok(body) => body,
-            Err(message) => return error.set(message),
+            Err(message) => {
+                tab.set(BASIC_TAB);
+                return error.set(message);
+            }
         };
         let (start, end) = (sale_start.get_untracked(), sale_end.get_untracked());
         if start.trim() != saved_start || end.trim() != saved_end {
@@ -958,7 +1137,10 @@ pub fn menu_editor(
                     body["saleStartsAt"] = starts_at;
                     body["saleEndsAt"] = ends_at;
                 }
-                Err(message) => return error.set(message),
+                Err(message) => {
+                    tab.set(SALE_TAB);
+                    return error.set(message);
+                }
             }
         }
         if let Some(rows) = variants.get_untracked()
@@ -971,7 +1153,10 @@ pub fn menu_editor(
         {
             match variants_body(&rows, &saved_variants.get_untracked()) {
                 Ok(rows) => body["variants"] = rows,
-                Err(message) => return error.set(message),
+                Err(message) => {
+                    tab.set(CHOICES_TAB);
+                    return error.set(message);
+                }
             }
         }
         if let Some(groups) = choices.get_untracked()
@@ -979,7 +1164,10 @@ pub fn menu_editor(
         {
             match choices_body(&groups) {
                 Ok(groups) => body["optionGroups"] = groups,
-                Err(message) => return error.set(message),
+                Err(message) => {
+                    tab.set(CHOICES_TAB);
+                    return error.set(message);
+                }
             }
         }
         busy.set(true);
@@ -1042,19 +1230,10 @@ pub fn menu_editor(
                 on_action: move |_| save.call(),
             )
             KeyboardObserver(on_change: move |height: f32| keyboard.set(height))
+            // 長い 1 枚にせず、見たいところだけを出す。切り替えは上に止めておく。
+            SegmentedControl(labels: TAB_LABELS.to_vec(), selected: tab)
             Show(when: move || importing.get()) {
-                View(
-                    style: css!(
-                        position: PositionKind::Absolute,
-                        top: px(0),
-                        bottom: px(0),
-                        left: px(0),
-                        right: px(0),
-                        display: Display::Flex,
-                        flex_direction: FlexDirection::Column,
-                    )
-                    .z_index(20),
-                ) {
+                View(style: overlay_style()) {
                     MenuImport(
                         token: token,
                         tenant: tenant,
@@ -1064,18 +1243,7 @@ pub fn menu_editor(
                 }
             }
             Show(when: move || editing_presets.get()) {
-                View(
-                    style: css!(
-                        position: PositionKind::Absolute,
-                        top: px(0),
-                        bottom: px(0),
-                        left: px(0),
-                        right: px(0),
-                        display: Display::Flex,
-                        flex_direction: FlexDirection::Column,
-                    )
-                    .z_index(20),
-                ) {
+                View(style: overlay_style()) {
                     OptionPresetEditor(
                         token: token,
                         tenant: tenant,
@@ -1092,18 +1260,7 @@ pub fn menu_editor(
                 }
             }
             Show(when: move || arranging.get()) {
-                View(
-                    style: css!(
-                        position: PositionKind::Absolute,
-                        top: px(0),
-                        bottom: px(0),
-                        left: px(0),
-                        right: px(0),
-                        display: Display::Flex,
-                        flex_direction: FlexDirection::Column,
-                    )
-                    .z_index(20),
-                ) {
+                View(style: overlay_style()) {
                     CategoryEditor(
                         token: token,
                         tenant: tenant,
@@ -1115,11 +1272,50 @@ pub fn menu_editor(
                             if let Some((_, new)) = saved.renamed.iter().find(|(old, _)| old == typed.trim()) {
                                 category.set(new.clone());
                             }
+                            // 1 つ足したなら、このメニューに付けるために足したはず。そのまま選んでおく。
+                            if let Some(added) = added_category(&categories.get_untracked(), &saved) {
+                                category.set(added);
+                            }
                             categories.set(saved.names);
                             arranging.set(false);
                         },
                     )
                 }
+            }
+            PickerSheet(
+                open: picking_category,
+                title: "カテゴリを選ぶ",
+                sections: category_list,
+                search: "",
+                on_select: move |key: String| {
+                    if key == EDIT_CATEGORIES_KEY {
+                        picking_category.set(false);
+                        arranging.set(true);
+                    } else if let Some(name) = picked_category(&key) {
+                        category.set(name);
+                        picking_category.set(false);
+                    }
+                },
+            )
+            Show(when: move || has_others) {
+                PickerSheet(
+                    open: picking_copy,
+                    title: "ほかのメニューから写す",
+                    sections: computed(move || copy_list.get()),
+                    search: "メニューを検索",
+                    on_select: move |key: String| {
+                        let Some(source_id) = key.strip_prefix(COPY_KEY_PREFIX) else {
+                            return;
+                        };
+                        let found = sources.with_untracked(|all| {
+                            all.iter().find(|source| source.id == source_id).cloned()
+                        });
+                        if let Some(source) = found {
+                            picking_copy.set(false);
+                            copy_from.run(source);
+                        }
+                    },
+                )
             }
             ScrollView(style: scroll_style()) {
                 View(style: scroll_content_style()) {
@@ -1129,11 +1325,233 @@ pub fn menu_editor(
                     Show(when: move || !error.get().is_empty()) {
                         ErrorNotice(message: computed(move || error.get()))
                     }
-                    Show(when: move || has_storefront) {
-                        SectionHeader(title: "今日の販売")
-                        Show(when: move || !sold_out_error.get().is_empty()) {
-                            ErrorNotice(message: computed(move || sold_out_error.get()))
+                    // ───── 基本：今日の販売・名前・価格・写真・カテゴリ・説明 ─────
+                    View(style: computed(move || tab_page_style(tab.get() == BASIC_TAB))) {
+                        Show(when: move || is_new) {
+                            View(
+                                style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(8), px(16), px(0), px(16))),
+                            ) {
+                                View(style: chip_style(false), on_tap: move |_| importing.set(true)) {
+                                    Text(value: "メニュー表の写真からまとめて追加", style: chip_text_style(false))
+                                }
+                            }
                         }
+                        Show(when: move || has_storefront) {
+                            SectionHeader(title: "今日の販売")
+                            Show(when: move || !sold_out_error.get().is_empty()) {
+                                ErrorNotice(message: computed(move || sold_out_error.get()))
+                            }
+                            View(
+                                style: css!(
+                                    display: Display::Flex,
+                                    flex_direction: FlexDirection::Row,
+                                    gap: px(8),
+                                    padding: (px(0), px(16)),
+                                ),
+                            ) {
+                                View(
+                                    style: computed(move || chip_style(sold_out.get() == Some(false))),
+                                    on_tap: move |_| toggle_sold_out.run(false),
+                                ) {
+                                    Text(value: "販売中", style: computed(move || chip_text_style(sold_out.get() == Some(false))))
+                                }
+                                View(
+                                    style: computed(move || chip_style(sold_out.get() == Some(true))),
+                                    on_tap: move |_| toggle_sold_out.run(true),
+                                ) {
+                                    Text(value: "売り切れ", style: computed(move || chip_text_style(sold_out.get() == Some(true))))
+                                }
+                            }
+                            FootNote(text: computed(move || match (sold_out_busy.get(), sold_out.get()) {
+                                (true, _) => "切り替えています…".to_owned(),
+                                (false, None) => "読み込んでいます…".to_owned(),
+                                (false, Some(true)) => "注文画面で選べません。押すとすぐ切り替わります。".to_owned(),
+                                (false, Some(false)) => "押すとすぐ切り替わります（保存は要りません）。".to_owned(),
+                            }))
+                        }
+                        SectionHeader(title: "メニュー名・価格")
+                        View(style: group_style()) {
+                            View(style: form_row_style().border_bottom(hairline())) {
+                                Input(
+                                    text: name,
+                                    placeholder: "メニュー名",
+                                    return_key: ReturnKey::Next,
+                                    auto_focus: is_new,
+                                    style: field_style(),
+                                )
+                            }
+                            View(style: form_row_style()) {
+                                Input(
+                                    text: price,
+                                    placeholder: "価格（円）",
+                                    keyboard_type: KeyboardType::Number,
+                                    style: field_style(),
+                                )
+                            }
+                        }
+                        SectionHeader(title: "カテゴリ・説明")
+                        View(style: group_style()) {
+                            // カテゴリは押すとシートで選ぶ。足す・名前を変えるもシートの中から。
+                            View(
+                                style: choice_row_style().height(px(48)).border_bottom(hairline()),
+                                on_tap: move |_| picking_category.set(true),
+                            ) {
+                                Text(value: "カテゴリ", style: css!(color: hex(LABEL), font_size: px(17), flex_grow: 1.0))
+                                Text(
+                                    value: computed(move || {
+                                        let name = category.get();
+                                        if name.trim().is_empty() { "なし".to_owned() } else { name.trim().to_owned() }
+                                    }),
+                                    max_lines: 1u32,
+                                    style: css!(color: hex(SECONDARY_LABEL), font_size: px(17), flex_shrink: 1.0)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                )
+                                Text(
+                                    value: "›",
+                                    style: css!(color: hex(CHEVRON), font_size: px(26), padding: (px(0), px(16), px(0), px(8)), flex_shrink: 0.0),
+                                )
+                            }
+                            View(style: form_row_style()) {
+                                Input(
+                                    text: description,
+                                    placeholder: "説明（空でもよい）",
+                                    return_key: ReturnKey::Done,
+                                    style: field_style(),
+                                )
+                            }
+                        }
+                        SectionHeader(title: "写真")
+                        Show(when: move || !photo_error.get().is_empty()) {
+                            ErrorNotice(message: computed(move || photo_error.get()))
+                        }
+                        View(style: group_style()) {
+                            View(style: choice_row_style().gap(px(12)).min_height(px(56))) {
+                                Show(when: move || !is_new) {
+                                    AttachButton(
+                                        on_pick: move |file: field_glass::PickedFile| on_photo.run(file),
+                                        style: css!(width: px(40), height: px(40), flex_shrink: 0.0),
+                                    )
+                                }
+                                Text(
+                                    value: computed(move || match (is_new, photo_busy.get(), photo_count.get()) {
+                                        (true, _, _) => "いちど保存すると、写真を付けられます".to_owned(),
+                                        (false, true, _) => "写真を上げています…".to_owned(),
+                                        (false, false, 0) => "写真なし。＋で撮るか選ぶと、すぐ付きます".to_owned(),
+                                        (false, false, _) => "写真あり。＋で選び直すと差し替わります".to_owned(),
+                                    }),
+                                    style: css!(color: hex(SECONDARY_LABEL), font_size: px(15), flex_grow: 1.0, padding_right: px(16)).flex_basis(px(0)),
+                                )
+                            }
+                        }
+                    }
+                    // ───── 選択肢：種類・選択肢セット・このメニューだけの選択肢 ─────
+                    View(style: computed(move || tab_page_style(tab.get() == CHOICES_TAB))) {
+                        SectionHeader(title: "種類（味など、1 つだけ選ぶもの）")
+                        Show(when: move || variants.with(Option::is_none) && variants_error.get().is_empty()) {
+                            Notice(message: "種類を読み込んでいます…")
+                        }
+                        Show(when: move || !variants_error.get().is_empty()) {
+                            ErrorNotice(message: computed(move || {
+                                format!("{}。ほかの項目は保存できます。種類は今のまま残ります。", variants_error.get())
+                            }))
+                            View(
+                                style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(0), px(16))),
+                            ) {
+                                View(style: chip_style(false), on_tap: move |_| load_variants.call()) {
+                                    Text(value: "もう一度読み込む", style: chip_text_style(false))
+                                }
+                            }
+                        }
+                        Show(when: move || variants.with(Option::is_some)) {
+                            VariantsForm(variants: variants)
+                        }
+                        Show(when: move || presets.with(Option::is_some)) {
+                            SectionHeader(title: "選択肢セット")
+                            View(style: group_style()) {
+                                ForEach(
+                                    each: move || presets.get().unwrap_or_default(),
+                                    key: |preset: &Value| preset["id"].as_str().unwrap_or_default().to_owned(),
+                                    children: move |preset: ReadSignal<Value>| {
+                                        let preset = preset.get_untracked();
+                                        let id = preset["id"].as_str().unwrap_or_default().to_owned();
+                                        let name = preset["name"].as_str().unwrap_or_default().to_owned();
+                                        let groups = preset_group_names(&preset);
+                                        let on = computed(move || choices.with(|groups| uses_preset(groups.as_deref(), &id)));
+                                        render! {
+                                            View(
+                                                style: choice_row_style().border_bottom(hairline()).min_height(px(56)).gap(px(12)),
+                                                on_tap: move |_| toggle_preset.run(preset.clone()),
+                                            ) {
+                                                View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(2), flex_grow: 1.0, padding: (px(8), px(0))).flex_basis(px(0))) {
+                                                    Text(value: name, max_lines: 1u32, style: css!(color: hex(LABEL), font_size: px(17)).text_overflow(TextOverflow::Ellipsis))
+                                                    Text(value: groups, max_lines: 1u32, style: css!(color: hex(SECONDARY_LABEL), font_size: px(14)).text_overflow(TextOverflow::Ellipsis))
+                                                }
+                                                CheckMark(on: on)
+                                            }
+                                        }
+                                    },
+                                )
+                                View(
+                                    style: choice_row_style().height(px(48)),
+                                    on_tap: move |_| editing_presets.set(true),
+                                ) {
+                                    Text(value: "＋ セットを作る・直す", style: css!(color: hex(TINT), font_size: px(17)))
+                                }
+                            }
+                            FootNote(text: computed(move || {
+                                let note = preset_note.get();
+                                if note.is_empty() {
+                                    "押すと付け外しできます。セットの中身を直すと、付けているメニューすべてで変わります。".to_owned()
+                                } else {
+                                    note
+                                }
+                            }))
+                        }
+                        SectionHeader(title: "このメニューだけの選択肢（HOT・ICE、サイズなど）")
+                        Show(when: move || choices.with(Option::is_none) && choices_error.get().is_empty()) {
+                            Notice(message: "選択肢を読み込んでいます…")
+                        }
+                        Show(when: move || !choices_error.get().is_empty()) {
+                            ErrorNotice(message: computed(move || {
+                                format!("{}。ほかの項目は保存できます。選択肢は今のまま残ります。", choices_error.get())
+                            }))
+                            View(
+                                style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(0), px(16))),
+                            ) {
+                                View(style: chip_style(false), on_tap: move |_| load_choices.call()) {
+                                    Text(value: "もう一度読み込む", style: chip_text_style(false))
+                                }
+                            }
+                        }
+                        Show(when: move || choices.with(Option::is_some)) {
+                            ChoiceGroupsForm(choices: choices, preset_names: preset_names)
+                        }
+                        Show(when: move || has_others) {
+                            SectionHeader(title: "ほかのメニューから写す")
+                            View(style: group_style()) {
+                                View(
+                                    style: choice_row_style().height(px(48)),
+                                    on_tap: move |_| {
+                                        if !copying.get_untracked() {
+                                            picking_copy.set(true);
+                                        }
+                                    },
+                                ) {
+                                    Text(value: "種類・選択肢をほかのメニューから写す", style: css!(color: hex(TINT), font_size: px(17), flex_grow: 1.0))
+                                    Text(
+                                        value: "›",
+                                        style: css!(color: hex(CHEVRON), font_size: px(26), padding: (px(0), px(16), px(0), px(8)), flex_shrink: 0.0),
+                                    )
+                                }
+                            }
+                            Show(when: move || !copy_note.get().is_empty()) {
+                                FootNote(text: computed(move || copy_note.get()))
+                            }
+                        }
+                    }
+                    // ───── 公開・期間：お客さまへの公開と販売期間 ─────
+                    View(style: computed(move || tab_page_style(tab.get() == SALE_TAB))) {
+                        SectionHeader(title: "お客さまへの公開")
                         View(
                             style: css!(
                                 display: Display::Flex,
@@ -1143,345 +1561,74 @@ pub fn menu_editor(
                             ),
                         ) {
                             View(
-                                style: computed(move || chip_style(sold_out.get() == Some(false))),
-                                on_tap: move |_| toggle_sold_out.run(false),
+                                style: computed(move || chip_style(published.get())),
+                                on_tap: move |_| published.set(true),
                             ) {
-                                Text(value: "販売中", style: computed(move || chip_text_style(sold_out.get() == Some(false))))
+                                Text(value: "公開する", style: computed(move || chip_text_style(published.get())))
                             }
                             View(
-                                style: computed(move || chip_style(sold_out.get() == Some(true))),
-                                on_tap: move |_| toggle_sold_out.run(true),
+                                style: computed(move || chip_style(!published.get())),
+                                on_tap: move |_| published.set(false),
                             ) {
-                                Text(value: "売り切れ", style: computed(move || chip_text_style(sold_out.get() == Some(true))))
+                                Text(value: "非公開", style: computed(move || chip_text_style(!published.get())))
                             }
                         }
-                        Text(
-                            value: computed(move || match (sold_out_busy.get(), sold_out.get()) {
-                                (true, _) => "切り替えています…".to_owned(),
-                                (false, None) => "読み込んでいます…".to_owned(),
-                                (false, Some(true)) => "注文画面で選べません。押すとすぐ切り替わります。".to_owned(),
-                                (false, Some(false)) => "押すとすぐ切り替わります（保存は要りません）。".to_owned(),
-                            }),
-                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), padding: (px(6), px(16), px(0), px(16))),
-                        )
-                    }
-                    Show(when: move || is_new) {
-                        View(
-                            style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(16), px(16), px(0), px(16))),
-                        ) {
-                            View(style: chip_style(false), on_tap: move |_| importing.set(true)) {
-                                Text(value: "メニュー表の写真からまとめて追加", style: chip_text_style(false))
+                        SectionHeader(title: "販売期間（期間限定メニュー）")
+                        View(style: group_style()) {
+                            View(style: form_row_style().border_bottom(hairline())) {
+                                Input(
+                                    text: sale_start,
+                                    placeholder: "開始日（例：12/20、空なら今すぐ）",
+                                    style: field_style(),
+                                )
                             }
-                        }
-                    }
-                    SectionHeader(title: "メニュー名・価格")
-                    View(style: group_style()) {
-                        View(style: form_row_style().border_bottom(hairline())) {
-                            Input(
-                                text: name,
-                                placeholder: "メニュー名",
-                                return_key: ReturnKey::Next,
-                                auto_focus: is_new,
-                                style: field_style(),
-                            )
-                        }
-                        View(style: form_row_style()) {
-                            Input(
-                                text: price,
-                                placeholder: "価格（円）",
-                                keyboard_type: KeyboardType::Number,
-                                style: field_style(),
-                            )
-                        }
-                    }
-                    SectionHeader(title: "写真")
-                    Show(when: move || !photo_error.get().is_empty()) {
-                        ErrorNotice(message: computed(move || photo_error.get()))
-                    }
-                    View(style: choice_row_style().gap(px(12)).padding((px(8), px(16)))) {
-                        Show(when: move || !is_new) {
-                            AttachButton(
-                                on_pick: move |file: field_glass::PickedFile| on_photo.run(file),
-                                style: css!(width: px(40), height: px(40), flex_shrink: 0.0),
-                            )
-                        }
-                        Text(
-                            value: computed(move || match (is_new, photo_busy.get(), photo_count.get()) {
-                                (true, _, _) => "いちど保存すると、写真を付けられます".to_owned(),
-                                (false, true, _) => "写真を上げています…".to_owned(),
-                                (false, false, 0) => "写真なし。＋で撮るか選ぶと、すぐ付きます".to_owned(),
-                                (false, false, _) => "写真あり。＋で選び直すと差し替わります".to_owned(),
-                            }),
-                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(15), flex_grow: 1.0),
-                        )
-                    }
-                    SectionHeader(title: "カテゴリ")
-                    View(style: group_style()) {
-                        View(style: form_row_style()) {
-                            Input(
-                                text: category,
-                                placeholder: "カテゴリ（空でもよい）",
-                                return_key: ReturnKey::Next,
-                                style: field_style(),
-                            )
-                        }
-                    }
-                    View(
-                        style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(8), px(16), px(0), px(16))),
-                    ) {
-                        View(style: chip_style(false), on_tap: move |_| arranging.set(true)) {
-                            Text(value: "カテゴリを足す・名前や順番を変える", style: chip_text_style(false))
-                        }
-                    }
-                    Show(when: move || has_categories.get()) {
-                        ScrollView(
-                            axis: ScrollAxis::Horizontal,
-                            style: css!(height: px(32), flex_shrink: 0.0, margin_top: px(8)),
-                        ) {
-                            View(
-                                style: css!(
-                                    display: Display::Flex,
-                                    flex_direction: FlexDirection::Row,
-                                    gap: px(8),
-                                    padding: (px(0), px(16)),
-                                ),
-                            ) {
-                                ForEach(
-                                    each: move || categories.get(),
-                                    key: |name: &String| name.clone(),
-                                    children: move |name: ReadSignal<String>| {
-                                        let name = name.get_untracked();
-                                        let for_style = name.clone();
-                                        let for_text = name.clone();
-                                        let for_tap = name.clone();
-                                        render! {
-                                            View(
-                                                style: computed(move || {
-                                                    chip_style(category.get().trim() == for_style)
-                                                }),
-                                                on_tap: move |_| category.set(for_tap.clone()),
-                                            ) {
-                                                Text(
-                                                    value: name,
-                                                    max_lines: 1u32,
-                                                    style: computed(move || {
-                                                        chip_text_style(category.get().trim() == for_text)
-                                                    }),
-                                                )
-                                            }
-                                        }
-                                    },
+                            View(style: form_row_style()) {
+                                Input(
+                                    text: sale_end,
+                                    placeholder: "終了日（この日まで、空ならずっと）",
+                                    style: field_style(),
                                 )
                             }
                         }
-                    }
-                    SectionHeader(title: "説明")
-                    View(style: group_style()) {
-                        View(style: form_row_style()) {
-                            Input(
-                                text: description,
-                                placeholder: "説明（空でもよい）",
-                                return_key: ReturnKey::Done,
-                                style: field_style(),
-                            )
-                        }
-                    }
-                    Show(when: move || has_others) {
-                        SectionHeader(title: "ほかのメニューから種類・選択肢を写す")
-                        ScrollView(
-                            axis: ScrollAxis::Horizontal,
-                            style: css!(height: px(32), flex_shrink: 0.0),
+                        View(
+                            style: css!(
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Row,
+                                gap: px(8),
+                                padding: (px(8), px(16), px(0), px(16)),
+                            ),
                         ) {
                             View(
-                                style: css!(
-                                    display: Display::Flex,
-                                    flex_direction: FlexDirection::Row,
-                                    gap: px(8),
-                                    padding: (px(0), px(16)),
-                                ),
+                                style: chip_style(false),
+                                on_tap: move |_| sale_start.set(show_day(today_in_japan())),
                             ) {
-                                ForEach(
-                                    each: move || others.get(),
-                                    key: |other: &(String, String, Option<i64>)| other.0.clone(),
-                                    children: move |other: ReadSignal<(String, String, Option<i64>)>| {
-                                        let other = other.get_untracked();
-                                        let label = other.1.clone();
-                                        render! {
-                                            View(style: chip_style(false), on_tap: move |_| copy_from.run(other.clone())) {
-                                                Text(value: label, max_lines: 1u32, style: chip_text_style(false))
-                                            }
-                                        }
-                                    },
-                                )
+                                Text(value: "今日から", style: chip_text_style(false))
                             }
-                        }
-                        Show(when: move || !copy_note.get().is_empty()) {
-                            Text(
-                                value: computed(move || copy_note.get()),
-                                style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), padding: (px(6), px(16), px(0), px(16))),
-                            )
-                        }
-                    }
-                    SectionHeader(title: "種類（味など、1 つだけ選ぶもの）")
-                    Show(when: move || variants.with(Option::is_none) && variants_error.get().is_empty()) {
-                        Notice(message: "種類を読み込んでいます…")
-                    }
-                    Show(when: move || !variants_error.get().is_empty()) {
-                        ErrorNotice(message: computed(move || {
-                            format!("{}。ほかの項目は保存できます。種類は今のまま残ります。", variants_error.get())
-                        }))
-                        View(
-                            style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(0), px(16))),
-                        ) {
-                            View(style: chip_style(false), on_tap: move |_| load_variants.call()) {
-                                Text(value: "もう一度読み込む", style: chip_text_style(false))
-                            }
-                        }
-                    }
-                    Show(when: move || variants.with(Option::is_some)) {
-                        VariantsForm(variants: variants)
-                    }
-                    Show(when: move || presets.with(Option::is_some)) {
-                        SectionHeader(title: "選択肢セット（チェックしたものを、このメニューに付ける）")
-                        ForEach(
-                            each: move || presets.get().unwrap_or_default(),
-                            key: |preset: &Value| preset["id"].as_str().unwrap_or_default().to_owned(),
-                            children: move |preset: ReadSignal<Value>| {
-                                let preset = preset.get_untracked();
-                                let id = preset["id"].as_str().unwrap_or_default().to_owned();
-                                let name = preset["name"].as_str().unwrap_or_default().to_owned();
-                                let summary = preset_contents(&preset);
-                                let on = computed(move || choices.with(|groups| uses_preset(groups.as_deref(), &id)));
-                                render! {
-                                    View(
-                                        style: choice_row_style().border_bottom(hairline()).min_height(px(52)),
-                                        on_tap: move |_| toggle_preset.run(preset.clone()),
-                                    ) {
-                                        Text(
-                                            value: computed(move || if on.get() { "☑" } else { "☐" }.to_owned()),
-                                            style: css!(color: hex(TINT), font_size: px(22), width: px(36), flex_shrink: 0.0),
-                                        )
-                                        View(style: css!(flex_grow: 1.0, flex_basis: px(0))) {
-                                            Text(value: name, style: css!(font_size: px(17)))
-                                            Text(value: summary, style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)))
-                                        }
+                            View(
+                                style: chip_style(false),
+                                on_tap: move |_| {
+                                    use chrono::Datelike;
+                                    let today = today_in_japan();
+                                    let next_month = today.with_day(1).and_then(|d| d.checked_add_months(chrono::Months::new(1)));
+                                    if let Some(last) = next_month.and_then(|d| d.pred_opt()) {
+                                        sale_end.set(show_day(last));
                                     }
-                                }
-                            },
-                        )
-                        View(
-                            style: choice_row_style().height(px(48)),
-                            on_tap: move |_| editing_presets.set(true),
-                        ) {
-                            Text(value: "＋ セットを作る・直す", style: css!(color: hex(TINT), font_size: px(17)))
-                        }
-                        Text(
-                            value: computed(move || {
-                                let note = preset_note.get();
-                                if note.is_empty() {
-                                    "セットの中身を直すと、チェックしているメニューすべてで変わります。".to_owned()
-                                } else {
-                                    note
-                                }
-                            }),
-                            style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), padding: (px(6), px(16), px(0), px(16))),
-                        )
-                    }
-                    SectionHeader(title: "選択肢（HOT・ICE、サイズなど）")
-                    Show(when: move || choices.with(Option::is_none) && choices_error.get().is_empty()) {
-                        Notice(message: "選択肢を読み込んでいます…")
-                    }
-                    Show(when: move || !choices_error.get().is_empty()) {
-                        ErrorNotice(message: computed(move || {
-                            format!("{}。ほかの項目は保存できます。選択肢は今のまま残ります。", choices_error.get())
-                        }))
-                        View(
-                            style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, padding: (px(0), px(16))),
-                        ) {
-                            View(style: chip_style(false), on_tap: move |_| load_choices.call()) {
-                                Text(value: "もう一度読み込む", style: chip_text_style(false))
+                                },
+                            ) {
+                                Text(value: "今月末まで", style: chip_text_style(false))
+                            }
+                            View(
+                                style: chip_style(false),
+                                on_tap: move |_| {
+                                    sale_start.set(String::new());
+                                    sale_end.set(String::new());
+                                },
+                            ) {
+                                Text(value: "期間なし", style: chip_text_style(false))
                             }
                         }
                     }
-                    Show(when: move || choices.with(Option::is_some)) {
-                        ChoiceGroupsForm(choices: choices, preset_names: preset_names)
-                    }
-                    SectionHeader(title: "販売期間（期間限定メニュー）")
-                    View(style: group_style()) {
-                        View(style: form_row_style().border_bottom(hairline())) {
-                            Input(
-                                text: sale_start,
-                                placeholder: "開始日（例：12/20、空なら今すぐ）",
-                                style: field_style(),
-                            )
-                        }
-                        View(style: form_row_style()) {
-                            Input(
-                                text: sale_end,
-                                placeholder: "終了日（この日まで、空ならずっと）",
-                                style: field_style(),
-                            )
-                        }
-                    }
-                    View(
-                        style: css!(
-                            display: Display::Flex,
-                            flex_direction: FlexDirection::Row,
-                            gap: px(8),
-                            padding: (px(8), px(16), px(0), px(16)),
-                        ),
-                    ) {
-                        View(
-                            style: chip_style(false),
-                            on_tap: move |_| sale_start.set(show_day(today_in_japan())),
-                        ) {
-                            Text(value: "今日から", style: chip_text_style(false))
-                        }
-                        View(
-                            style: chip_style(false),
-                            on_tap: move |_| {
-                                use chrono::Datelike;
-                                let today = today_in_japan();
-                                let next_month = today.with_day(1).and_then(|d| d.checked_add_months(chrono::Months::new(1)));
-                                if let Some(last) = next_month.and_then(|d| d.pred_opt()) {
-                                    sale_end.set(show_day(last));
-                                }
-                            },
-                        ) {
-                            Text(value: "今月末まで", style: chip_text_style(false))
-                        }
-                        View(
-                            style: chip_style(false),
-                            on_tap: move |_| {
-                                sale_start.set(String::new());
-                                sale_end.set(String::new());
-                            },
-                        ) {
-                            Text(value: "期間なし", style: chip_text_style(false))
-                        }
-                    }
-                    SectionHeader(title: "お客さまへの公開")
-                    View(
-                        style: css!(
-                            display: Display::Flex,
-                            flex_direction: FlexDirection::Row,
-                            gap: px(8),
-                            padding: (px(0), px(16)),
-                        ),
-                    ) {
-                        View(
-                            style: computed(move || chip_style(published.get())),
-                            on_tap: move |_| published.set(true),
-                        ) {
-                            Text(value: "公開する", style: computed(move || chip_text_style(published.get())))
-                        }
-                        View(
-                            style: computed(move || chip_style(!published.get())),
-                            on_tap: move |_| published.set(false),
-                        ) {
-                            Text(value: "非公開", style: computed(move || chip_text_style(!published.get())))
-                        }
-                    }
+                    // 保存と削除は、どの切り替えでも下に出す。
                     View(
                         style: css!(
                             display: Display::Flex,
@@ -1567,6 +1714,188 @@ pub fn menu_editor(
     }
 }
 
+/// 重ねて開く画面（カテゴリ・選択肢セット・写真から追加）の入れ物。
+fn overlay_style() -> Css {
+    css!(
+        position: PositionKind::Absolute,
+        top: px(0),
+        bottom: px(0),
+        left: px(0),
+        right: px(0),
+        display: Display::Flex,
+        flex_direction: FlexDirection::Column,
+    )
+    .z_index(20)
+}
+
+/// 切り替えの 1 枚。見えていない枚も消さずに隠すだけにして、打ちかけの内容を残す。
+fn tab_page_style(shown: bool) -> Css {
+    css!(
+        display: if shown { Display::Flex } else { Display::None },
+        flex_direction: FlexDirection::Column,
+    )
+}
+
+/// 欄の下の小さな灰色の説明。
+#[component]
+fn foot_note(text: Signal<String>) -> Element {
+    render! {
+        Text(
+            value: text,
+            style: css!(color: hex(SECONDARY_LABEL), font_size: px(13), padding: (px(6), px(32), px(0), px(32))),
+        )
+    }
+}
+
+/// 行の右の丸い印。付いているときは青い丸に白の ✓、付いていないときは灰色の輪。
+#[component]
+fn check_mark(on: Signal<bool>) -> Element {
+    render! {
+        View(
+            style: computed(move || {
+                let base = css!(
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    width: px(26),
+                    height: px(26),
+                    border_radius: px(13),
+                    margin_right: px(16),
+                    flex_shrink: 0.0,
+                );
+                if on.get() {
+                    base.background_color(hex(TINT))
+                } else {
+                    base.border(Border::new().width(px(1.5)).color(hex(CHEVRON)).style(BorderStyle::Solid))
+                }
+            }),
+        ) {
+            Show(when: move || on.get()) {
+                Text(
+                    value: "✓",
+                    style: css!(color: Color::hex(0xFFFFFF), font_size: px(15), font_weight: FontWeight::Numeric(700)),
+                )
+            }
+        }
+    }
+}
+
+/// 下から出る選ぶシート（カテゴリ・写すメニュー）。iOS は標準のシートで、`sections` は
+/// `Sheet` と同じ JSON。押された行の key で `on_select` を呼ぶ（閉じるのは呼ぶ側）。
+#[cfg(target_os = "ios")]
+#[component]
+fn picker_sheet(
+    open: RwSignal<bool>,
+    title: &'static str,
+    sections: Signal<String>,
+    search: &'static str,
+    on_select: Callback<String>,
+) -> Element {
+    render! {
+        SystemSheet(
+            open: computed(move || open.get()),
+            title: computed(move || title.to_owned()),
+            sections: sections,
+            search: computed(move || search.to_owned()),
+            on_select: move |key: String| on_select.run(key),
+            on_dismiss: move |_| open.set(false),
+        )
+    }
+}
+
+/// iOS 以外は、暗くした上に行を並べた板で代わりにする。
+#[cfg(not(target_os = "ios"))]
+#[component]
+fn picker_sheet(
+    open: RwSignal<bool>,
+    title: &'static str,
+    sections: Signal<String>,
+    search: &'static str,
+    on_select: Callback<String>,
+) -> Element {
+    let _ = search;
+    let rows = computed(move || sheet_rows(&sections.get()));
+    render! {
+        Show(when: move || open.get()) {
+            View(
+                style: css!(
+                    position: PositionKind::Absolute,
+                    top: px(0), bottom: px(0), left: px(0), right: px(0),
+                    background_color: Color::rgba(0, 0, 0, 0.4),
+                    padding: (px(72), px(24)),
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                ).z_index(30),
+                on_tap_catch: move |_| open.set(false),
+            ) {
+                View(
+                    style: css!(
+                        display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                        border_radius: px(10),
+                        background_color: cell_color(),
+                        overflow: Overflow::Hidden,
+                        flex_shrink: 1.0,
+                    )
+                    .min_height(px(0)),
+                ) {
+                    Text(value: title, style: css!(color: hex(LABEL), font_size: px(17), font_weight: FontWeight::Numeric(600), padding: (px(14), px(16))))
+                    ScrollView(style: scroll_style()) {
+                        View(style: scroll_content_style()) {
+                            ForEach(
+                                each: move || rows.get(),
+                                key: |row: &(String, String, String, bool)| row.0.clone(),
+                                children: move |row: ReadSignal<(String, String, String, bool)>| {
+                                    let (key, title, subtitle, checked) = row.get_untracked();
+                                    let has_subtitle = !subtitle.is_empty();
+                                    render! {
+                                        View(
+                                            style: choice_row_style().border_top(hairline()).min_height(px(48)),
+                                            on_tap_catch: move |_| on_select.run(key.clone()),
+                                        ) {
+                                            View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, flex_grow: 1.0, padding: (px(6), px(0))).flex_basis(px(0))) {
+                                                Text(value: title, style: css!(color: hex(LABEL), font_size: px(17)))
+                                                Show(when: move || has_subtitle) {
+                                                    Text(value: subtitle.clone(), style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)))
+                                                }
+                                            }
+                                            Show(when: move || checked) {
+                                                Text(value: "✓", style: css!(color: hex(TINT), font_size: px(17), padding_right: px(16)))
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// シートの JSON から（key, 題, 補足, ✓）の並び。iOS 以外の代わりの板で使う。
+#[cfg(any(test, not(target_os = "ios")))]
+fn sheet_rows(sections: &str) -> Vec<(String, String, String, bool)> {
+    let parsed: Value = serde_json::from_str(sections).unwrap_or_default();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    parsed
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|section| section["rows"].as_array().cloned().unwrap_or_default())
+        .map(|row| {
+            (
+                text(&row["key"]),
+                text(&row["title"]),
+                text(&row["subtitle"]),
+                row["accessory"] == "check",
+            )
+        })
+        .collect()
+}
+
 /// 種類の入力欄。1 行に名前と値段。値段が空ならメニューの価格と同じ。
 #[component]
 fn variants_form(variants: RwSignal<Option<Vec<Variant>>>) -> Element {
@@ -1649,8 +1978,9 @@ fn edit_group(
 }
 
 /// 選択肢の入力欄。まとまり（温度）ごとに 1 枚のカードで、中に HOT・ICE などを並べる。
-/// セットから当てたまとまりは、中身を見せて「外す」だけを置く。`preset_names` は
-/// セットの（id, 名前）。
+/// `preset_names` は選択肢セットの（id, 名前）。そこにあるセットのまとまりは、メニュー編集の
+/// 「選択肢セット」の行で付け外しするので、ここには出さない。一覧に無いセット（消した・
+/// 読めなかった）のまとまりだけ、中身を見せて「外す」を置く。
 #[component]
 pub(crate) fn choice_groups_form(
     choices: RwSignal<Option<Vec<ChoiceGroup>>>,
@@ -1670,7 +2000,12 @@ pub(crate) fn choice_groups_form(
     render! {
         View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Column, gap: px(12))) {
             ForEach(
-                each: move || choices.get().unwrap_or_default(),
+                each: move || {
+                    let listed = preset_names.get();
+                    let mut groups = choices.get().unwrap_or_default();
+                    groups.retain(|group| !shown_as_preset_row(group, &listed));
+                    groups
+                },
                 key: |group: &ChoiceGroup| group.key,
                 children: move |group: ReadSignal<ChoiceGroup>| {
                     let group = group.get_untracked();
@@ -1707,6 +2042,14 @@ pub(crate) fn choice_groups_form(
             }
         }
     }
+}
+
+/// 「選択肢セット」の行で付け外しするまとまりか（一覧にあるセットから当てたもの）。
+fn shown_as_preset_row(group: &ChoiceGroup, listed: &[(String, String)]) -> bool {
+    group
+        .preset
+        .as_deref()
+        .is_some_and(|preset| listed.iter().any(|(id, _)| id == preset))
 }
 
 /// セットから当てたまとまり。中身はセットの画面で直すので、ここでは見せて外すだけ。
@@ -1798,7 +2141,7 @@ fn choice_group_card(choices: RwSignal<Option<Vec<ChoiceGroup>>>, group: ChoiceG
                     style: choice_remove_style().width(px(40)),
                     on_tap: move |_| choices.update(|groups| {
                         if let Some(groups) = groups {
-                            shift(groups, key, -1, |group| group.key);
+                            shift_movable(groups, key, -1, |group| group.key, |group| group.preset.is_none());
                         }
                     }),
                 ) {
@@ -1808,7 +2151,7 @@ fn choice_group_card(choices: RwSignal<Option<Vec<ChoiceGroup>>>, group: ChoiceG
                     style: choice_remove_style().width(px(40)),
                     on_tap: move |_| choices.update(|groups| {
                         if let Some(groups) = groups {
-                            shift(groups, key, 1, |group| group.key);
+                            shift_movable(groups, key, 1, |group| group.key, |group| group.preset.is_none());
                         }
                     }),
                 ) {
@@ -2279,9 +2622,11 @@ mod tests {
                     "options": [{"id": "oppo_n", "name": "なし", "priceDelta": -100}]},
             ],
         });
+        // 行には中のまとまりの名前だけを短く出す。
+        assert_eq!(preset_group_names(&preset), "付け合わせ・ドリンク");
         assert_eq!(
-            preset_contents(&preset),
-            "付け合わせ：パン／サラダ｜ドリンク：なし -100円"
+            preset_group_names(&json!({"id": "opp_x", "optionGroups": []})),
+            "選択肢がまだありません"
         );
         let mut groups = vec![new_group("ミルク", false, &["牛乳"])];
         assert!(!uses_preset(Some(&groups), "opp_pasta"));
@@ -2300,6 +2645,139 @@ mod tests {
         let body = choices_body(&groups).unwrap();
         assert_eq!(body[0]["id"], "opg_1");
         assert_eq!(body[0]["presetId"], "opp_coffee");
+    }
+
+    #[test]
+    fn the_category_sheet_checks_the_current_one_and_keeps_an_unlisted_name() {
+        let shop = vec![
+            "ドリンク".to_owned(),
+            "フード".to_owned(),
+            " ドリンク ".to_owned(),
+        ];
+        assert_eq!(category_options(&shop, "ドリンク"), ["ドリンク", "フード"]);
+        // 前に打った、店のカテゴリに無い名前も消さずに先頭に出す。
+        assert_eq!(
+            category_options(&shop, " 季節限定 "),
+            ["季節限定", "ドリンク", "フード"]
+        );
+        let rows = sheet_rows(&category_sections(&shop, "フード"));
+        let shown: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|(_, title, _, checked)| (title.as_str(), *checked))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("カテゴリなし", false),
+                ("ドリンク", false),
+                ("フード", true),
+                ("カテゴリを足す・名前や順番を変える", false),
+            ]
+        );
+        assert!(sheet_rows(&category_sections(&shop, ""))[0].3);
+        assert_eq!(picked_category(&rows[2].0), Some("フード".to_owned()));
+        assert_eq!(picked_category(NO_CATEGORY_KEY), Some(String::new()));
+        assert_eq!(picked_category(EDIT_CATEGORIES_KEY), None);
+    }
+
+    #[test]
+    fn a_single_new_category_is_picked_but_a_rename_is_not() {
+        let before = vec!["ドリンク".to_owned(), "フード".to_owned()];
+        let added = SavedCategories {
+            names: vec![
+                "ドリンク".to_owned(),
+                "フード".to_owned(),
+                "ドッグメニュー".to_owned(),
+            ],
+            renamed: vec![],
+        };
+        assert_eq!(
+            added_category(&before, &added),
+            Some("ドッグメニュー".to_owned())
+        );
+        let renamed = SavedCategories {
+            names: vec!["飲みもの".to_owned(), "フード".to_owned()],
+            renamed: vec![("ドリンク".to_owned(), "飲みもの".to_owned())],
+        };
+        assert_eq!(added_category(&before, &renamed), None);
+        let two = SavedCategories {
+            names: vec!["ドリンク".to_owned(), "A".to_owned(), "B".to_owned()],
+            renamed: vec![],
+        };
+        assert_eq!(added_category(&before, &two), None);
+    }
+
+    #[test]
+    fn copy_sources_list_each_menu_once_with_what_tells_them_apart() {
+        let others = vec![
+            json!({ "id": "a", "name": "犬おやつ", "category": "ドッグメニュー", "price": 300 }),
+            json!({ "id": "a", "name": "犬おやつ", "category": "ドッグメニュー", "price": 300 }),
+            json!({ "id": "b", "name": "犬おやつ", "category": "ドッグラン", "price": 1200 }),
+            json!({ "id": "me", "name": "キャラメルマキアート", "price": 600 }),
+            json!({ "id": "c", "name": " ", "price": 100 }),
+            json!({ "id": "d", "name": "ラテ" }),
+        ];
+        let sources = copy_sources(&others, "me");
+        let shown: Vec<(&str, &str, &str)> = sources
+            .iter()
+            .map(|source| {
+                (
+                    source.id.as_str(),
+                    source.name.as_str(),
+                    source.detail.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("a", "犬おやつ", "ドッグメニュー · ¥300"),
+                ("b", "犬おやつ", "ドッグラン · ¥1,200"),
+                ("d", "ラテ", ""),
+            ]
+        );
+        assert_eq!(sources[0].price, Some(300));
+        let rows = sheet_rows(&copy_sections(&sources));
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].0, format!("{COPY_KEY_PREFIX}b"));
+        assert_eq!(rows[1].2, "ドッグラン · ¥1,200");
+    }
+
+    #[test]
+    fn listed_preset_groups_move_to_the_set_rows_and_arrows_skip_them() {
+        let preset = json!({
+            "id": "opp_coffee", "name": "コーヒー",
+            "optionGroups": [{"id": "g", "name": "サイズ", "options": [{"id": "o", "name": "トール"}]}],
+        });
+        let mut groups = vec![new_group("ミルク", false, &["牛乳"])];
+        groups.extend(preset_groups(&preset).unwrap());
+        groups.push(new_group("温度", true, &["HOT", "ICE"]));
+        let listed = vec![("opp_coffee".to_owned(), "コーヒー".to_owned())];
+        assert!(!shown_as_preset_row(&groups[0], &listed));
+        assert!(shown_as_preset_row(&groups[1], &listed));
+        // 一覧に無いセットのまとまりは、この欄に残して外せるようにする。
+        assert!(!shown_as_preset_row(&groups[1], &[]));
+        // 「温度」を上へ動かすと、隠れているセットのまとまりを飛ばして「ミルク」と入れ替わる。
+        let (milk, hot) = (groups[0].key, groups[2].key);
+        shift_movable(
+            &mut groups,
+            hot,
+            -1,
+            |group| group.key,
+            |group| group.preset.is_none(),
+        );
+        assert_eq!(groups[0].key, hot);
+        assert_eq!(groups[2].key, milk);
+        assert!(groups[1].preset.is_some());
+        // いちばん上ならそのまま。
+        shift_movable(
+            &mut groups,
+            hot,
+            -1,
+            |group| group.key,
+            |group| group.preset.is_none(),
+        );
+        assert_eq!(groups[0].key, hot);
     }
 
     #[test]
