@@ -102,6 +102,8 @@ pub async fn amend(
 handler!(pay, "counter-payment");
 handler!(refund, "counter-refund");
 handler!(void_payment, "counter-payment-void");
+// 未会計の注文全体への手動の値引き（円か %）。0 か空なら値引きを外す。
+handler!(discount, "counter-discount");
 #[derive(Deserialize)]
 pub struct DayQuery {
     pub date: NaiveDate,

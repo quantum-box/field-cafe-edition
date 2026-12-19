@@ -925,13 +925,14 @@ pub fn board_dialogs() -> Element {
     match use_context::<Board>() {
         // 開いている間だけ画面いっぱいの入れ物を置く（閉じているときに下の画面の操作を妨げない）。
         Some(board) => render! {
-            Show(when: move || board.editing.with(Option::is_some) || board.detailing.with(Option::is_some)) {
+            Show(when: move || board.editing.with(Option::is_some) || board.detailing.with(Option::is_some) || board.discounting.with(Option::is_some)) {
                 View(
                     style: css!(position: PositionKind::Absolute, top: px(0), bottom: px(0), left: px(0), right: px(0))
                         .z_index(20),
                 ) {
                     AmendDialog(board: board)
                     DetailsDialog(board: board)
+                    DiscountDialog(board: board)
                 }
             }
         },
@@ -2580,6 +2581,16 @@ pub struct Board {
     detail_ready: RwSignal<bool>,
     detail_busy: RwSignal<bool>,
     detail_error: RwSignal<String>,
+    /// 値引きを入れている注文（注文 ID, 見出し）。None なら閉じている。
+    discounting: RwSignal<Option<(String, String)>>,
+    /// 値引きを % で入れるか。false なら円。
+    discount_percent: RwSignal<bool>,
+    discount_value: RwSignal<String>,
+    discount_reason: RwSignal<String>,
+    /// 開いたときに読んだ今の小計・値引き・合計。読み終えるまで値引きさせない。
+    discount_info: RwSignal<Option<CounterDiscount>>,
+    discount_busy: RwSignal<bool>,
+    discount_error: RwSignal<String>,
     /// 店の段階。読み終えるまでは、これまでの段階で出す。
     stages: RwSignal<Vec<BoardStage>>,
     /// 品目のまとめと、商品ごとのカテゴリ名。まとめが無い店は分けずに出す。
@@ -2640,6 +2651,13 @@ impl Board {
             detail_ready: signal(false),
             detail_busy: signal(false),
             detail_error: signal(String::new()),
+            discounting: signal(None),
+            discount_percent: signal(false),
+            discount_value: signal(String::new()),
+            discount_reason: signal(String::new()),
+            discount_info: signal(None),
+            discount_busy: signal(false),
+            discount_error: signal(String::new()),
             stages: signal(default_board_stages()),
             groups: signal(Vec::new()),
             categories: signal(HashMap::new()),
@@ -3677,6 +3695,127 @@ impl Board {
         });
     }
 
+    /// 未会計の注文の値引きを開く。今の小計と、手で入れた値引きを読んでから入れさせる。
+    fn open_discount(self, order_id: String, heading: String) {
+        let Board {
+            token,
+            tenant,
+            discounting,
+            discount_info,
+            discount_busy,
+            discount_error,
+            owner,
+            ..
+        } = self;
+        let Some(current) = tenant.get_untracked() else {
+            return;
+        };
+        if discount_busy.get_untracked() {
+            return;
+        }
+        self.discount_percent.set(false);
+        self.discount_value.set(String::new());
+        self.discount_reason.set(DEFAULT_DISCOUNT_REASON.to_owned());
+        discount_info.set(None);
+        discount_error.set(String::new());
+        discounting.set(Some((order_id.clone(), heading)));
+        spawn_owned_by(owner, async move {
+            let id = order_id.clone();
+            let result = authed(token, move |access| {
+                api::fetch_counter_order(access, &current, &id)
+            })
+            .await;
+            // 読んでいる間に閉じたり、別の注文を開いたりしていたら捨てる。
+            if discounting.get_untracked().map(|(open, _)| open) != Some(order_id) {
+                return;
+            }
+            match result {
+                Ok(counter) => discount_info.set(Some(counter_discount(&counter))),
+                Err(message) => discount_error.set(message),
+            }
+        });
+    }
+
+    fn close_discount(self) {
+        if !self.discount_busy.get_untracked() {
+            self.discounting.set(None);
+        }
+    }
+
+    /// 値引きを記録する。`remove` なら手で入れた値引きを外す。
+    /// 送る直前に今の版を読み直すので、ほかの端末で変わっていても古い版では送らない。
+    fn save_discount(self, remove: bool) {
+        let Board {
+            token,
+            tenant,
+            orders,
+            discounting,
+            discount_info,
+            discount_busy,
+            discount_error,
+            owner,
+            ..
+        } = self;
+        let (Some(current), Some((order_id, _))) =
+            (tenant.get_untracked(), discounting.get_untracked())
+        else {
+            return;
+        };
+        if discount_busy.get_untracked() || discount_info.with_untracked(Option::is_none) {
+            return;
+        }
+        let amount = if remove {
+            None
+        } else {
+            match parse_discount(
+                &self.discount_value.get_untracked(),
+                self.discount_percent.get_untracked(),
+            ) {
+                Ok(amount) => Some(amount),
+                Err(message) => {
+                    discount_error.set(message);
+                    return;
+                }
+            }
+        };
+        let reason = self.discount_reason.get_untracked();
+        discount_busy.set(true);
+        discount_error.set(String::new());
+        spawn_owned_by(owner, async move {
+            let id = order_id.clone();
+            let result = authed(token, move |access| {
+                let counter = api::fetch_counter_order(access, &current, &id)?;
+                let Some(version) = counter["version"].as_u64() else {
+                    return Err("応答の形が想定と違います".to_owned());
+                };
+                let body = discount_body(&request_key("mobile-discount"), version, &reason, amount);
+                api::discount_order(access, &current, &id, &body)
+            })
+            .await;
+            discount_busy.set(false);
+            match result {
+                Ok(saved) => {
+                    // 読み直しを待たずに、値引きのあとの金額を一覧へ出す。
+                    let info = counter_discount(&saved);
+                    orders.update(|list| {
+                        if let Some(order) = list
+                            .iter_mut()
+                            .find(|o| o["orderId"].as_str() == Some(order_id.as_str()))
+                        {
+                            order["totalAmount"] = json!(info.total);
+                            order["discountAmount"] = json!(info.discount);
+                        }
+                    });
+                    discounting.set(None);
+                    self.reload();
+                    self.load_today();
+                }
+                // 失敗したらダイアログは開いたままにして、そこにエラーを出す。
+                Err(message) => discount_error.set(discount_error_message(&message)),
+            }
+        });
+    }
+
     /// 注文の今の段階（ID・名前・色）と、次へ進めるボタンの文字。
     fn step(self, order: &Value) -> Option<(String, String, u32, Option<String>)> {
         let stages = self.stages.get();
@@ -4037,6 +4176,154 @@ fn payment_method_label(order: &Value) -> Option<&'static str> {
     }
 }
 
+/// 値引きの理由を空にしたときに送る言葉。Field は理由を必ず求める。
+const DEFAULT_DISCOUNT_REASON: &str = "値引き";
+/// Field が受け付ける理由の長さ。
+const MAX_DISCOUNT_REASON_CHARS: usize = 500;
+
+/// スタッフが入れた値引き。円か %。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DiscountAmount {
+    Yen(i64),
+    Percent(u32),
+}
+
+/// 注文の小計・値引き・合計（円）。`manual` は手で入れた値引きで、`discount` はクーポンも含む。
+/// 古い Field は小計や値引きを返さないので、そのときは値引きなし（小計 = 合計）とみなす。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct CounterDiscount {
+    subtotal: i64,
+    discount: i64,
+    manual: i64,
+    total: i64,
+}
+
+/// Field の金額（円の 100 万倍）を円にする。
+fn nanodollar_yen(value: &Value) -> Option<i64> {
+    value.as_i64().map(|n| n / 1_000_000)
+}
+
+fn counter_discount(counter: &Value) -> CounterDiscount {
+    let total = nanodollar_yen(&counter["total"]).unwrap_or_default();
+    let discount = nanodollar_yen(&counter["discount"]).unwrap_or_default();
+    CounterDiscount {
+        subtotal: nanodollar_yen(&counter["subtotal"]).unwrap_or(total + discount),
+        discount,
+        manual: nanodollar_yen(&counter["manualDiscount"]).unwrap_or_default(),
+        total,
+    }
+}
+
+/// 入れた値引きを読む。カンマ・「円」・「%」・空白は無視し、全角の数字も読む。
+fn parse_discount(text: &str, percent: bool) -> Result<DiscountAmount, String> {
+    let digits: String = text
+        .chars()
+        .filter(|c| !matches!(c, ',' | '，' | '円' | '¥' | '￥' | '%' | '％') && !c.is_whitespace())
+        .map(|c| match c {
+            '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32).unwrap_or(c),
+            _ => c,
+        })
+        .collect();
+    if digits.is_empty() {
+        return Err(if percent {
+            "何 % 引くかを入れてください".to_owned()
+        } else {
+            "値引きする金額を入れてください".to_owned()
+        });
+    }
+    let Ok(value) = digits.parse::<i64>() else {
+        return Err("数字だけで入れてください".to_owned());
+    };
+    if value <= 0 {
+        return Err("1 以上の数を入れてください".to_owned());
+    }
+    if percent {
+        if value > 100 {
+            return Err("% は 1〜100 で入れてください".to_owned());
+        }
+        return Ok(DiscountAmount::Percent(value as u32));
+    }
+    Ok(DiscountAmount::Yen(value))
+}
+
+/// 値引きの本文。`amount` が None なら、手で入れた値引きを外す（円も % も送らない）。
+/// `discountYen` は円のまま送る（ほかの金額のような 100 万倍にはしない）。
+fn discount_body(
+    request_key: &str,
+    version: u64,
+    reason: &str,
+    amount: Option<DiscountAmount>,
+) -> Value {
+    let reason: String = match reason.trim() {
+        "" => DEFAULT_DISCOUNT_REASON.to_owned(),
+        text => text.chars().take(MAX_DISCOUNT_REASON_CHARS).collect(),
+    };
+    let mut body = json!({
+        "requestKey": request_key,
+        "expectedVersion": version,
+        "reason": reason,
+    });
+    match amount {
+        Some(DiscountAmount::Yen(yen)) => body["discountYen"] = json!(yen),
+        Some(DiscountAmount::Percent(percent)) => body["discountPercent"] = json!(percent),
+        None => {}
+    }
+    body
+}
+
+/// Field が値引きを断ったときの英語の文を、店頭で分かる言葉にする。知らない文はそのまま出す。
+fn discount_error_message(raw: &str) -> String {
+    const KNOWN: [(&str, &str); 8] = [
+        (
+            "Give either discountYen or discountPercent",
+            "円か % のどちらか一方で入れてください",
+        ),
+        (
+            "Discount must be a positive whole-yen amount",
+            "値引きは 1 円単位の金額で入れてください",
+        ),
+        (
+            "Discount cannot exceed the order total",
+            "値引きが合計より大きくなっています",
+        ),
+        (
+            "Discount percent must be between 1 and 100",
+            "% は 1〜100 で入れてください",
+        ),
+        (
+            "Discount rounds to zero yen",
+            "この % だと値引きが 0 円になります",
+        ),
+        (
+            "Only an unpaid counter order can be discounted",
+            "会計前の注文だけ値引きできます",
+        ),
+        (
+            "Today's counter is closed",
+            "今日のレジは締めたあとなので、値引きできません",
+        ),
+        (
+            "Order changed; reload before retrying",
+            "ほかの端末で注文が変わりました。もう一度お試しください",
+        ),
+    ];
+    KNOWN
+        .iter()
+        .find(|(english, _)| raw.contains(english))
+        .map_or_else(|| raw.to_owned(), |(_, japanese)| (*japanese).to_owned())
+}
+
+/// 一覧の注文に値引きがあるときの「小計 ¥X − 値引き ¥Y」。値引きが無ければ None。
+fn discount_line(order: &Value) -> Option<String> {
+    let discount = order["discountAmount"].as_i64().filter(|d| *d > 0)?;
+    let total = order["totalAmount"].as_i64().unwrap_or_default();
+    Some(format!(
+        "小計 {} − 値引き {}",
+        yen(total + discount),
+        yen(discount)
+    ))
+}
+
 /// 店頭の会計の本文。`total` は円の 100 万倍。会計の画面と同じく、合計をそのまま受け取った額にする。
 fn payment_body(request_key: &str, version: u64, total: i64, method: &str) -> Value {
     json!({
@@ -4132,6 +4419,12 @@ fn order_actions(board: Board, order: Value) -> Element {
             .is_some_and(|order| board.next_is_handover(&order) && !all_served(&order))
     });
     let unpaid = computed(move || live.get().is_some_and(|order| can_pay(&order)));
+    // 値引きがあれば「小計 ¥X − 値引き ¥Y」を合計の近くに出す。
+    let discounted = computed(move || {
+        live.get()
+            .and_then(|order| discount_line(&order))
+            .unwrap_or_default()
+    });
     let paid = computed(move || {
         live.get()
             .is_some_and(|order| order["paymentStatus"] == "paid")
@@ -4170,6 +4463,9 @@ fn order_actions(board: Board, order: Value) -> Element {
                     )
                 }
             }
+            Show(when: move || !discounted.get().is_empty()) {
+                Text(value: discounted, style: css!(color: hex(SECONDARY_LABEL), font_size: px(15)))
+            }
             // 店頭の会計。払い方を押すと、その金額で会計済みにする。
             Show(when: move || unpaid.get()) {
                 View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, align_items: AlignItems::Center, gap: px(8))) {
@@ -4183,6 +4479,13 @@ fn order_actions(board: Board, order: Value) -> Element {
                     View(style: on_card_button_style().flex_grow(1.0).flex_basis(px(0)), on_tap: move |_| board.pay(id.get_untracked(), "qr")) {
                         Text(value: "コード", style: css!(color: hex(LABEL), font_size: px(17)))
                     }
+                }
+                // 会計の前に、注文全体を円か % で値引きする。
+                View(
+                    style: on_card_button_style(),
+                    on_tap: move |_| board.open_discount(id.get_untracked(), heading.get_untracked()),
+                ) {
+                    Text(value: "値引き", style: css!(color: hex(LABEL), font_size: px(17)))
                 }
             }
             // 押し間違えた段階を戻す。
@@ -4400,6 +4703,7 @@ pub fn order_board(board: Board) -> Element {
             }
             AmendDialog(board: board)
             DetailsDialog(board: board)
+            DiscountDialog(board: board)
             // 段階を決める画面は注文ボードの上に重ねる。保存したらすぐボードに出す。
             Show(when: move || editing_stages.get()) {
                 View(
@@ -5040,6 +5344,7 @@ pub fn order_detail(board: Board) -> Element {
             }
             AmendDialog(board: board)
             DetailsDialog(board: board)
+            DiscountDialog(board: board)
         }
     }
 }
@@ -5608,6 +5913,220 @@ fn details_dialog(board: Board) -> Element {
                             ) {
                                 Text(
                                     value: computed(move || if detail_busy.get() { "保存中…" } else { "保存" }.to_owned()),
+                                    style: button_text_style(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 未会計の注文全体の値引きを入れるダイアログ。円か % を選んで数を入れる。
+/// 入れ直すと前の値引きと置き換わる（重ねがけはしない）。
+#[component]
+fn discount_dialog(board: Board) -> Element {
+    let Board {
+        discounting,
+        discount_percent,
+        discount_value,
+        discount_reason,
+        discount_info,
+        discount_busy,
+        discount_error,
+        ..
+    } = board;
+    // ほかの画面へ移ったら閉じる。開いたままにすると、戻ったときに古い中身が出る。
+    on_cleanup(move || board.close_discount());
+    let value_input = InputRef::new();
+    let reason_input = InputRef::new();
+    let keyboard = signal(0.0_f32);
+    let ready = computed(move || discount_info.with(Option::is_some));
+    let can_save = computed(move || ready.get() && !discount_busy.get());
+    let has_manual = computed(move || discount_info.get().is_some_and(|info| info.manual > 0));
+    let summary = computed(move || {
+        discount_info
+            .get()
+            .map(|info| {
+                if info.discount > 0 {
+                    format!(
+                        "小計 {} − 値引き {} ＝ 合計 {}",
+                        yen(info.subtotal),
+                        yen(info.discount),
+                        yen(info.total)
+                    )
+                } else {
+                    format!("合計 {}", yen(info.total))
+                }
+            })
+            .unwrap_or_default()
+    });
+    let blur = move || {
+        value_input.blur();
+        reason_input.blur();
+    };
+    render! {
+        Show(when: move || discounting.get().is_some()) {
+            View(
+                style: css!(
+                    position: PositionKind::Absolute,
+                    top: px(0),
+                    bottom: px(0),
+                    left: px(0),
+                    right: px(0),
+                    background_color: Color::rgba(0, 0, 0, 0.4),
+                )
+                .z_index(20),
+                // 裏の一覧は触れないようにする。暗いところを押したらキーボードだけ閉じる。
+                on_tap_catch: move |_| blur(),
+            ) {
+                KeyboardObserver(on_change: move |height: f32| keyboard.set(height))
+                View(
+                    style: computed(move || {
+                        css!(
+                            position: PositionKind::Absolute,
+                            top: px(72),
+                            left: px(24),
+                            right: px(24),
+                            bottom: px(keyboard.get().max(0.0) + 12.0),
+                            display: Display::Flex,
+                            flex_direction: FlexDirection::Column,
+                        )
+                    }),
+                ) {
+                    View(
+                        style: css!(
+                            display: Display::Flex,
+                            flex_direction: FlexDirection::Column,
+                            gap: px(12),
+                            padding: (px(20), px(16), px(16), px(16)),
+                            border_radius: px(28),
+                            flex_shrink: 1.0,
+                        )
+                        .min_height(px(0)),
+                        on_tap_catch: |_| {},
+                    ) {
+                        Glass(
+                            corner_radius: 28.0_f32,
+                            style: css!(
+                                position: PositionKind::Absolute,
+                                top: px(0),
+                                bottom: px(0),
+                                left: px(0),
+                                right: px(0),
+                            ),
+                        )
+                        Text(
+                            value: computed(move || {
+                                discounting
+                                    .get()
+                                    .map(|(_, heading)| format!("値引き　{heading}"))
+                                    .unwrap_or_default()
+                            }),
+                            style: css!(
+                                color: hex(LABEL),
+                                font_size: px(17),
+                                font_weight: FontWeight::Numeric(600),
+                                text_align: TextAlign::Center,
+                                flex_shrink: 0.0,
+                            ),
+                        )
+                        Show(when: move || !ready.get() && discount_error.get().is_empty()) {
+                            Notice(message: "今の金額を読み込んでいます…")
+                        }
+                        Show(when: move || ready.get()) {
+                            View(
+                                style: css!(
+                                    display: Display::Flex,
+                                    flex_direction: FlexDirection::Column,
+                                    gap: px(12),
+                                    flex_shrink: 0.0,
+                                ),
+                            ) {
+                                Text(
+                                    value: summary,
+                                    style: css!(color: hex(SECONDARY_LABEL), font_size: px(15), text_align: TextAlign::Center),
+                                )
+                                // 円か % か。
+                                View(style: css!(display: Display::Flex, flex_direction: FlexDirection::Row, gap: px(8))) {
+                                    View(
+                                        style: computed(move || chip_style(!discount_percent.get())),
+                                        on_tap: move |_| discount_percent.set(false),
+                                    ) {
+                                        Text(value: "円", style: computed(move || chip_text_style(!discount_percent.get())))
+                                    }
+                                    View(
+                                        style: computed(move || chip_style(discount_percent.get())),
+                                        on_tap: move |_| discount_percent.set(true),
+                                    ) {
+                                        Text(value: "%", style: computed(move || chip_text_style(discount_percent.get())))
+                                    }
+                                }
+                                Input(
+                                    text: discount_value,
+                                    input_ref: value_input,
+                                    placeholder: computed(move || {
+                                        if discount_percent.get() { "何 % 引くか（例：10）" } else { "値引きする金額（円）" }.to_owned()
+                                    }),
+                                    keyboard_type: KeyboardType::Number,
+                                    style: dialog_input_style(),
+                                )
+                                Input(
+                                    text: discount_reason,
+                                    input_ref: reason_input,
+                                    placeholder: "理由（任意）",
+                                    max_length: MAX_DISCOUNT_REASON_CHARS as u32,
+                                    return_key: ReturnKey::Done,
+                                    on_submit: move |_| reason_input.blur(),
+                                    style: dialog_input_style(),
+                                )
+                            }
+                        }
+                        Show(when: move || !discount_error.get().is_empty()) {
+                            ErrorNotice(message: computed(move || discount_error.get()))
+                        }
+                        Show(when: move || has_manual.get()) {
+                            View(
+                                style: computed(move || button_style(FILL, can_save.get())),
+                                on_tap: move |_| {
+                                    if can_save.get_untracked() {
+                                        board.save_discount(true);
+                                    }
+                                },
+                            ) {
+                                Text(value: "値引きを外す", style: css!(color: hex(LABEL), font_size: px(17)))
+                            }
+                        }
+                        View(
+                            style: css!(
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Row,
+                                gap: px(12),
+                                flex_shrink: 0.0,
+                            ),
+                        ) {
+                            View(
+                                style: computed(move || {
+                                    button_style(FILL, !discount_busy.get()).flex_grow(1.0).flex_basis(px(0))
+                                }),
+                                on_tap: move |_| board.close_discount(),
+                            ) {
+                                Text(value: "閉じる", style: css!(color: hex(LABEL), font_size: px(17)))
+                            }
+                            View(
+                                style: computed(move || {
+                                    button_style(TINT, can_save.get()).flex_grow(1.0).flex_basis(px(0))
+                                }),
+                                on_tap: move |_| {
+                                    if can_save.get_untracked() {
+                                        board.save_discount(false);
+                                    }
+                                },
+                            ) {
+                                Text(
+                                    value: computed(move || if discount_busy.get() { "保存中…" } else { "値引きする" }.to_owned()),
                                     style: button_text_style(),
                                 )
                             }
@@ -6839,6 +7358,118 @@ mod tests {
         assert!(!can_pay(
             &json!({ "status": "ready", "paymentStatus": "paid" })
         ));
+    }
+
+    #[test]
+    fn 値引きは円か_percent_のどちらか1つを送る() {
+        let yen = discount_body("k1", 4, "常連さん", Some(DiscountAmount::Yen(100)));
+        assert_eq!(
+            yen,
+            json!({ "requestKey": "k1", "expectedVersion": 4, "reason": "常連さん", "discountYen": 100 })
+        );
+        let percent = discount_body("k2", 5, "  ", Some(DiscountAmount::Percent(10)));
+        assert_eq!(
+            percent,
+            json!({ "requestKey": "k2", "expectedVersion": 5, "reason": "値引き", "discountPercent": 10 })
+        );
+        // 外すときは円も % も送らない。
+        let remove = discount_body("k3", 6, "値引き", None);
+        assert_eq!(
+            remove,
+            json!({ "requestKey": "k3", "expectedVersion": 6, "reason": "値引き" })
+        );
+        let long = "あ".repeat(600);
+        let body = discount_body("k4", 1, &long, Some(DiscountAmount::Yen(1)));
+        assert_eq!(body["reason"].as_str().unwrap().chars().count(), 500);
+    }
+
+    #[test]
+    fn 値引きの入力を読む() {
+        assert_eq!(parse_discount("100", false), Ok(DiscountAmount::Yen(100)));
+        assert_eq!(
+            parse_discount("1,200円", false),
+            Ok(DiscountAmount::Yen(1200))
+        );
+        assert_eq!(
+            parse_discount("１５０", false),
+            Ok(DiscountAmount::Yen(150))
+        );
+        assert_eq!(
+            parse_discount(" 10 % ", true),
+            Ok(DiscountAmount::Percent(10))
+        );
+        assert_eq!(
+            parse_discount("100", true),
+            Ok(DiscountAmount::Percent(100))
+        );
+        assert!(parse_discount("", false).is_err());
+        assert!(parse_discount("0", false).is_err());
+        assert!(parse_discount("abc", false).is_err());
+        assert!(parse_discount("-5", false).is_err());
+        assert!(parse_discount("101", true).is_err());
+    }
+
+    #[test]
+    fn 値引きの断りは店頭の言葉で出す() {
+        assert_eq!(
+            discount_error_message(
+                "Field API がエラーを返しました（400）Discount cannot exceed the order total"
+            ),
+            "値引きが合計より大きくなっています"
+        );
+        assert_eq!(
+            discount_error_message(
+                "Field API がエラーを返しました（409）Order changed; reload before retrying"
+            ),
+            "ほかの端末で注文が変わりました。もう一度お試しください"
+        );
+        assert_eq!(
+            discount_error_message("Only an unpaid counter order can be discounted"),
+            "会計前の注文だけ値引きできます"
+        );
+        assert_eq!(
+            discount_error_message("通信できません: timeout"),
+            "通信できません: timeout"
+        );
+    }
+
+    #[test]
+    fn 値引きの金額は古い応答でも読める() {
+        let new = json!({
+            "total": 900_000_000_i64,
+            "subtotal": 1_000_000_000_i64,
+            "discount": 100_000_000_i64,
+            "manualDiscount": 100_000_000_i64,
+        });
+        assert_eq!(
+            counter_discount(&new),
+            CounterDiscount {
+                subtotal: 1000,
+                discount: 100,
+                manual: 100,
+                total: 900
+            }
+        );
+        // 小計・値引きを返さない古い Field は、値引きなしとみなす。
+        let old = json!({ "total": 580_000_000_i64, "version": 3 });
+        assert_eq!(
+            counter_discount(&old),
+            CounterDiscount {
+                subtotal: 580,
+                discount: 0,
+                manual: 0,
+                total: 580
+            }
+        );
+        assert_eq!(
+            discount_line(&json!({ "totalAmount": 900, "discountAmount": 100 })).as_deref(),
+            Some("小計 ¥1,000 − 値引き ¥100")
+        );
+        assert_eq!(discount_line(&json!({ "totalAmount": 900 })), None);
+        assert_eq!(
+            discount_line(&json!({ "totalAmount": 900, "discountAmount": 0 })),
+            None
+        );
     }
 
     #[test]

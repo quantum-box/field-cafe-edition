@@ -80,6 +80,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
             "/v1/storekit/orders/{id}/counter-refund",
             post(stub_counter_post),
         )
+        .route(
+            "/v1/storekit/orders/{id}/counter-discount",
+            post(stub_counter_post),
+        )
         .route("/v1/storekit/counter-day", get(stub_counter_get))
         .route("/v1/storekit/counter-day/close", post(stub_counter_post))
         .route("/v1/storekit/orders/{order_id}", get(stub_order))
@@ -1736,6 +1740,45 @@ async fn counter_operations_forward_staff_identity_and_the_exact_retry_body() {
     assert_eq!(status, 200);
     let upstream = seen.recv().await.unwrap();
     assert_eq!(upstream.path, "/v1/storekit/counter-day");
+}
+
+#[tokio::test]
+async fn counter_discount_forwards_the_exact_body_with_staff_identity() {
+    let (field, mut seen) = start_field_stub().await;
+    for input in [
+        json!({"requestKey":"discount-yen","expectedVersion":7,"reason":"値引き","discountYen":100}),
+        json!({"requestKey":"discount-pct","expectedVersion":7,"reason":"値引き","discountPercent":10}),
+        json!({"requestKey":"discount-off","expectedVersion":7,"reason":"値引きを外す"}),
+    ] {
+        let (status, body) = call(
+            field,
+            "POST",
+            "/v1/orders/co_test/counter-discount",
+            Some(input.clone()),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["version"], 8);
+        let upstream = seen.recv().await.unwrap();
+        assert_eq!(
+            upstream.path,
+            "/v1/storekit/orders/co_test/counter-discount"
+        );
+        assert_eq!(upstream.body, input);
+        assert_eq!(
+            upstream.authorization.as_deref(),
+            Some("Bearer staff-token")
+        );
+        assert_eq!(upstream.operator_id.as_deref(), Some(OPERATOR_ID));
+    }
+    let (status, _) = call(
+        field,
+        "POST",
+        "/v1/orders/not-an-order/counter-discount",
+        Some(json!({"requestKey":"x","expectedVersion":1,"reason":"値引き","discountYen":100})),
+    )
+    .await;
+    assert_eq!(status, 400);
 }
 
 #[tokio::test]
