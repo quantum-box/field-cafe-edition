@@ -47,7 +47,8 @@ pub const MENU_ITEMS: Feature = Feature {
     path: "/v1/menu/items",
     list_key: "items",
     title: &["name"],
-    subtitle: &["category", "price"],
+    // カテゴリは一覧の見出しに出すので、行には値段だけ出す。
+    subtitle: &["price"],
     trailing: None,
     avatar: false,
     color: GREEN,
@@ -523,9 +524,56 @@ pub fn status_label(raw: &str) -> String {
     label.to_owned()
 }
 
+/// カテゴリの入っていないメニューの見出し（注文を受ける画面と同じ「その他」）。
+pub const UNCATEGORISED: &str = "その他";
+
+fn category_of(item: &Value) -> &str {
+    item["category"].as_str().map(str::trim).unwrap_or_default()
+}
+
+/// メニューをカテゴリの並び順（`order`、お客さまの画面と同じ）に並べ替える。
+/// 並びに無いカテゴリはその後ろ、カテゴリの無いものは最後。同じカテゴリの中は元の順のまま。
+pub fn sort_by_category(mut items: Vec<Value>, order: &[String]) -> Vec<Value> {
+    items.sort_by_key(|item| {
+        let name = category_of(item);
+        (
+            name.is_empty(),
+            order
+                .iter()
+                .position(|known| known == name)
+                .unwrap_or(order.len()),
+        )
+    });
+    items
+}
+
+/// メニューをカテゴリごとにまとめる。見出しは出てきた順、カテゴリの無いものは最後の「その他」。
+pub fn menu_groups(items: &[Value]) -> Vec<(String, Vec<Value>)> {
+    let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut loose: Vec<Value> = Vec::new();
+    for item in items {
+        let name = category_of(item);
+        if name.is_empty() {
+            loose.push(item.clone());
+            continue;
+        }
+        match groups.iter_mut().find(|(label, _)| label == name) {
+            Some((_, list)) => list.push(item.clone()),
+            None => groups.push((name.to_owned(), vec![item.clone()])),
+        }
+    }
+    if !loose.is_empty() {
+        groups.push((UNCATEGORISED.to_owned(), loose));
+    }
+    groups
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ALL_ORDERS, address, detail_rows, line_rows, money};
+    use super::{
+        ALL_ORDERS, MENU_ITEMS, UNCATEGORISED, address, detail_rows, id, line_rows, menu_groups,
+        money, sort_by_category, subtitle,
+    };
 
     #[test]
     fn the_stage_name_only_names_the_order_status() {
@@ -593,5 +641,37 @@ mod tests {
             money(&json!({ "amount": -250, "currency": "EUR" }), None).as_deref(),
             Some("-2.50 EUR")
         );
+    }
+    #[test]
+    fn menu_items_are_grouped_by_category_in_the_shop_order() {
+        let items = vec![
+            serde_json::json!({"id": "1", "name": "オレンジジュース", "category": "ジュース"}),
+            serde_json::json!({"id": "2", "name": "クッキー"}),
+            serde_json::json!({"id": "3", "name": "ラテ", "category": "コーヒー"}),
+            serde_json::json!({"id": "4", "name": "季節のケーキ", "category": "デザート"}),
+            serde_json::json!({"id": "5", "name": "ブレンド", "category": " コーヒー "}),
+        ];
+        let order = vec!["コーヒー".to_owned(), "ジュース".to_owned()];
+        let groups = menu_groups(&sort_by_category(items, &order));
+        let shape: Vec<(String, Vec<String>)> = groups
+            .iter()
+            .map(|(label, list)| (label.clone(), list.iter().map(id).collect()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                ("コーヒー".to_owned(), vec!["3".to_owned(), "5".to_owned()]),
+                ("ジュース".to_owned(), vec!["1".to_owned()]),
+                ("デザート".to_owned(), vec!["4".to_owned()]),
+                (UNCATEGORISED.to_owned(), vec!["2".to_owned()]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_menu_row_shows_only_the_price_under_the_name() {
+        let item =
+            serde_json::json!({"id": "1", "name": "ラテ", "category": "コーヒー", "price": 550});
+        assert!(!subtitle(&MENU_ITEMS, &item).contains("コーヒー"));
     }
 }

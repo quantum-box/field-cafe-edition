@@ -1939,9 +1939,10 @@ fn feature_list(
                 .filter(|item| {
                     q.is_empty()
                         || format!(
-                            "{} {}",
+                            "{} {} {}",
                             features::title(&feature, item),
-                            features::subtitle(&feature, item)
+                            features::subtitle(&feature, item),
+                            item["category"].as_str().unwrap_or_default()
                         )
                         .to_lowercase()
                         .contains(&q)
@@ -2129,6 +2130,11 @@ fn load_list(
     // 前に読んだ中身があれば、取り直しを待たずにすぐ出す。
     if items.with_untracked(Vec::is_empty) {
         if let Some(Value::Array(list)) = cache::get(&current, feature.path) {
+            let list = by_category(
+                feature,
+                list,
+                cache::get(&current, CATEGORIES_PATH).as_ref(),
+            );
             items.set(stage_labels(&current, feature, list));
             loading.set(false);
         }
@@ -2143,6 +2149,15 @@ fn load_list(
             }
             let list = api::fetch_list(access, &current, feature.path, feature.list_key)?;
             cache::put(&current, feature.path, &Value::Array(list.clone()));
+            // メニューはカテゴリの並び順で見出しを分ける。並びを読めなければ前に読んだ並び。
+            let mut categories = cache::get(&current, CATEGORIES_PATH);
+            if features::is_menu(&feature)
+                && let Ok(saved) = api::fetch_categories(access, &current)
+            {
+                cache::put(&current, CATEGORIES_PATH, &saved);
+                categories = Some(saved);
+            }
+            let list = by_category(feature, list, categories.as_ref());
             Ok(stage_labels(&current, feature, list))
         })
         .await;
@@ -2156,6 +2171,26 @@ fn load_list(
             Err(message) => error.set(message),
         }
     });
+}
+
+/// メニューのカテゴリの並びを覚えておく鍵（`GET /v1/menu/categories` の中身）。
+const CATEGORIES_PATH: &str = "/v1/menu/categories";
+
+/// メニューの一覧なら、カテゴリの並び順に並べ替える。ほかの一覧はそのまま。
+fn by_category(feature: Feature, list: Vec<Value>, categories: Option<&Value>) -> Vec<Value> {
+    if !features::is_menu(&feature) {
+        return list;
+    }
+    let order: Vec<String> = categories
+        .and_then(|saved| saved["categories"].as_array())
+        .map(|all| {
+            all.iter()
+                .filter_map(|category| category["name"].as_str())
+                .map(|name| name.trim().to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    features::sort_by_category(list, &order)
 }
 
 /// 注文の一覧なら、それぞれに会社の段階の名前を入れる。
@@ -2185,17 +2220,27 @@ fn list_body(
 ) -> Element {
     // 標準の検索欄は作り直すと空になるので、絞り込みも空に戻してそろえる（詳細から戻ったとき）。
     query.set(String::new());
+    // メニューはカテゴリごとに見出しを付ける（行の `section`）。ほかの一覧は見出し無し。
+    let by_category = features::is_menu(&feature);
     let rows = computed(move || {
         with_list(visible, |list| {
-            let rows: Vec<serde_json::Value> = list
+            let groups = if by_category {
+                features::menu_groups(list)
+            } else {
+                vec![(String::new(), list.clone())]
+            };
+            let rows: Vec<serde_json::Value> = groups
                 .iter()
-                .map(|item| {
-                    serde_json::json!({
-                        "key": features::id(item),
-                        "title": features::title(&feature, item),
-                        "subtitle": features::subtitle(&feature, item),
-                        "trailing": features::trailing(&feature, item),
-                        "avatar": feature.avatar,
+                .flat_map(|(section, list)| {
+                    list.iter().map(move |item| {
+                        serde_json::json!({
+                            "key": features::id(item),
+                            "title": features::title(&feature, item),
+                            "subtitle": features::subtitle(&feature, item),
+                            "trailing": features::trailing(&feature, item),
+                            "avatar": feature.avatar,
+                            "section": section,
+                        })
                     })
                 })
                 .collect();
@@ -2253,9 +2298,20 @@ fn list_body(
     on_refresh: Callback<()>,
 ) -> Element {
     let _ = (refreshing, on_refresh);
-    // 注文は受けた日ごとに分ける。ほかは 1 つのまとまり。
+    // 注文は受けた日ごと、メニューはカテゴリごとに分ける。ほかは 1 つのまとまり。
     let by_day = features::is_order(&feature);
-    let groups = computed(move || group_rows(&visible.get(), by_day));
+    let by_category = features::is_menu(&feature);
+    let groups = computed(move || {
+        let list = visible.get();
+        if by_category {
+            features::menu_groups(&list)
+                .into_iter()
+                .map(|(label, rows)| (format!("{label}　{} 件", rows.len()), rows))
+                .collect()
+        } else {
+            group_rows(&list, by_day)
+        }
+    });
     render! {
         ScrollView(style: scroll_style()) {
             View(style: scroll_content_style()) {

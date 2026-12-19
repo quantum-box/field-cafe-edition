@@ -2,7 +2,8 @@
 // 上に標準の検索欄、引っ張ると再読み込みが付く。
 //
 // Rust から受け取るもの（どれも文字）：
-// - rows        … 行の JSON：[{ "key", "title", "subtitle", "trailing", "avatar": bool }]
+// - rows        … 行の JSON：[{ "key", "title", "subtitle", "trailing", "avatar": bool, "section" }]
+//                 "section" が入っていれば、続く同じ値の行をその見出しの下にまとめる（メニューのカテゴリなど）
 // - header      … 一覧の上の小見出し（例：「6 件」）。空なら出さない
 // - message     … 行が無いときに真ん中に出す文（「読み込み中…」「見つかりません」など）
 // - placeholder … 検索欄の薄い文字
@@ -70,6 +71,13 @@ private struct RecordRow {
     let subtitle: String
     let trailing: String
     let avatar: Bool
+    let section: String
+}
+
+/// 見出しの下にまとめた行。見出しの無い一覧は、見出しが空の 1 つだけ。
+private struct RecordSection {
+    let title: String
+    var rows: [RecordRow]
 }
 
 @objc(FieldRecordListView)
@@ -77,6 +85,7 @@ public final class FieldRecordListView: WhiskerUI<UIView>, UITableViewDataSource
     UISearchBarDelegate
 {
     private var rows: [RecordRow] = []
+    private var sections: [RecordSection] = []
     private var header: String = ""
 
     private var searchBar: UISearchBar { host.searchBar }
@@ -134,6 +143,7 @@ public final class FieldRecordListView: WhiskerUI<UIView>, UITableViewDataSource
 
     func setRows(_ json: String) {
         rows = Self.parse(json)
+        sections = Self.group(rows)
         host.table.reloadData()
         updateBackground()
         updateCount()
@@ -180,12 +190,21 @@ public final class FieldRecordListView: WhiskerUI<UIView>, UITableViewDataSource
 
     // MARK: - 表示
 
+    public func numberOfSections(in tableView: UITableView) -> Int {
+        sections.count
+    }
+
     public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        rows.count
+        sections[section].rows.count
+    }
+
+    public func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        let group = sections[section]
+        return group.title.isEmpty ? nil : "\(group.title)　\(group.rows.count) 件"
     }
 
     public func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let row = rows[indexPath.row]
+        let row = sections[indexPath.section].rows[indexPath.row]
         let cell = tableView.dequeueReusableCell(withIdentifier: "row")
             ?? UITableViewCell(style: .default, reuseIdentifier: "row")
         var content = UIListContentConfiguration.subtitleCell()
@@ -209,7 +228,7 @@ public final class FieldRecordListView: WhiskerUI<UIView>, UITableViewDataSource
 
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        WhiskerCustomEvent.dispatch(from: self, name: "select", params: ["key": rows[indexPath.row].key])
+        WhiskerCustomEvent.dispatch(from: self, name: "select", params: ["key": sections[indexPath.section].rows[indexPath.row].key])
     }
 
     public func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
@@ -271,9 +290,23 @@ public final class FieldRecordListView: WhiskerUI<UIView>, UITableViewDataSource
                 title: row["title"] as? String ?? "",
                 subtitle: row["subtitle"] as? String ?? "",
                 trailing: row["trailing"] as? String ?? "",
-                avatar: row["avatar"] as? Bool ?? false
+                avatar: row["avatar"] as? Bool ?? false,
+                section: row["section"] as? String ?? ""
             )
         }
+    }
+
+    /// 続く同じ見出しの行を 1 つにまとめる。並びは Rust から来たまま。
+    private static func group(_ rows: [RecordRow]) -> [RecordSection] {
+        var sections: [RecordSection] = []
+        for row in rows {
+            if let last = sections.indices.last, sections[last].title == row.section {
+                sections[last].rows.append(row)
+            } else {
+                sections.append(RecordSection(title: row.section, rows: [row]))
+            }
+        }
+        return sections
     }
 }
 #endif
