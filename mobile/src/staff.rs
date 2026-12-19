@@ -4538,18 +4538,22 @@ fn newest_first(mut orders: Vec<Value>) -> Vec<Value> {
     orders
 }
 
-/// 同じテーブルのまだ会計していない注文を 1 枚のカードにまとめる。追加注文は Field では
-/// 別の注文になるが、お客さまから見れば同じ席の 1 つの注文なので分けて出さない。
+/// お客さまが卓上 QR の「追加注文」で送った注文を、同じテーブルのまだ会計していない
+/// 元の注文と 1 枚のカードにまとめる。卓上 QR の追加注文は Field では別の注文になるが、
+/// お客さまから見れば同じ席の 1 つの注文なので分けて出さない。
+/// スタッフが入れた注文は、同じテーブルでもまとめない。スタッフの追加は「注文の修正・追加」で
+/// 同じ注文に入るので、別の注文として送ったものは別の注文として 1 件ずつ出す。
 /// まとまりは並びの中でいちばん前にあった注文の位置に置き、中は受けた順（元の注文が先）。
-/// テーブル番号が無い注文・会計済み・取り消した注文は 1 件ずつ。
+/// テーブル番号が無い注文・会計済み・取り消した注文も 1 件ずつ。
 fn table_groups(orders: Vec<Value>) -> Vec<Vec<Value>> {
     let mut groups: Vec<Vec<Value>> = Vec::new();
     let mut by_table: HashMap<String, usize> = HashMap::new();
     for order in orders {
+        let from_guest = order["channel"].as_str() == Some("self");
         let table = order["tableNumber"]
             .as_str()
             .map(str::trim)
-            .filter(|t| !t.is_empty() && !is_settled(&order))
+            .filter(|t| from_guest && !t.is_empty() && !is_settled(&order))
             .map(str::to_owned);
         match table {
             Some(table) => match by_table.get(&table) {
@@ -5697,6 +5701,7 @@ mod tests {
         let order = |id: &str, table: &str, at: &str, paid: &str| {
             json!({
                 "orderId": id,
+                "channel": "self",
                 "tableNumber": table,
                 "placedAt": at,
                 "paymentStatus": paid,
@@ -5732,6 +5737,36 @@ mod tests {
                 vec!["takeout2"],
                 vec!["before"],
             ]
+        );
+    }
+
+    #[test]
+    fn staff_orders_at_the_same_table_stay_separate() {
+        let order = |id: &str, channel: &str, at: &str| {
+            json!({
+                "orderId": id,
+                "channel": channel,
+                "tableNumber": "3",
+                "placedAt": at,
+                "paymentStatus": "unpaid",
+                "status": "confirmed",
+            })
+        };
+        // スタッフの追加は同じ注文に入るので、スタッフが別に送った注文は「追加注文」にしない。
+        // 卓上 QR でお客さまが送った注文も、スタッフの注文とはまとめない。
+        let groups = table_groups(vec![
+            order("second", "staff", "2026-12-14T12:30:00+09:00"),
+            order("guest", "self", "2026-12-14T12:20:00+09:00"),
+            order("first", "staff", "2026-12-14T12:00:00+09:00"),
+            order("kiosk", "kiosk", "2026-12-14T11:50:00+09:00"),
+        ]);
+        let ids: Vec<Vec<&str>> = groups
+            .iter()
+            .map(|g| g.iter().map(|o| o["orderId"].as_str().unwrap()).collect())
+            .collect();
+        assert_eq!(
+            ids,
+            [vec!["second"], vec!["guest"], vec!["first"], vec!["kiosk"]]
         );
     }
 
