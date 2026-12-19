@@ -277,6 +277,27 @@ fn preset_groups(preset: &Value) -> Result<Vec<ChoiceGroup>, String> {
 }
 
 /// セットの名前と、画面に出す中身の要約（「サイズ：ショート／トール +50円」）。
+/// このメニューにそのセットが付いているか。
+fn uses_preset(groups: Option<&[ChoiceGroup]>, preset_id: &str) -> bool {
+    groups
+        .into_iter()
+        .flatten()
+        .any(|group| group.preset.as_deref() == Some(preset_id))
+}
+
+/// チェックの行に出すセットの中身（「サイズ：トール・グランデ／ショット追加：+¥50」など）。
+fn preset_contents(preset: &Value) -> String {
+    preset_groups(preset)
+        .map(|groups| {
+            groups
+                .iter()
+                .map(preset_summary)
+                .collect::<Vec<_>>()
+                .join("｜")
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn preset_summary(group: &ChoiceGroup) -> String {
     let options = group
         .options
@@ -708,24 +729,25 @@ pub fn menu_editor(
         });
     });
     load_presets.call();
-    let apply_preset = Callback::new(move |preset: Value| {
+    // チェックを入れると当て、外すとそのセットのまとまりをまとめて外す。
+    let toggle_preset = Callback::new(move |preset: Value| {
         let name = preset["name"].as_str().unwrap_or_default().to_owned();
         let id = preset["id"].as_str().unwrap_or_default().to_owned();
         if choices.with_untracked(Option::is_none) {
-            return preset_note.set("読み込みが終わってから当ててください".to_owned());
+            return preset_note.set("読み込みが終わってから選んでください".to_owned());
         }
-        if choices.with_untracked(|groups| {
-            groups
-                .iter()
-                .flatten()
-                .any(|group| group.preset.as_deref() == Some(id.as_str()))
-        }) {
-            return preset_note.set(format!("「{name}」はもう当ててあります"));
+        if choices.with_untracked(|groups| uses_preset(groups.as_deref(), &id)) {
+            choices.update(|groups| {
+                if let Some(groups) = groups {
+                    groups.retain(|group| group.preset.as_deref() != Some(id.as_str()));
+                }
+            });
+            return preset_note.set(format!("「{name}」を外しました。保存すると変わります"));
         }
         match preset_groups(&preset) {
             Ok(more) => {
                 choices.update(|groups| groups.get_or_insert_with(Vec::new).extend(more));
-                preset_note.set(format!("「{name}」を当てました。保存すると入ります"));
+                preset_note.set(format!("「{name}」を付けました。保存すると入ります"));
             }
             Err(message) => preset_note.set(message),
         }
@@ -1320,38 +1342,44 @@ pub fn menu_editor(
                         VariantsForm(variants: variants)
                     }
                     Show(when: move || presets.with(Option::is_some)) {
-                        SectionHeader(title: "選択肢セット（コーヒー・ジュースなどで同じ選択肢）")
-                        View(
-                            style: css!(
-                                display: Display::Flex,
-                                flex_direction: FlexDirection::Row,
-                                flex_wrap: FlexWrap::Wrap,
-                                gap: px(8),
-                                padding: (px(0), px(16)),
-                            ),
-                        ) {
-                            ForEach(
-                                each: move || presets.get().unwrap_or_default(),
-                                key: |preset: &Value| preset["id"].as_str().unwrap_or_default().to_owned(),
-                                children: move |preset: ReadSignal<Value>| {
-                                    let preset = preset.get_untracked();
-                                    let label = format!("＋ {}", preset["name"].as_str().unwrap_or_default());
-                                    render! {
-                                        View(style: chip_style(false), on_tap: move |_| apply_preset.run(preset.clone())) {
-                                            Text(value: label, style: chip_text_style(false))
+                        SectionHeader(title: "選択肢セット（チェックしたものを、このメニューに付ける）")
+                        ForEach(
+                            each: move || presets.get().unwrap_or_default(),
+                            key: |preset: &Value| preset["id"].as_str().unwrap_or_default().to_owned(),
+                            children: move |preset: ReadSignal<Value>| {
+                                let preset = preset.get_untracked();
+                                let id = preset["id"].as_str().unwrap_or_default().to_owned();
+                                let name = preset["name"].as_str().unwrap_or_default().to_owned();
+                                let summary = preset_contents(&preset);
+                                let on = computed(move || choices.with(|groups| uses_preset(groups.as_deref(), &id)));
+                                render! {
+                                    View(
+                                        style: choice_row_style().border_bottom(hairline()).min_height(px(52)),
+                                        on_tap: move |_| toggle_preset.run(preset.clone()),
+                                    ) {
+                                        Text(
+                                            value: computed(move || if on.get() { "☑" } else { "☐" }.to_owned()),
+                                            style: css!(color: hex(TINT), font_size: px(22), width: px(36), flex_shrink: 0.0),
+                                        )
+                                        View(style: css!(flex_grow: 1.0, flex_basis: px(0))) {
+                                            Text(value: name, style: css!(font_size: px(17)))
+                                            Text(value: summary, style: css!(color: hex(SECONDARY_LABEL), font_size: px(13)))
                                         }
                                     }
-                                },
-                            )
-                            View(style: chip_style(false), on_tap: move |_| editing_presets.set(true)) {
-                                Text(value: "セットを作る・直す", style: chip_text_style(false))
-                            }
+                                }
+                            },
+                        )
+                        View(
+                            style: choice_row_style().height(px(48)),
+                            on_tap: move |_| editing_presets.set(true),
+                        ) {
+                            Text(value: "＋ セットを作る・直す", style: css!(color: hex(TINT), font_size: px(17)))
                         }
                         Text(
                             value: computed(move || {
                                 let note = preset_note.get();
                                 if note.is_empty() {
-                                    "当てたセットの中身は、セットを直すと当てているメニューすべてで変わります。".to_owned()
+                                    "セットの中身を直すと、チェックしているメニューすべてで変わります。".to_owned()
                                 } else {
                                     note
                                 }
@@ -2234,6 +2262,32 @@ mod tests {
         assert_eq!(body[1]["presetId"], "opp_coffee");
         assert!(body[1]["id"].is_null());
         assert_eq!(body[1]["options"], json!([]));
+    }
+
+    /// The menu editor lists every preset with a check: on when one of its
+    /// groups is on this menu, showing what is in it.
+    #[test]
+    fn a_preset_is_checked_when_its_groups_are_on_the_menu() {
+        let preset = json!({
+            "id": "opp_pasta",
+            "name": "パスタセット",
+            "optionGroups": [
+                {"id": "oppg_side", "name": "付け合わせ", "selectionType": "multiple",
+                    "options": [{"id": "oppo_b", "name": "パン", "priceDelta": 0},
+                                {"id": "oppo_s", "name": "サラダ", "priceDelta": 0}]},
+                {"id": "oppg_drink", "name": "ドリンク", "selectionType": "single",
+                    "options": [{"id": "oppo_n", "name": "なし", "priceDelta": -100}]},
+            ],
+        });
+        assert_eq!(
+            preset_contents(&preset),
+            "付け合わせ：パン／サラダ｜ドリンク：なし -100円"
+        );
+        let mut groups = vec![new_group("ミルク", false, &["牛乳"])];
+        assert!(!uses_preset(Some(&groups), "opp_pasta"));
+        groups.extend(preset_groups(&preset).unwrap());
+        assert!(uses_preset(Some(&groups), "opp_pasta"));
+        assert!(!uses_preset(None, "opp_pasta"));
     }
 
     #[test]
