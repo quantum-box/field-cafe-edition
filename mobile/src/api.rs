@@ -22,6 +22,18 @@ const CAFE_API_BASE_URL: &str = "https://fieldcafe-api.txcloud.app";
 /// Field Agent を呼ぶときに使う。
 const CAFE_PLATFORM_ID: &str = "tn_01hjjn348rn3t49zz6hvmfq67p";
 
+/// 誰でも試せるデモの会社（まどろみ食堂）。Field 本体の「デモで試す」と同じ会社に入る。
+const DEMO_TENANT_ID: &str = "tn_01m8f3bmnemvnf3pd3anpjbkpv";
+
+/// デモの会社に入っているときに出す断り書き。
+pub const DEMO_NOTE: &str =
+    "デモ用の会社です。誰でも触れるので、入力した内容は消えることがあります";
+
+/// デモの会社か。
+pub fn is_demo_tenant(id: &str) -> bool {
+    id == DEMO_TENANT_ID
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Tenant {
     pub id: String,
@@ -240,6 +252,45 @@ pub fn refresh(refresh_token: &str) -> Result<Session, String> {
         })?,
     )
     .map_err(|_| EXPIRED.to_owned())
+}
+
+// ---------------------------------------------------------------- デモで試す
+//
+// Field API の公開の入口（POST /v1/public/demo/login）が、デモ用のアカウントで
+// Cognito にサインインした結果をそのまま返す。パスワードはアプリに持たない。
+// 返ってくる形は InitiateAuth と同じなので、保存と更新もパスワードのときと同じ。
+
+pub const DEMO_BUSY: &str = "デモの利用が混み合っています。少し待ってからもう一度お試しください";
+pub const DEMO_UNAVAILABLE: &str = "デモを今は使えません";
+
+/// 断られたときの文言。429 は回数の上限、それ以外は使えないとだけ言う。
+fn demo_failure(status: u16) -> String {
+    if status == 429 {
+        DEMO_BUSY.into()
+    } else {
+        DEMO_UNAVAILABLE.into()
+    }
+}
+
+fn demo_session_from(value: Value) -> Result<Session, String> {
+    session_from(value).map_err(|_| DEMO_UNAVAILABLE.to_owned())
+}
+
+/// デモ用のアカウントでサインインする。
+pub fn sign_in_demo() -> Result<Session, String> {
+    let response = agent()
+        .post(&format!("{FIELD_API_BASE_URL}/v1/public/demo/login"))
+        .set("Accept", "application/json")
+        .call();
+    match response {
+        Ok(response) => demo_session_from(
+            response
+                .into_json()
+                .map_err(|_| DEMO_UNAVAILABLE.to_owned())?,
+        ),
+        Err(ureq::Error::Status(status, _)) => Err(demo_failure(status)),
+        Err(ureq::Error::Transport(transport)) => Err(format!("通信できません: {transport}")),
+    }
 }
 
 // ---------------------------------------------------------------- Google・パスキー
@@ -485,6 +536,17 @@ fn cafe_request(method: &str, path: &str, token: &str, store_id: Option<&str>) -
     }
 }
 
+/// 店舗が属するプラットフォーム。Cafe API が教えてくれればそれ（デモの会社は Cafe とは
+/// 別のプラットフォーム）、なければこれまでどおり Cafe のもの。
+fn store_platform_id(store: &Value) -> String {
+    store["platformId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| id.starts_with("tn_") && id.len() > 3)
+        .unwrap_or(CAFE_PLATFORM_ID)
+        .to_owned()
+}
+
 /// サインインした人が扱える店舗（desktop の fetchStores と同じ GET /v1/session）。
 pub fn list_tenants(token: &str) -> Result<Vec<Tenant>, String> {
     let body: Value = cafe_request("GET", "/v1/session", token, None)
@@ -501,7 +563,7 @@ pub fn list_tenants(token: &str) -> Result<Vec<Tenant>, String> {
                 id: store["id"].as_str()?.to_owned(),
                 name: store["name"].as_str()?.trim().to_owned(),
                 environment: "production".to_owned(),
-                platform_id: CAFE_PLATFORM_ID.to_owned(),
+                platform_id: store_platform_id(store),
             })
         })
         .collect();
@@ -1505,6 +1567,68 @@ mod sign_in_tests {
     fn only_digits_are_kept_from_the_code() {
         assert_eq!(code_digits(" 123 456 "), "123456");
         assert_eq!(code_digits("12345678"), "123456");
+    }
+}
+
+#[cfg(test)]
+mod demo_sign_in_tests {
+    use super::*;
+
+    #[test]
+    fn the_demo_session_keeps_the_refresh_token_for_next_time() {
+        let session = demo_session_from(json!({
+            "AuthenticationResult": {
+                "AccessToken": "access",
+                "ExpiresIn": 3600,
+                "IdToken": "id",
+                "RefreshToken": "refresh",
+                "TokenType": "Bearer",
+            }
+        }))
+        .expect("a full demo session");
+
+        assert_eq!(session.access_token, "access");
+        assert_eq!(session.refresh_token.as_deref(), Some("refresh"));
+    }
+
+    #[test]
+    fn a_broken_demo_session_says_the_demo_is_unavailable() {
+        for value in [
+            json!({}),
+            json!({ "ChallengeName": "NEW_PASSWORD_REQUIRED" }),
+        ] {
+            assert_eq!(
+                demo_session_from(value).err().as_deref(),
+                Some(DEMO_UNAVAILABLE)
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_is_said_in_plain_words() {
+        assert_eq!(demo_failure(429), DEMO_BUSY);
+        assert_eq!(demo_failure(503), DEMO_UNAVAILABLE);
+        assert_eq!(demo_failure(500), DEMO_UNAVAILABLE);
+    }
+
+    #[test]
+    fn a_store_from_another_platform_keeps_its_platform() {
+        assert_eq!(
+            store_platform_id(
+                &json!({ "id": DEMO_TENANT_ID, "platformId": "tn_01hjryxysgey07h5jz5wagqj0m" })
+            ),
+            "tn_01hjryxysgey07h5jz5wagqj0m"
+        );
+        assert_eq!(
+            store_platform_id(&json!({ "id": "tn_store" })),
+            CAFE_PLATFORM_ID
+        );
+        assert_eq!(
+            store_platform_id(&json!({ "id": "tn_store", "platformId": "" })),
+            CAFE_PLATFORM_ID
+        );
+        assert!(is_demo_tenant(DEMO_TENANT_ID));
+        assert!(!is_demo_tenant("tn_store"));
     }
 }
 

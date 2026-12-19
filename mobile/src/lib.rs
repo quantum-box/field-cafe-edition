@@ -433,6 +433,23 @@ fn login(token: RwSignal<Option<String>>) -> Element {
         }
     };
 
+    // デモで試す：Field API がデモ用のアカウントでサインインした結果を返す。
+    let start_demo = move || {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        error.set(String::new());
+        spawn_local(async move {
+            let result = run_blocking(api::sign_in_demo).await;
+            busy.set(false);
+            match result {
+                Ok(session) => finish(session),
+                Err(message) => error.set(message),
+            }
+        });
+    };
+
     let insets = safe_area_insets();
     let fill = |top: f32| {
         css!(
@@ -689,6 +706,29 @@ fn login(token: RwSignal<Option<String>>) -> Element {
                         busy: busy,
                         on_tap: move |_| start_web(api::WebMethod::Passkey),
                     )
+                    // アカウントがなくても試せる入口。パスワードはアプリに持たない。
+                    Text(
+                        value: "デモで試す",
+                        style: computed(move || {
+                            css!(
+                                color: hex(TINT),
+                                font_size: px(17),
+                                font_weight: FontWeight::Numeric(600),
+                                text_align: TextAlign::Center,
+                                padding: (px(8), px(0), px(0), px(0)),
+                                opacity: if busy.get() { 0.5 } else { 1.0 },
+                            )
+                        }),
+                        on_tap: move |_| start_demo(),
+                    )
+                    Text(
+                        value: api::DEMO_NOTE,
+                        style: css!(
+                            color: hex(SECONDARY_LABEL),
+                            font_size: px(12),
+                            text_align: TextAlign::Center,
+                        ),
+                    )
                 }
             }
         }
@@ -743,6 +783,7 @@ fn tenant_picker(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
     let loading = signal(true);
     let error = signal(String::new());
     let last_id = computed(move || tenants.with(|v| v.last().map(|t| t.id.clone())));
+    let has_demo = computed(move || tenants.with(|v| v.iter().any(|t| api::is_demo_tenant(&t.id))));
 
     // 前に読んだ店舗の一覧があれば、すぐ出す（裏で取り直す）。
     if let Some(list) = cache::tenants().filter(|list| !list.is_empty()) {
@@ -803,12 +844,14 @@ fn tenant_picker(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                                     render! {
                                         ListRow(
                                             title: t.name.clone(),
-                                            subtitle: if production {
+                                            subtitle: if api::is_demo_tenant(&t.id) {
+                                                "デモ"
+                                            } else if production {
                                                 "本番"
                                             } else {
                                                 "サンドボックス"
                                             },
-                                            subtitle_color: if production { GREEN } else { ORANGE },
+                                            subtitle_color: if production && !api::is_demo_tenant(&t.id) { GREEN } else { ORANGE },
                                             trailing: "",
                                             avatar: true,
                                             separator: computed(move || last_id.get().as_deref() != Some(id.as_str())),
@@ -819,6 +862,16 @@ fn tenant_picker(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant
                                         )
                                     }
                                 },
+                            )
+                        }
+                        Show(when: move || has_demo.get()) {
+                            Text(
+                                value: api::DEMO_NOTE,
+                                style: css!(
+                                    color: hex(SECONDARY_LABEL),
+                                    font_size: px(13),
+                                    padding: (px(8), px(16), px(0), px(16)),
+                                ),
                             )
                         }
                         View(style: css!(height: px(32)))

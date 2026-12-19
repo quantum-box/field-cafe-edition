@@ -58,6 +58,11 @@ struct Operator {
 pub struct StoreChoice {
     pub id: String,
     pub name: String,
+    /// The platform the店舗 belongs to, when the platform says so. Clients
+    /// send it as `x-platform-id` on Field calls; a store from another
+    /// platform (the public demo, say) is not under the Cafe default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform_id: Option<String>,
 }
 
 /// `GET /v1/session`.
@@ -209,6 +214,7 @@ impl TachyonAuth {
             .into_iter()
             .map(|operator| StoreChoice {
                 name: operator.name.unwrap_or_else(|| operator.id.clone()),
+                platform_id: operator.platform_id.filter(|id| is_tenant_id(id)),
                 id: operator.id,
             })
             .collect())
@@ -378,6 +384,40 @@ mod tests {
             assert!(!is_tenant_id(hostile), "{hostile} must not pass");
         }
         assert!(is_tenant_id("tn_01ks18jhh1xvggktfzjx5jqsen"));
+    }
+
+    #[tokio::test]
+    async fn the_store_list_carries_each_stores_platform() {
+        let upstream = axum::Router::new().route(
+            OPERATORS_BY_USER_PATH,
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!([
+                    { "id": "tn_demo", "name": "Demo", "platformId": "tn_demoplatform" },
+                    { "id": "tn_plain", "name": "Plain" },
+                    { "id": "tn_odd", "name": "Odd", "platformId": "not a tenant" },
+                ]))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+        let stores = TachyonAuth::new(base)
+            .unwrap()
+            .stores("Bearer staff-token")
+            .await
+            .expect("the platform answered");
+        server.abort();
+
+        let body = serde_json::to_value(SessionResponse { stores }).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "stores": [
+                { "id": "tn_demo", "name": "Demo", "platformId": "tn_demoplatform" },
+                { "id": "tn_plain", "name": "Plain" },
+                { "id": "tn_odd", "name": "Odd" },
+            ] })
+        );
     }
 
     #[test]
