@@ -322,6 +322,20 @@ fn new_group(name: &str, required: bool, options: &[&str]) -> ChoiceGroup {
     }
 }
 
+/// 差額が引く金額（値引き）か。
+fn is_minus(raw: &str) -> bool {
+    raw.trim_start().starts_with(['-', '－', '−'])
+}
+
+/// 差額の「足す・引く」を入れ替える。数字はそのまま残す。
+fn flip_sign(raw: &str) -> String {
+    let trimmed = raw.trim_start();
+    match trimmed.strip_prefix(['-', '－', '−']) {
+        Some(rest) => rest.trim_start().to_owned(),
+        None => format!("-{}", trimmed.trim_start_matches(['+', '＋'])),
+    }
+}
+
 /// 足す金額。空は 0 円。引く金額（-50）も読む。
 fn parse_delta(raw: &str) -> Option<i64> {
     let raw = raw.trim();
@@ -329,6 +343,7 @@ fn parse_delta(raw: &str) -> Option<i64> {
         return Some(0);
     }
     match raw.strip_prefix(['-', '－', '−']) {
+        Some(rest) if rest.trim().is_empty() => Some(0),
         Some(rest) => parse_price(rest).map(|yen| -yen),
         None => parse_price(raw.trim_start_matches(['+', '＋'])),
     }
@@ -1861,9 +1876,19 @@ fn choice_option_row(
                 return_key: ReturnKey::Next,
                 style: field_style().flex_grow(1.0).flex_basis(px(0)),
             )
+            // 数字のキーボードにはマイナスが無い。引く金額（値引き）はここで切り替える。
+            View(
+                style: choice_remove_style().width(px(40)),
+                on_tap: move |_| delta.update(|value| *value = flip_sign(value)),
+            ) {
+                Text(
+                    value: computed(move || if is_minus(&delta.get()) { "−" } else { "＋" }.to_owned()),
+                    style: css!(color: hex(TINT), font_size: px(22)),
+                )
+            }
             Input(
                 text: delta,
-                placeholder: "＋0円",
+                placeholder: "0円",
                 keyboard_type: KeyboardType::Number,
                 style: field_style().width(px(80)).flex_shrink(0.0),
             )
@@ -2297,5 +2322,13 @@ mod tests {
         assert_eq!(parse_delta(" "), Some(0));
         assert_eq!(parse_delta("＋100"), Some(100));
         assert_eq!(parse_delta("-50"), Some(-50));
+        assert_eq!(flip_sign("100"), "-100");
+        assert_eq!(flip_sign("＋100"), "-100");
+        assert_eq!(flip_sign("-100"), "100");
+        assert_eq!(flip_sign("−100"), "100");
+        assert_eq!(flip_sign(""), "-");
+        assert_eq!(parse_delta("-"), Some(0));
+        assert_eq!(parse_delta(&flip_sign("150")), Some(-150));
+        assert!(is_minus("−50") && !is_minus("50"));
     }
 }

@@ -634,7 +634,50 @@ fn validate(input: &MenuItemInput) -> Result<(), ApiError> {
             ));
         }
     }
+    if lowest_price(input) < 0 {
+        return Err(ApiError::bad_request(
+            "引く金額が大きすぎて、選び方によっては値段がマイナスになります。引く金額を小さくしてください",
+        ));
+    }
     Ok(())
+}
+
+/// 選び方によって一番安くなるときの値段（円）。選択肢の差額はマイナス（値引き）も
+/// 入るので、引きすぎて 0 円を下回る組み合わせが無いかを保存の前に確かめる。
+/// セットのまとまりは中身をここでは持たないので数えない。
+fn lowest_price(input: &MenuItemInput) -> i64 {
+    let base = input
+        .variants
+        .iter()
+        .flatten()
+        .filter(|variant| variant.status.as_deref() != Some("ARCHIVED"))
+        .map(|variant| variant.price.unwrap_or(input.price))
+        .min()
+        .map_or(input.price, |cheapest| cheapest.min(input.price));
+    let discounts: i64 = input
+        .option_groups
+        .iter()
+        .flatten()
+        .filter(|group| {
+            group
+                .preset_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+        })
+        .map(|group| {
+            let negatives = group
+                .options
+                .iter()
+                .map(|option| option.price_delta)
+                .filter(|delta| *delta < 0);
+            if group.selection_type.as_deref() == Some("multiple") {
+                negatives.sum()
+            } else {
+                negatives.min().unwrap_or(0)
+            }
+        })
+        .sum();
+    base + discounts
 }
 
 fn displayable_image_urls(urls: Vec<String>) -> Vec<String> {
@@ -885,6 +928,48 @@ mod tests {
         }))
         .unwrap();
         assert!(validate(&input).is_ok());
+    }
+
+    /// A choice may take money off (「ドリンクなし −100円」), but never so much
+    /// that some way of ordering costs less than nothing.
+    #[test]
+    fn a_choice_may_take_money_off_but_not_below_zero() {
+        let menu = |price: i64, groups: serde_json::Value| -> MenuItemInput {
+            serde_json::from_value(serde_json::json!({
+                "name": "パスタセット",
+                "price": price,
+                "published": true,
+                "optionGroups": groups,
+            }))
+            .unwrap()
+        };
+        let set = |kind: &str, deltas: &[i64]| {
+            serde_json::json!({
+                "name": "セット",
+                "selectionType": kind,
+                "options": deltas.iter().enumerate()
+                    .map(|(i, d)| serde_json::json!({"name": format!("選択肢{i}"), "priceDelta": d}))
+                    .collect::<Vec<_>>(),
+            })
+        };
+
+        assert!(validate(&menu(1200, serde_json::json!([set("single", &[0, -100])]))).is_ok());
+        assert!(validate(&menu(100, serde_json::json!([set("single", &[-100])]))).is_ok());
+        assert!(validate(&menu(100, serde_json::json!([set("single", &[-150])]))).is_err());
+        // Any number of "multiple" choices can be picked together.
+        assert!(validate(&menu(
+            150,
+            serde_json::json!([set("multiple", &[-100, -100])])
+        ))
+        .is_err());
+        assert!(validate(&menu(
+            150,
+            serde_json::json!([set("single", &[-100, -100])])
+        ))
+        .is_ok());
+        // A preset's own choices are checked by Field, not here.
+        let preset = serde_json::json!([{"name": "", "presetId": "opp_x", "options": []}]);
+        assert!(validate(&menu(0, preset)).is_ok());
     }
 
     #[test]
