@@ -7,13 +7,35 @@ import {
   HttpApiError,
   advanceOrder,
   listPhysicalOrderStores,
+  type CounterAction,
   type CounterCommand,
   type CounterOrder,
   type PhysicalOrderStore,
 } from './api'
 /** Field の操作履歴に残す、理由を書かなかった訂正の理由。 */
 const AMEND_REASON = '注文内容の訂正'
+/** 値引きの理由を書かなかったときに送る理由。Field は理由を必ず求める。 */
+const DISCOUNT_REASON = '値引き'
 const yen = (n: number) => `${(n / 1_000_000).toLocaleString('ja-JP')}円`
+/** Field が値引きを断ったときの英語の文を、店頭で分かる言葉にする。知らない文はそのまま出す。 */
+const DISCOUNT_ERRORS: [string, string][] = [
+  ['Give either discountYen or discountPercent', '円か % のどちらか一方で入れてください'],
+  ['Discount must be a positive whole-yen amount', '値引きは 1 円単位の金額で入れてください'],
+  ['Discount cannot exceed the order total', '値引きが合計より大きくなっています'],
+  ['Discount percent must be between 1 and 100', '% は 1〜100 で入れてください'],
+  ['Discount rounds to zero yen', 'この % だと値引きが 0 円になります'],
+  ['Only an unpaid counter order can be discounted', '会計前の注文だけ値引きできます'],
+  ["Today's counter is closed", '今日のレジは締めたあとなので、値引きできません'],
+  ['Order changed; reload before retrying', 'ほかの端末で注文が変わりました。「最新の注文を読み込む」を押してからやり直してください'],
+]
+export function discountErrorMessage(raw: string): string {
+  return DISCOUNT_ERRORS.find(([english]) => raw.includes(english))?.[1] ?? raw
+}
+/** 値引き前の金額と値引き。古い Field は返さないので、そのときは値引きなし（小計 = 合計）。 */
+function discountOf(order: CounterOrder) {
+  const discount = order.discount ?? 0
+  return { subtotal: order.subtotal ?? order.total + discount, discount, manual: order.manualDiscount ?? 0 }
+}
 export default function CounterOrderEditor({
   id,
   onChanged,
@@ -28,6 +50,8 @@ export default function CounterOrderEditor({
   const [amount, setAmount] = useState('')
   const [method, setMethod] = useState<'cash' | 'card' | 'qr' | 'other'>('cash')
   const [reason, setReason] = useState('')
+  const [discountUnit, setDiscountUnit] = useState<'yen' | 'percent'>('yen')
+  const [discountValue, setDiscountValue] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -48,7 +72,7 @@ export default function CounterOrderEditor({
   }, [])
   const pendingKey = `cafe:counter:${currentStore()?.id ?? ''}:${id}`
   type Pending = {
-    action: 'amend' | 'counter-payment' | 'counter-refund'
+    action: CounterAction
     body: CounterCommand
   }
   const pending = useRef<Pending | null>(readPending<Pending>(pendingKey))
@@ -81,10 +105,32 @@ export default function CounterOrderEditor({
       active = false
     }
   }, [id])
-  const send = async (
-    action: 'amend' | 'counter-payment' | 'counter-refund',
-  ) => {
+  const send = async (action: CounterAction, removeDiscount = false) => {
     if (!order) return
+    if (!pending.current && action === 'counter-discount') {
+      let discount: Pick<CounterCommand, 'discountYen' | 'discountPercent'> = {}
+      if (!removeDiscount) {
+        const value = Number(discountValue)
+        if (!Number.isSafeInteger(value) || value <= 0) {
+          setError('値引きは 1 以上の整数で入力してください')
+          return
+        }
+        if (discountUnit === 'percent' && value > 100) {
+          setError('% は 1〜100 で入力してください')
+          return
+        }
+        discount = discountUnit === 'percent' ? { discountPercent: value } : { discountYen: value }
+      }
+      pending.current = {
+        action,
+        body: {
+          requestKey: crypto.randomUUID(),
+          expectedVersion: order.version,
+          reason: reason.trim() || DISCOUNT_REASON,
+          ...discount,
+        },
+      }
+    }
     if (!pending.current) {
       const value = Number(amount)
       // 入れ間違いの訂正は理由を書かなくても記録できる。お金が動く操作は理由を必ず書く。
@@ -137,20 +183,30 @@ export default function CounterOrderEditor({
           result.items.map((item) => [item.itemId, item.quantity]),
         ),
       )
-      setMessage(
-        `記録しました${result.change ? `。お釣り ${yen(result.change)}` : ''}`,
-      )
+      if (pending.current.action === 'counter-discount') {
+        // 受取額は、値引きのあとの合計で入れ直す。
+        setAmount(String(result.total / 1_000_000))
+        setDiscountValue('')
+        setMessage(`値引きを記録しました。合計 ${yen(result.total)}`)
+      } else {
+        setMessage(
+          `記録しました${result.change ? `。お釣り ${yen(result.change)}` : ''}`,
+        )
+      }
       pending.current = null
       clearPending(pendingKey)
       onChanged()
     } catch (e) {
+      const discounting = pending.current?.action === 'counter-discount'
       if (e instanceof HttpApiError && e.status >= 400 && e.status < 500) {
         pending.current = null
         clearPending(pendingKey)
       }
       setError(
         e instanceof Error
-          ? e.message
+          ? discounting
+            ? discountErrorMessage(e.message)
+            : e.message
           : '記録できませんでした。同じ操作を再試行できます。',
       )
     } finally {
@@ -167,6 +223,8 @@ export default function CounterOrderEditor({
           void getCounterOrder(id)
             .then((value) => {
               setOrder(value)
+              // 別の端末で値引きされていれば合計が変わるので、受取額も入れ直す。
+              setAmount(String(value.total / 1_000_000))
               if (value.counterMethod) setMethod(value.counterMethod)
               setQuantities(
                 Object.fromEntries(
@@ -196,6 +254,8 @@ export default function CounterOrderEditor({
             。返金の記録だけでは注文の取消や在庫の返品は行いません。
           </p>
           <p>
+            {discountOf(order).discount > 0 &&
+              `小計 ${yen(discountOf(order).subtotal)} − 値引き ${yen(discountOf(order).discount)} ／ `}
             合計 {yen(order.total)} ／ 返金済み {yen(order.refunded)} ／{' '}
             {order.paymentStatus === 'paid'
               ? '入金済み'
@@ -273,6 +333,51 @@ export default function CounterOrderEditor({
           >
             数量変更を記録
           </button>
+          <fieldset
+            disabled={locked || order.paymentStatus !== 'unpaid' || order.status === 'cancelled'}
+          >
+            <legend>値引き（注文全体）</legend>
+            <label>
+              <input
+                type="radio"
+                name="counter-discount-unit"
+                checked={discountUnit === 'yen'}
+                onChange={() => setDiscountUnit('yen')}
+              />
+              円
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="counter-discount-unit"
+                checked={discountUnit === 'percent'}
+                onChange={() => setDiscountUnit('percent')}
+              />
+              %
+            </label>
+            <label>
+              {discountUnit === 'percent' ? '値引き率（%）' : '値引き額（円）'}
+              <input
+                type="number"
+                min="1"
+                max={discountUnit === 'percent' ? 100 : undefined}
+                step="1"
+                value={discountValue}
+                onChange={(e) => setDiscountValue(e.target.value)}
+              />
+            </label>
+            <button type="button" onClick={() => void send('counter-discount')}>
+              値引きを記録
+            </button>
+            {discountOf(order).manual > 0 && (
+              <button type="button" onClick={() => void send('counter-discount', true)}>
+                値引きを外す
+              </button>
+            )}
+            <p>
+              入れ直すと前の値引きと置き換わります（重ねがけはしません）。理由は上の「操作理由」に書けます。空なら「値引き」と記録します。
+            </p>
+          </fieldset>
           <p>
             会計記録は、実際に現金を受け取った後、または店頭端末で決済が完了した後に行ってください。
           </p>

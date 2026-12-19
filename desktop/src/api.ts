@@ -975,14 +975,20 @@ export interface CounterOrder {
   version: number; total: number; refunded: number; paymentStatus: string; paymentMethod: string | null; status: string
   items: { itemId: string; productId: string; name: string; quantity: number; unitPrice: number }[]
   change?: number
+  /** 値引き前の金額・値引き（クーポン込み）・手で入れた値引き。古い Field は返さないので、無ければ値引きなし。 */
+  subtotal?: number; discount?: number; manualDiscount?: number
 }
+export type CounterAction = 'amend' | 'counter-payment' | 'counter-refund' | 'counter-discount'
 export interface CounterCommand {
-  requestKey: string; expectedVersion: number; reason: string; amount: number; method?: 'cash' | 'card' | 'qr' | 'other'
+  /** 値引き（counter-discount）では送らない。 */
+  requestKey: string; expectedVersion: number; reason: string; amount?: number; method?: 'cash' | 'card' | 'qr' | 'other'
   items?: { itemId: string; quantity: number }[]
+  /** 値引きは円（100 万倍にしない）か % のどちらか 1 つ。どちらも無ければ手で入れた値引きを外す。 */
+  discountYen?: number; discountPercent?: number
 }
 export interface CounterDay { date: string; cash: number; other: number; refundCash: number; refundOther: number; netCash: number; netTotal: number; paymentCount: number; closed: boolean; countedCash: number | null }
 export const getCounterOrder = (id: string): Promise<CounterOrder> => request(`/v1/orders/${encodeURIComponent(id)}/counter`)
-export const commandCounterOrder = (id: string, action: 'amend' | 'counter-payment' | 'counter-refund', body: CounterCommand): Promise<CounterOrder> => request(`/v1/orders/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify(body) })
+export const commandCounterOrder = (id: string, action: CounterAction, body: CounterCommand): Promise<CounterOrder> => request(`/v1/orders/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify(body) })
 export const getCounterDay = (date: string, storeId = ''): Promise<CounterDay> => request(`/v1/counter/day?date=${encodeURIComponent(date)}&store_id=${encodeURIComponent(storeId)}`)
 export const closeCounterDay = (body: { date: string; storeId: string; requestKey: string; countedCash: number; reason: string }): Promise<CounterDay> => request('/v1/counter/close', { method: 'POST', body: JSON.stringify(body) })
 

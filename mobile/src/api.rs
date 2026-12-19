@@ -1040,6 +1040,26 @@ pub fn void_payment(
     .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// 未会計の注文全体を値引きする（POST /v1/orders/{id}/counter-discount）。
+/// 円か % のどちらか 1 つ。どちらも無ければ手で入れた値引きを外す。入れ直すと置き換わる。
+pub fn discount_order(
+    token: &str,
+    tenant: &Tenant,
+    order_id: &str,
+    body: &Value,
+) -> Result<Value, String> {
+    cafe_request(
+        "POST",
+        &format!("/v1/orders/{order_id}/counter-discount"),
+        token,
+        Some(&tenant.id),
+    )
+    .send_json(body.clone())
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|e| format!("応答を読めません: {e}"))
+}
+
 pub fn pay_order(
     token: &str,
     tenant: &Tenant,

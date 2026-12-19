@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import CounterOrderEditor from './CounterOrderEditor'
-import { commandCounterOrder, getCounterOrder, listPhysicalOrderStores } from './api'
+import CounterOrderEditor, { discountErrorMessage } from './CounterOrderEditor'
+import { commandCounterOrder, getCounterOrder, HttpApiError, listPhysicalOrderStores } from './api'
 vi.mock('./api', async importOriginal => ({...await importOriginal<typeof import('./api')>(),getCounterOrder:vi.fn(),commandCounterOrder:vi.fn(),listPhysicalOrderStores:vi.fn()}))
 beforeEach(()=>{vi.mocked(listPhysicalOrderStores).mockResolvedValue([{id:'sto_main',name:'わんテラス本店'}])})
 afterEach(()=>{cleanup();vi.resetAllMocks();sessionStorage.clear()})
@@ -52,4 +52,68 @@ it('shows the store by name and says up front that payments need a reason',async
  expect(await screen.findByText(/店舗: わんテラス本店/)).toBeInTheDocument()
  expect(screen.queryByText(/sto_main/)).not.toBeInTheDocument()
  expect(screen.getByLabelText('操作理由（入金・返金の記録では必須）')).toHaveAccessibleDescription(/入金と返金を記録するときは必ず入力/)
+})
+it('discounts the whole order in yen and refills the amount received from the new total',async()=>{
+ const order={storeId:'store',version:3,total:1_000_000_000,refunded:0,paymentStatus:'unpaid',paymentMethod:'in_store',status:'placed',items:[{itemId:'a',productId:'coffee',name:'Coffee',quantity:2,unitPrice:500_000_000}]}
+ vi.mocked(getCounterOrder).mockResolvedValue(order)
+ vi.mocked(commandCounterOrder).mockResolvedValue({...order,version:4,total:900_000_000,subtotal:1_000_000_000,discount:100_000_000,manualDiscount:100_000_000})
+ render(<CounterOrderEditor id="order" onChanged={vi.fn()} onClose={vi.fn()}/>)
+ await screen.findByText(/合計 1,000円/)
+ expect(screen.queryByRole('button',{name:'値引きを外す'})).not.toBeInTheDocument()
+ fireEvent.change(screen.getByLabelText('値引き額（円）'),{target:{value:'100'}})
+ fireEvent.click(screen.getByRole('button',{name:'値引きを記録'}))
+ await waitFor(()=>expect(commandCounterOrder).toHaveBeenCalledTimes(1))
+ const [id,action,body]=vi.mocked(commandCounterOrder).mock.calls[0]
+ expect([id,action]).toEqual(['order','counter-discount'])
+ expect(body).toEqual({requestKey:expect.any(String),expectedVersion:3,reason:'値引き',discountYen:100})
+ expect(await screen.findByText('値引きを記録しました。合計 900円')).toBeInTheDocument()
+ expect(screen.getByText(/小計 1,000円 − 値引き 100円 ／ 合計 900円/)).toBeInTheDocument()
+ expect(screen.getByLabelText('受取額／返金額（円）')).toHaveValue(900)
+ expect(screen.getByRole('button',{name:'値引きを外す'})).toBeInTheDocument()
+})
+it('discounts by percent and removes a manual discount without either amount',async()=>{
+ const order={storeId:'store',version:5,total:900_000_000,subtotal:1_000_000_000,discount:100_000_000,manualDiscount:100_000_000,refunded:0,paymentStatus:'unpaid',paymentMethod:'in_store',status:'placed',items:[]}
+ vi.mocked(getCounterOrder).mockResolvedValue(order)
+ vi.mocked(commandCounterOrder).mockResolvedValueOnce({...order,version:6,total:800_000_000,discount:200_000_000,manualDiscount:200_000_000}).mockResolvedValueOnce({...order,version:7,total:1_000_000_000,discount:0,manualDiscount:0})
+ render(<CounterOrderEditor id="order" onChanged={vi.fn()} onClose={vi.fn()}/>)
+ await screen.findByText(/小計 1,000円 − 値引き 100円/)
+ fireEvent.click(screen.getByLabelText('%'))
+ fireEvent.change(screen.getByLabelText('値引き率（%）'),{target:{value:'20'}})
+ fireEvent.change(screen.getByLabelText('操作理由（入金・返金の記録では必須）'),{target:{value:'常連さん'}})
+ fireEvent.click(screen.getByRole('button',{name:'値引きを記録'}))
+ await screen.findByText('値引きを記録しました。合計 800円')
+ expect(vi.mocked(commandCounterOrder).mock.calls[0][2]).toEqual({requestKey:expect.any(String),expectedVersion:5,reason:'常連さん',discountPercent:20})
+ fireEvent.click(screen.getByRole('button',{name:'値引きを外す'}))
+ await screen.findByText('値引きを記録しました。合計 1,000円')
+ const removal=vi.mocked(commandCounterOrder).mock.calls[1][2]
+ expect(removal.expectedVersion).toBe(6)
+ expect(removal).not.toHaveProperty('discountYen')
+ expect(removal).not.toHaveProperty('discountPercent')
+ expect(removal).not.toHaveProperty('amount')
+ expect(screen.getByLabelText('受取額／返金額（円）')).toHaveValue(1000)
+ expect(screen.queryByRole('button',{name:'値引きを外す'})).not.toBeInTheDocument()
+})
+it('shows a refused discount in plain Japanese and treats old responses as undiscounted',async()=>{
+ vi.mocked(getCounterOrder).mockResolvedValue({storeId:'store',version:3,total:500_000_000,refunded:0,paymentStatus:'unpaid',paymentMethod:'in_store',status:'placed',items:[]})
+ vi.mocked(commandCounterOrder).mockRejectedValue(new HttpApiError(400,'Discount cannot exceed the order total'))
+ render(<CounterOrderEditor id="order" onChanged={vi.fn()} onClose={vi.fn()}/>)
+ await screen.findByText(/合計 500円/)
+ expect(screen.queryByText(/小計/)).not.toBeInTheDocument()
+ fireEvent.change(screen.getByLabelText('値引き額（円）'),{target:{value:'600'}})
+ fireEvent.click(screen.getByRole('button',{name:'値引きを記録'}))
+ expect(await screen.findByRole('alert')).toHaveTextContent('値引きが合計より大きくなっています')
+ // 断られたので、入力はまた変えられる。
+ expect(screen.getByLabelText('値引き額（円）')).toBeEnabled()
+ expect(discountErrorMessage('Order changed; reload before retrying')).toMatch(/最新の注文を読み込む/)
+ expect(discountErrorMessage('something else')).toBe('something else')
+})
+it('rejects an out-of-range percent before sending',async()=>{
+ vi.mocked(getCounterOrder).mockResolvedValue({storeId:'store',version:3,total:500_000_000,refunded:0,paymentStatus:'unpaid',paymentMethod:'in_store',status:'placed',items:[]})
+ render(<CounterOrderEditor id="order" onChanged={vi.fn()} onClose={vi.fn()}/>)
+ await screen.findByText(/合計 500円/)
+ fireEvent.click(screen.getByLabelText('%'))
+ fireEvent.change(screen.getByLabelText('値引き率（%）'),{target:{value:'120'}})
+ fireEvent.click(screen.getByRole('button',{name:'値引きを記録'}))
+ expect(await screen.findByRole('alert')).toHaveTextContent('% は 1〜100')
+ expect(commandCounterOrder).not.toHaveBeenCalled()
 })

@@ -264,6 +264,11 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             "/v1/orders/{order_id}/counter-refund",
             post(counter::refund),
         )
+        // 未会計の注文全体を値引きする（円か %）。
+        .route(
+            "/v1/orders/{order_id}/counter-discount",
+            post(counter::discount),
+        )
         .route(
             "/v1/order-board",
             get(order_board::get_settings).put(order_board::put_settings),

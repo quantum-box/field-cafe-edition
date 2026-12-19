@@ -9,7 +9,7 @@ export function readPending<T>(key: string): T | null {
     const command = object.body ?? object
     if (!command || typeof command !== 'object' || Array.isArray(command)) return null
     if (typeof (command as Record<string, unknown>).requestKey !== 'string') return null
-    if (object.body && !['amend', 'counter-payment', 'counter-refund'].includes(String(object.action))) return null
+    if (object.body && !['amend', 'counter-payment', 'counter-refund', 'counter-discount'].includes(String(object.action))) return null
     return value as T
   } catch { return null }
 }
