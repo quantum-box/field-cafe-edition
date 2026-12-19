@@ -603,6 +603,12 @@ export default function MenuAdmin() {
           </p>
           {draft.optionGroups.map((group, groupIndex) => (
             <div className="option-group" key={groupIndex}>
+              {group.presetId && (
+                <p className="option-editor-hint">
+                  選択肢セットから当てたまとまりです。中身はスタッフアプリの「選択肢セット」で直すと、当てているメニューすべてで変わります。
+                </p>
+              )}
+              <fieldset disabled={Boolean(group.presetId)} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
               <div className="option-group-head">
                 <label className="field">
                   <span>グループ名</span>
@@ -688,6 +694,7 @@ export default function MenuAdmin() {
               >
                 選択肢を追加
               </button>
+              </fieldset>
             </div>
           ))}
           <button

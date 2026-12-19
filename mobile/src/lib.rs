@@ -16,6 +16,7 @@ mod features;
 mod markdown;
 mod menu_editor;
 mod menu_import;
+mod option_preset_editor;
 mod order_store;
 mod search;
 mod staff;

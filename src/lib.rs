@@ -28,6 +28,7 @@ pub mod limits;
 pub mod member_number_reception;
 pub mod menu;
 pub mod menu_categories;
+pub mod option_presets;
 pub mod order_appearance;
 pub mod order_board;
 pub mod order_customers;
@@ -194,6 +195,16 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route(
             "/v1/menu/categories",
             get(menu_categories::list_categories).put(menu_categories::put_categories),
+        )
+        // 何品にも同じ選択肢を当てる「選択肢セット」。置き場は Field。
+        .route(
+            "/v1/menu/option-presets",
+            get(option_presets::list_option_presets).post(option_presets::create_option_preset),
+        )
+        .route(
+            "/v1/menu/option-presets/{preset_id}",
+            patch(option_presets::update_option_preset)
+                .delete(option_presets::delete_option_preset),
         )
         .route("/v1/menu/items", get(menu::list_menu_items))
         .route("/v1/menu/items", post(menu::create_menu_item))

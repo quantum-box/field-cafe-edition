@@ -716,6 +716,54 @@ pub fn save_categories(token: &str, tenant: &Tenant, body: &Value) -> Result<Val
         .map_err(|e| format!("応答を読めません: {e}"))
 }
 
+/// 選択肢セットの一覧（GET /v1/menu/option-presets）。`items` にセットが並ぶ。
+/// 使えない会社（機能が開いていない）では Err になる。
+pub fn fetch_option_presets(token: &str, tenant: &Tenant) -> Result<Value, String> {
+    cafe_request("GET", "/v1/menu/option-presets", token, Some(&tenant.id))
+        .call()
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// 選択肢セットを作る・直す（POST /v1/menu/option-presets、PATCH …/{id}）。
+/// 直すと、当てているメニューの選択肢も書き換わる。保存したセットが返る。
+pub fn save_option_preset(
+    token: &str,
+    tenant: &Tenant,
+    preset_id: Option<&str>,
+    body: &Value,
+) -> Result<Value, String> {
+    let request = match preset_id {
+        Some(id) => cafe_request(
+            "PATCH",
+            &format!("/v1/menu/option-presets/{id}"),
+            token,
+            Some(&tenant.id),
+        ),
+        None => cafe_request("POST", "/v1/menu/option-presets", token, Some(&tenant.id)),
+    };
+    request
+        .send_json(body.clone())
+        .map_err(describe_error)?
+        .into_json()
+        .map_err(|e| format!("応答を読めません: {e}"))
+}
+
+/// 選択肢セットを消す（DELETE /v1/menu/option-presets/{id}）。当てていたメニューの
+/// 選択肢は、そのメニューだけのものとして残る。
+pub fn delete_option_preset(token: &str, tenant: &Tenant, preset_id: &str) -> Result<(), String> {
+    cafe_request(
+        "DELETE",
+        &format!("/v1/menu/option-presets/{preset_id}"),
+        token,
+        Some(&tenant.id),
+    )
+    .call()
+    .map_err(describe_error)?;
+    Ok(())
+}
+
 /// メニュー表の写真から、メニューの候補を読み取る（POST /v1/menu/extract）。
 /// 何も登録しない。候補（name・price・category・description）が返る。
 pub fn extract_menu(

@@ -595,6 +595,14 @@ fn validate(input: &MenuItemInput) -> Result<(), ApiError> {
         }
     }
     for group in input.option_groups.iter().flatten() {
+        // セットのまとまりは、名前も選択肢もセットの中身が使われる。
+        if group
+            .preset_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+        {
+            continue;
+        }
         if group.name.trim().is_empty() {
             return Err(ApiError::bad_request(
                 "選択肢のグループ名を入力してください",
@@ -866,6 +874,19 @@ mod tests {
 
     /// A group with nothing in it, or a choice with no name, would save fine
     /// and then be impossible to order; Field says so too, but later.
+    /// A preset group carries no choices of its own; the preset has them.
+    #[test]
+    fn a_preset_group_needs_no_choices_of_its_own() {
+        let input: MenuItemInput = serde_json::from_value(serde_json::json!({
+            "name": "カフェラテ",
+            "price": 560,
+            "published": true,
+            "optionGroups": [{"name": "", "presetId": "opp_coffee", "options": []}],
+        }))
+        .unwrap();
+        assert!(validate(&input).is_ok());
+    }
+
     #[test]
     fn rejects_choices_that_could_not_be_chosen() {
         let group = |name: &str, options: Vec<&str>, kind: Option<&str>| OptionGroupInput {

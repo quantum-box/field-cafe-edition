@@ -666,6 +666,8 @@ export interface ProductSelections {
 /** Editable ERP choices; IDs are distinct from storefront IDs. */
 export interface OptionGroupInput {
   id?: string
+  /** 選択肢セット（opp_…）から当てたまとまり。中身はセットの画面で直す。 */
+  presetId?: string | null
   name: string
   selectionType: 'single' | 'multiple'
   required: boolean
@@ -677,6 +679,8 @@ export interface OptionGroupInput {
 
 export interface EditableOptionGroup {
   id: string
+  /** 選択肢セット（opp_…）から当てたまとまりなら、そのセット。 */
+  presetId?: string | null
   name: string
   selectionType: 'single' | 'multiple'
   minSelect: number
