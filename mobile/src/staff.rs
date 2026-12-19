@@ -2110,22 +2110,24 @@ fn order_heading(order: &Value) -> String {
     }
 }
 
-/// 品目 1 つの行。メモがあれば次の行に続ける。
+/// 品目 1 つの行。選んだ選択肢は 1 つずつ次の行に並べ、メモはその後に続ける。
+///
+/// パスタセットにパン・サラダ・ドリンクが付くように、1 品にいくつも付く店では、
+/// 1 行につなげると厨房で読み落とす。1 つずつなら、作る物の数だけ行がある。
 fn item_line(item: &Value) -> String {
     let mut line = item["name"].as_str().unwrap_or("商品").to_owned();
     if let Some(variant) = item["variantName"].as_str() {
         line.push_str(&format!("（{variant}）"));
     }
-    let options: Vec<&str> = item["options"]
+    line.push_str(&format!(" × {}", item["quantity"].as_u64().unwrap_or(1)));
+    for option in item["options"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .collect();
-    if !options.is_empty() {
-        line.push_str(&format!(" + {}", options.join("・")));
+    {
+        line.push_str(&format!("\n　＋ {option}"));
     }
-    line.push_str(&format!(" × {}", item["quantity"].as_u64().unwrap_or(1)));
     if let Some(note) = item["note"].as_str().filter(|n| !n.is_empty()) {
         line.push_str(&format!("\n　📝 {note}"));
     }
@@ -5917,6 +5919,22 @@ mod tests {
         });
     }
     use super::*;
+
+    /// A set with several things on it shows one line per thing, so the
+    /// kitchen sees bread, salad and drink each as something to make.
+    #[test]
+    fn each_chosen_option_gets_its_own_board_line() {
+        let item = serde_json::json!({
+            "name": "パスタセット", "variantName": "L", "quantity": 2,
+            "options": ["パン", "サラダ", "ドリンクなし"], "note": "辛さ控えめ",
+        });
+        assert_eq!(
+            item_line(&item),
+            "パスタセット（L） × 2\n　＋ パン\n　＋ サラダ\n　＋ ドリンクなし\n　📝 辛さ控えめ"
+        );
+        let plain = serde_json::json!({"name": "ラテ", "quantity": 1, "options": []});
+        assert_eq!(item_line(&plain), "ラテ × 1");
+    }
 
     fn entry(id: &str, name: &str, category: &str) -> MenuEntry {
         MenuEntry {
