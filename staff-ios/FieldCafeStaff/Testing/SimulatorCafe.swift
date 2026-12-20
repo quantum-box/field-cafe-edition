@@ -1,0 +1,116 @@
+#if DEBUG && targetEnvironment(simulator)
+import Foundation
+
+/// A local, closed set of responses for the UI test process. No request falls through to a live service.
+final class SimulatorCafe: URLProtocol, @unchecked Sendable {
+    @MainActor
+    static func makeSession() -> StaffSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SimulatorCafe.self]
+        let keychain = Keychain(service: "FieldCafeStaff.UITests")
+        for key in [Keychain.Account.tenant, .refresh, .pins] { keychain.save(nil, as: key) }
+        let cache = StaffCache(folder: "UITests")
+        cache.clear()
+        return StaffSession(http: HTTP(session: URLSession(configuration: config)), keychain: keychain, cache: cache)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    private static let shop = CoffeeShop()
+    override func startLoading() {
+        let json = Self.shop.response(for: request)
+        let response = HTTPURLResponse(url: request.url!, statusCode: json == nil ? 404 : 200,
+                                       httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data((json ?? "{}").utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private final class CoffeeShop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var placed = false
+    private var paid = false
+    private var served = false
+    private var stage = 0
+    private var discount = 0
+    private var quantity = 1
+
+    func response(for request: URLRequest) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        let path = request.url?.path ?? ""
+        switch path {
+        case "/v1/public/demo/login":
+            return #"{"AuthenticationResult":{"AccessToken":"ui-test"}}"#
+        case "/v1/session":
+            return #"{"stores":[{"id":"tn_test","name":"テストカフェ","platformId":"tn_suite"}]}"#
+        default: break
+        }
+        guard request.value(forHTTPHeaderField: "Authorization") == "Bearer ui-test",
+              request.value(forHTTPHeaderField: "x-operator-id") == "tn_test" else { return nil }
+
+        let categories = #"[{"id":"drink","name":"ドリンク"},{"id":"dessert","name":"デザート"}]"#
+        let menu = #"""
+        [{"id":"latte","name":"カフェラテ","price":480,"categoryId":"drink","category":"ドリンク","published":true,"orderable":true},
+         {"id":"tea","name":"紅茶","price":400,"categoryId":"drink","category":"ドリンク","published":true,"orderable":true},
+         {"id":"pudding","name":"プリン","price":450,"categoryId":"dessert","category":"デザート","published":true,"orderable":false}]
+        """#
+        let stageName = BoardStage.statuses[stage]
+        let status = paid ? "paid" : "unpaid"
+        let ids = served ? #"["line"]"# : "[]"
+        let amount = quantity * 550 - discount
+        let items = #"[{"itemId":"line","productId":"latte","name":"カフェラテ","quantity":\#(quantity),"variantName":"L","amount":\#(quantity * 550),"options":["HOT"]}]"#
+        func order() -> String {
+            let payment = paid ? #""paid","counterPaymentMethod":"cash""# : #""unpaid""#
+            return #"""
+            {"orderId":"placed","orderNumber":"007","status":"\#(BoardStage.statuses[stage])","paymentStatus":\#(payment),
+            "channel":"staff","storeId":"cafe","totalAmount":\#(amount),"discountAmount":\#(discount),
+            "placedAt":"\#(Japan.day())T10:12:34+09:00","items":\#(items),"servedItemIds":\#(ids)}
+            """#
+        }
+        switch path {
+        case "/v1/order-stores": return #"[{"id":"cafe","name":"本店"}]"#
+        case "/v1/menu", "/v1/menu/items": return #"{"items":\#(menu),"categories":\#(categories)}"#
+        case "/v1/menu/categories": return #"{"categories":\#(categories)}"#
+        case "/v1/menu/selections/latte":
+            return #"""
+            {"variants":[{"id":"small","name":"S","priceDelta":0},{"id":"large","name":"L","priceDelta":70}],
+             "optionGroups":[{"id":"temp","name":"温度","selectionType":"single","required":true,"minSelect":1,"maxSelect":1,
+             "options":[{"id":"hot","name":"HOT","priceDelta":0},{"id":"ice","name":"ICE","priceDelta":0}]}]}
+            """#
+        case "/v1/menu/selections/tea": return #"{"variants":[],"optionGroups":[]}"#
+        case "/v1/menu/recommendations", "/v1/menu/option-presets": return #"{"items":[]}"#
+        case "/v1/menu/items/latte/variants", "/v1/menu/items/latte/selections": return "[]"
+        case "/v1/order-board": return String(decoding: try! JSONEncoder().encode(BoardSettings.defaults), as: UTF8.self)
+        case "/v1/orders" where request.httpMethod == "POST":
+            guard !placed else { return nil }
+            placed = true
+            return order()
+        case "/v1/orders": return #"{"orders":[\#(placed ? order() : "")]}"#
+        case "/v1/counter/day":
+            return #"{"orderCount":\#(placed ? 1 : 0),"guestCount":0,"orderTotal":\#(placed ? amount * 1_000_000 : 0)}"#
+        case "/v1/orders/placed": return order()
+        case "/v1/orders/placed/counter":
+            return #"""
+            {"version":1,"total":\#(amount * 1_000_000),"discount":\#(discount * 1_000_000),
+            "storeId":"cafe","status":"\#(stageName)","paymentStatus":"\#(status)","items":\#(items)}
+            """#
+        case "/v1/orders/placed/counter-payment": paid = true; return "{}"
+        case "/v1/orders/placed/counter-payment-void": paid = false; return "{}"
+        case "/v1/orders/placed/counter-discount": discount = 50; return "{}"
+        case "/v1/orders/placed/amend": quantity = 2; return "{}"
+        case "/v1/orders/placed/board-served": served.toggle(); return #"{"servedItemIds":\#(served ? #"["line"]"# : "[]")}"#
+        case "/v1/orders/placed/board-advance": stage = min(stage + 1, 4); return order()
+        case "/v1/orders/placed/board-back": stage = max(stage - 1, 0); return order()
+        case "/v1/customers":
+            return #"{"customers":[{"customerId":"example","name":"テスト 花子","visitCount":1,"totalAmount":400,"dogs":[]}]}"#
+        case "/v1/customers/example":
+            return #"{"customerId":"example","name":"テスト 花子","visitCount":1,"totalAmount":400,"dogs":[],"receptions":[]}"#
+        default: return nil
+        }
+    }
+}
+#endif

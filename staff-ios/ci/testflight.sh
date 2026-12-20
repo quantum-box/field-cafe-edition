@@ -1,0 +1,40 @@
+#!/bin/bash
+# Keep the existing encrypted App Store Connect key in place. Do not install certificates.
+set -euo pipefail
+umask 077
+: "${WHISKER_CREDENTIALS_KEY:?Missing signing credentials}"
+archive="$RUNNER_TEMP/FieldCafeStaff.xcarchive"
+info="$archive/Products/Applications/FieldCafeStaff.app/Info.plist"
+bundle=$(plutil -extract CFBundleIdentifier raw "$info")
+number=$(plutil -extract CFBundleVersion raw "$info")
+version=$(plutil -extract CFBundleShortVersionString raw "$info")
+[[ "$bundle" == com.quantumbox.fieldcafe.staff && "$number" == "$GITHUB_RUN_NUMBER" && "$version" == "0.3.$number" ]] || {
+  echo "::error::Unexpected staff archive identity or version"
+  exit 1
+}
+
+signing=$(mktemp -d "$RUNNER_TEMP/staff-sign.XXXXXXXX")
+trap 'rm -rf "$signing"' EXIT
+credentials="$signing/key.json"
+printf '%s\n' "$WHISKER_CREDENTIALS_KEY" | age --decrypt --identity - \
+  ../mobile/credentials/ios/default/asc.json.age > "$credentials"
+unset WHISKER_CREDENTIALS_KEY
+key_id=$(jq -er '.key_id' "$credentials")
+issuer=$(jq -er '.issuer_id' "$credentials")
+team=$(jq -er '.team_id' "$credentials")
+key="$signing/AuthKey_$key_id.p8"
+jq -er '.p8_pem' "$credentials" > "$key"
+
+options="$signing/ExportOptions.plist"
+plutil -create xml1 "$options"
+plutil -insert method -string app-store-connect "$options"
+plutil -insert destination -string upload "$options"
+plutil -insert signingStyle -string automatic "$options"
+plutil -insert teamID -string "$team" "$options"
+plutil -insert manageAppVersionAndBuildNumber -bool NO "$options"
+
+xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" \
+  -exportPath "$RUNNER_TEMP/export" -allowProvisioningUpdates \
+  -authenticationKeyPath "$key" -authenticationKeyID "$key_id" -authenticationKeyIssuerID "$issuer"
+
+ruby ci/verify_testflight.rb "$credentials" "$bundle" "$version" "$number"
