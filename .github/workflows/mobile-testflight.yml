@@ -1,25 +1,20 @@
-# スタッフ用モバイルアプリ（mobile/、Whisker）をビルドして TestFlight に上げる。
-# main への merge で mobile/ が変わったとき、v* タグ、手動で動く。
-# 手順は ~/git/tachyonfield-whisker の testflight.yml と同じ。
-#
-# 最初に一度だけ要るもの:
-# - mobile/credentials/（App Store Connect API キー、age で暗号化済み）。
-#   `whisker credential ios` で作ったもの。
-# - リポジトリの Secret `WHISKER_CREDENTIALS_KEY`：上を復号する AGE-SECRET-KEY-1…。
-# - App Store Connect に bundle id `com.quantumbox.fieldcafe.staff` のアプリ。
+# 同じワークフローで既存の TestFlight のビルド番号を引き継ぐ。
 name: Mobile TestFlight
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ["v*"]
     paths:
-      - "mobile/**"
-      - "!mobile/**.md"
-      # メニュー検索の漢字の読み表は desktop と共有している。
+      - "staff-ios/**"
+      - "!staff-ios/**/*.md"
+      - "desktop/src/kanjiReadings.json"
+      - ".github/workflows/mobile-testflight.yml"
+  pull_request:
+    paths:
+      - "staff-ios/**"
+      - "!staff-ios/**/*.md"
       - "desktop/src/kanjiReadings.json"
       - ".github/workflows/mobile-testflight.yml"
 
@@ -27,51 +22,47 @@ permissions:
   contents: read
 
 concurrency:
-  group: mobile-testflight
-  cancel-in-progress: false
+  group: mobile-testflight${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.number) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
-    working-directory: mobile
+    working-directory: staff-ios
 
 jobs:
-  upload:
-    name: Build and upload
-    # Liquid Glass（UIGlassEffect）に Xcode 26 が要る。
+  staff:
+    name: SwiftUI Staff
     runs-on: macos-26
     timeout-minutes: 60
-    env:
-      # TestFlight は上げるたびに新しいビルド番号が要る。
-      BUILD_NUMBER: ${{ github.run_number }}
-      WHISKER_CREDENTIALS_KEY: ${{ secrets.WHISKER_CREDENTIALS_KEY }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v4
         with:
-          targets: aarch64-apple-ios
+          persist-credentials: false
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: mobile
-
-      - name: Install Whisker CLI
-        run: cargo install whisker-cli --version 0.18.0 --locked
-
-      - name: Check credentials
+      - name: Test on iPhone
         run: |
-          test -n "$WHISKER_CREDENTIALS_KEY" || { echo "::error::Secret WHISKER_CREDENTIALS_KEY is not set"; exit 1; }
-          test -f credentials/recipients.txt || { echo "::error::mobile/credentials/ is missing"; exit 1; }
+          xcodebuild -version
+          device=$(xcrun simctl list devices available -j | jq -er '
+            [.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[]
+             | select(.name | startswith("iPhone"))] | first.udid')
+          xcodebuild -quiet test -project FieldCafeStaff.xcodeproj -scheme FieldCafeStaff \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO
 
-      # 開発用の証明書を作らずにアーカイブする。理由は ci/xcodebuild に書いた。
-      - name: Archive without a development certificate
-        run: echo "$PWD/ci" >> "$GITHUB_PATH"
+      - name: Archive SwiftUI app
+        if: github.event_name != 'pull_request'
+        run: |
+          xcodebuild -quiet archive -project FieldCafeStaff.xcodeproj -scheme FieldCafeStaff \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/FieldCafeStaff.xcarchive" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" MARKETING_VERSION="0.3.$GITHUB_RUN_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=
 
-      - name: Build .ipa
-        run: whisker build ipa --no-tui
+      - name: Prepare signing tools
+        if: github.event_name != 'pull_request'
+        run: command -v age || brew install age
 
-      - name: Upload to TestFlight
-        run: whisker submit ios --no-tui
+      - name: Sign, upload and verify TestFlight
+        if: github.event_name != 'pull_request'
+        env:
+          WHISKER_CREDENTIALS_KEY: ${{ secrets.WHISKER_CREDENTIALS_KEY }}
+        run: bash ci/testflight.sh

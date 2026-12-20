@@ -1,0 +1,261 @@
+import SwiftUI
+
+struct OrderPadView: View {
+    @EnvironmentObject private var pad: OrderPad
+    @EnvironmentObject private var board: LiveBoard
+    @EnvironmentObject private var catalog: Catalog
+    @State private var checking = false
+    @State private var fetching = false
+    @State private var recommended: [String] = []
+
+    var body: some View {
+        VStack(spacing: 0) {
+            StorePicker()
+            if let receipt = pad.receipt {
+                Label(receipt, systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green).font(.subheadline).padding(.bottom, 8)
+            }
+            ProductPicker(draft: $pad.draft, loading: $fetching, recommendations: recommended) {
+                pad.receipt = nil
+            }
+            .disabled(pad.sending || pad.draft.awaitingConfirmation)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !pad.draft.lines.isEmpty { cartBar }
+        }
+        .sheet(isPresented: $checking) { CheckoutView() }
+        .task(id: RecommendationRequest(products: catalog.products, draft: pad.draft)) {
+            recommended = []
+            guard !pad.draft.lines.isEmpty, !pad.draft.awaitingConfirmation else { return }
+            let request = RecommendationRequest(products: catalog.products, draft: pad.draft)
+            do {
+                try await Task.sleep(nanoseconds: 800_000_000)
+                let result: Recommendations = try await catalog.client.send("POST", "/v1/menu/recommendations", request)
+                if !Task.isCancelled { recommended = result.items.map(\.id) }
+            } catch { /* Suggestions are optional. */ }
+        }
+    }
+
+    private var cartBar: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(pad.draft.quantity) 点").font(.subheadline).foregroundStyle(.secondary)
+                Text(yen(pad.draft.total)).font(.title3.bold()).monospacedDigit()
+            }.layoutPriority(1)
+            Spacer()
+            Button {
+                pad.error = nil
+                checking = true
+            } label: {
+                Label(pad.draft.awaitingConfirmation ? "送信状況を確認" : "注文を確認", systemImage: "cart")
+                    .font(.headline).frame(minHeight: 34)
+            }
+            .buttonStyle(.borderedProminent).disabled(fetching || pad.sending)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 10)
+        .background(.regularMaterial)
+    }
+}
+
+struct ProductPicker: View {
+    private struct Picking: Identifiable {
+        let product: Product
+        let choices: Selections
+        var id: String { product.id }
+    }
+
+    @EnvironmentObject private var catalog: Catalog
+    @Binding var draft: OrderDraft
+    @Binding var loading: Bool
+    var recommendations: [String] = []
+    var onlyOrderable = false
+    var onAdd: () -> Void
+
+    @State private var search = ""
+    @State private var category: String?
+    @State private var loadingID: String?
+    @State private var choosing: Picking?
+    @State private var error: String?
+
+    private var items: [Product] { catalog.products.filter { !onlyOrderable || $0.orderable } }
+
+    private var suggested: [Product] {
+        guard search.isEmpty, category == nil else { return [] }
+        return recommendations.compactMap { id in
+            guard !draft.lines.contains(where: { $0.productId == id }) else { return nil }
+            return items.first { $0.id == id && $0.orderable }
+        }
+    }
+
+    var body: some View {
+        let all = groupedMenu(items, key: \.category)
+        let filtered = items.filter { ($0.category == category || category == nil) && $0.search.matches(search) }
+        VStack(spacing: 0) {
+            SearchField(query: $search, placeholder: "商品名・カテゴリで検索")
+                .padding(.horizontal).padding(.vertical, 8)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    filter(nil)
+                    ForEach(all) { section in filter(section.id) }
+                }.padding(.horizontal)
+            }.padding(.bottom, 6)
+            Divider()
+            if let error { Notice(error).padding(.horizontal).padding(.top, 6) }
+            if let notice = catalog.menuError {
+                Notice(notice) { Task { await catalog.reload() } }.padding()
+            }
+            if catalog.loading && items.isEmpty {
+                ProgressView("メニューを読み込み中…").frame(maxHeight: .infinity)
+            } else {
+                List {
+                    if !suggested.isEmpty {
+                        Section { ForEach(suggested) { row($0) } } header: {
+                            Label("おすすめ", systemImage: "sparkles")
+                        }
+                    }
+                    ForEach(groupedMenu(filtered, key: \.category)) { section in
+                        Section(section.id) { ForEach(section.items) { row($0) } }
+                    }
+                    if filtered.isEmpty && catalog.menuError == nil {
+                        VStack {
+                            EmptyState(icon: items.isEmpty ? "menucard" : "magnifyingglass",
+                                       title: items.isEmpty ? "注文できる商品がありません" : "該当する商品がありません")
+                            if !items.isEmpty {
+                                Button("条件をクリア") { search = ""; category = nil }.buttonStyle(.bordered)
+                            }
+                        }.listRowSeparator(.hidden)
+                    }
+                }
+                .listStyle(.plain)
+                .refreshable { await catalog.reload() }
+                .id(category)
+            }
+        }
+        .sheet(item: $choosing) { request in
+            OptionPicker(product: request.product, selections: request.choices, add: append)
+        }
+    }
+
+    private func filter(_ value: String?) -> some View {
+        Button { category = value } label: {
+            Text(value ?? "すべて").font(.subheadline.weight(.medium))
+                .padding(.horizontal, 14).frame(minHeight: 36)
+                .foregroundStyle(category == value ? Color.white : Color.primary)
+                .background(category == value ? Color.accentColor : Color(uiColor: .tertiarySystemFill), in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(category == value ? .isSelected : [])
+    }
+
+    private func row(_ product: Product) -> some View {
+        let inCart = draft.lines.filter { $0.productId == product.id }
+        let count = inCart.reduce(0) { $0 + $1.quantity }
+        return HStack(spacing: 6) {
+            Button { choose(product) } label: {
+                HStack(spacing: 12) {
+                    Thumbnail(url: product.photo)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(product.name).font(.body.weight(.medium)).multilineTextAlignment(.leading)
+                        Text(yen(product.price)).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 2)
+                    if loadingID == product.id { ProgressView() }
+                    else if !product.orderable { Text("在庫切れ").font(.caption).foregroundStyle(.secondary) }
+                    else if count == 0 {
+                        Image(systemName: "plus.circle").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
+                    }
+                }
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).disabled(!product.orderable || loading)
+            .accessibilityLabel("\(product.name)、\(yen(product.price))")
+            .accessibilityHint(product.orderable ? "注文に追加" : "在庫切れ")
+            if let last = inCart.last {
+                Button { draft.change(last.id, by: -1) } label: {
+                    Image(systemName: "minus.circle").font(.title2).frame(width: 44, height: 44)
+                }.buttonStyle(.borderless).accessibilityLabel("\(product.name)を減らす")
+                Text("\(count)").monospacedDigit().font(.headline).foregroundStyle(.tint)
+                    .frame(minWidth: 24)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func append(_ line: CartLine) {
+        draft.add(line)
+        onAdd()
+    }
+
+    private func choose(_ product: Product) {
+        guard !loading, product.orderable else { return }
+        error = nil
+        loadingID = product.id
+        loading = true
+        Task {
+            defer { loadingID = nil; loading = false }
+            do {
+                let choices: Selections = try await catalog.client.get("/v1/menu/selections/\(product.id)")
+                if choices == .plain, let line = choices.line(for: product, selected: [:]) { append(line) }
+                else { choosing = Picking(product: product, choices: choices) }
+            } catch { self.error = message(for: error) }
+        }
+    }
+}
+
+private struct OptionPicker: View {
+    let product: Product
+    let selections: Selections
+    let add: (CartLine) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: [String: Set<String>] = [:]
+
+    var body: some View {
+        let line = selections.line(for: product, selected: selected)
+        StaffNavigation {
+            List {
+                ForEach(selections.groups) { group in
+                    Section {
+                        ForEach(group.options) { option in
+                            let current = selected[group.id] ?? []
+                            let checked = current.contains(option.id)
+                            Button {
+                                selected[group.id] = group.toggling(option, in: current)
+                            } label: {
+                                HStack {
+                                    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                        .font(.title3).foregroundStyle(checked ? Color.accentColor : Color.secondary)
+                                    Text(option.name).foregroundStyle(.primary)
+                                    Spacer()
+                                    if option.priceDelta != 0 {
+                                        Text((option.priceDelta > 0 ? "+" : "") + yen(option.priceDelta))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }.frame(minHeight: 42).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(checked ? .isSelected : [])
+                        }
+                    } header: {
+                        HStack {
+                            Text(group.name)
+                            Spacer()
+                            if group.minimum > 0 { Text(group.minimum > 1 ? "\(group.minimum) 個以上必須" : "必須") }
+                            if group.maxSelect > 1 { Text("最大 \(group.maxSelect) 個") }
+                        }.font(.subheadline.bold())
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                PrimaryButton(line.map { "\(yen($0.unitPrice)) で追加" } ?? "必須項目を選んでください") {
+                    if let line { add(line); dismiss() }
+                }
+                .disabled(line == nil)
+                .keyboardShortcut(.return, modifiers: .command)
+                .padding().background(.regularMaterial)
+            }
+            .navigationTitle(product.name).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { CancelButton() } }
+        }
+    }
+}

@@ -11,6 +11,8 @@ CourseBoard と同じく、Rust API と React/Vite UI を分離し、UI を Taur
 - `desktop/src-tauri/`: Tauri v2 のネイティブシェル（API を同梱して起動します）
 - `web/apps/public-order/`: QR・iPadキオスク共通のTanStack Start / Cloudflare Worker。
   ドッグランの事前受付（`/r/{店舗ID}`）もここが配信する
+- [`staff-ios/`](staff-ios/README.md): iPhone・iPad 用の SwiftUI スタッフアプリ（TestFlight 配信対象）
+- `mobile/`: 比較検証用に残している Whisker 版スタッフアプリ
 - `tests/`: API の統合テスト
 - `docs/src/tasks/`: 実装タスクと設計メモ
 
