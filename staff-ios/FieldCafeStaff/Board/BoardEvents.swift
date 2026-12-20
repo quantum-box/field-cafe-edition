@@ -11,6 +11,20 @@ enum BoardEvent: String {
     }
 }
 
+struct CreatedCard: Decodable {
+    let type: String
+    let storeKey: String
+    let order: Order
+
+    func resolved(in stores: [String: String]) -> Order? {
+        guard type == "created", order.status == "placed", !order.items.isEmpty,
+              storeKey.isEmpty || stores[storeKey] != nil else { return nil }
+        var card = order
+        card.storeId = stores[storeKey]
+        return card
+    }
+}
+
 extension CafeClient {
     private func boardRequest(_ action: String) throws -> URLRequest {
         try URLRequest(URL(string: "https://fieldcafe.txcloud.app")!, "/api/order-staff/board/" + action, method: "POST")
@@ -25,20 +39,27 @@ extension CafeClient {
         }
     }
 
-    func subscribeToBoard(_ handle: (BoardEvent) async -> Void) async throws {
-        struct Ticket: Decodable { let ticket: String }
-        let result: Ticket = try await decode(boardPost("ticket"))
+    func subscribeToBoard(_ handle: (BoardEvent, Order?) -> Void) async throws {
+        struct Ticket: Decodable {
+            let ticket: String
+            let stores: [String: String]
+        }
+        let result: Ticket = try await decode(boardPost("ticket-v2"))
         let url = URL(string: "wss://fieldcafe.txcloud.app/api/order-staff/board/events")!
         let socket = session.http.session.webSocketTask(with: url, protocols: [result.ticket])
-        socket.maximumMessageSize = 128
+        socket.maximumMessageSize = 128 * 1024
         try await withTaskCancellationHandler {
             socket.resume()
             defer { socket.cancel(with: .goingAway, reason: nil) }
             while !Task.isCancelled && isCurrent {
                 let message = try await socket.receive()
-                guard !Task.isCancelled, isCurrent, case let .string(text) = message,
-                      let event = BoardEvent(rawValue: text) else { return }
-                await handle(event)
+                guard !Task.isCancelled, isCurrent, case let .string(text) = message else { return }
+                if let event = BoardEvent(rawValue: text) {
+                    handle(event, nil)
+                } else {
+                    let card = try? JSONDecoder().decode(CreatedCard.self, from: Data(text.utf8))
+                    handle(.changed, card?.resolved(in: result.stores))
+                }
             }
         } onCancel: {
             socket.cancel(with: .goingAway, reason: nil)

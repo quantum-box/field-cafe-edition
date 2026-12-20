@@ -37,7 +37,7 @@ struct Order: Codable, Identifiable, Equatable {
     let channel: String?
     var tableNumber: String?
     let customerName: String?
-    let storeId: String?
+    var storeId: String?
     let totalAmount: Int
     let discountAmount: Int?
     let placedAt: String

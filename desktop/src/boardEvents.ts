@@ -1,3 +1,4 @@
+import type { Order } from './api'
 import { accessToken, currentStore } from './auth/session'
 
 const endpoint = (import.meta.env.VITE_FIELD_CAFE_PUBLIC_APP_URL ?? 'https://fieldcafe.txcloud.app')
@@ -15,7 +16,7 @@ export function signalBoard(path: string, method: string | undefined, tenant: st
   }).catch(() => {})
 }
 
-export function watchBoard(tenant: string, signal: AbortSignal, refresh: (full: boolean) => void, status: (live: boolean) => void) {
+export function watchBoard(tenant: string, signal: AbortSignal, refresh: (full: boolean) => void, status: (live: boolean) => void, insert: (order: Order) => void) {
   let socket: WebSocket | undefined
   let timer: ReturnType<typeof setTimeout>
   let delay = 1000
@@ -30,16 +31,28 @@ export function watchBoard(tenant: string, signal: AbortSignal, refresh: (full: 
     try {
       const token = await accessToken()
       if (!current() || !token) return
-      const response = await fetch(endpoint + 'ticket', {
+      const response = await fetch(endpoint + 'ticket-v2', {
         method: 'POST', headers: { Authorization: 'Bearer ' + token, 'x-operator-id': tenant },
         signal, redirect: 'error',
       })
       if (!response.ok) return retry()
-      const { ticket } = await response.json()
+      const { ticket, stores } = await response.json()
       if (!current() || !ticket) return
       socket = new WebSocket(endpoint.replace(/^http/, 'ws') + 'events', ticket)
       socket.onmessage = ({ data }) => {
         if (!current()) return
+        if (typeof data === 'string' && data.startsWith('{')) {
+          try {
+            const { type, order, storeKey } = JSON.parse(data)
+            const storeId = storeKey === '' ? null : stores?.[storeKey]
+            if (type === 'created' && order?.status === 'placed' && order.orderId && order.items?.length &&
+                (storeKey === '' || typeof storeId === 'string')) {
+              insert({ ...order, storeId })
+            }
+          } catch { /* Reconcile from Field below. */ }
+          refresh(false)
+          return
+        }
         if (data === 'ready') {
           delay = 1000
           status(true)

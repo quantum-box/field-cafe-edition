@@ -7,9 +7,9 @@ function board(key: string) {
   return env.ORDER_BOARDS.get(env.ORDER_BOARDS.idFromName(key))
 }
 
-export async function notifyBoard(key: string, event: 'changed' | 'settings' = 'changed') {
+export async function notifyBoard(key: string, event: 'changed' | 'settings' = 'changed', card?: string) {
   if (!orderSyncEnabled()) return
-  const response = await board(key).fetch(`https://board/${event}`, { method: 'POST' })
+  const response = await board(key).fetch(`https://board/${event}`, { method: 'POST', body: card })
   if (!response.ok) throw new Error('Board unavailable')
 }
 
@@ -29,7 +29,7 @@ export async function handleBoard(request: Request): Promise<Response> {
   if (action === 'events') {
     if (request.method !== 'GET' || request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return reply(426)
     const ticket = request.headers.get('Sec-WebSocket-Protocol') ?? ''
-    const match = /^board\.([a-f0-9]{64})\.[a-f0-9-]{36}$/u.exec(ticket)
+    const match = /^board2?\.([a-f0-9]{64})\.[a-f0-9-]{36}$/u.exec(ticket)
     if (!match) return reply(403)
     try {
       const id = env.ORDER_BOARDS.idFromString(match[1])
@@ -38,7 +38,8 @@ export async function handleBoard(request: Request): Promise<Response> {
       })
     } catch { return reply(403) }
   }
-  if (action !== 'ticket' && action !== 'changed' && action !== 'settings') return reply(404)
+  const cards = action === 'ticket-v2'
+  if (!cards && action !== 'ticket' && action !== 'changed' && action !== 'settings') return reply(404)
   if (request.method === 'OPTIONS') {
     headers.set('Access-Control-Allow-Methods', 'POST')
     headers.set('Access-Control-Allow-Headers', 'Authorization, x-operator-id')
@@ -48,19 +49,33 @@ export async function handleBoard(request: Request): Promise<Response> {
   const authorization = request.headers.get('Authorization') ?? ''
   const operator = request.headers.get('x-operator-id') ?? ''
   if (!/^Bearer \S+$/u.test(authorization) || !/^tn_[A-Za-z0-9]{1,61}$/u.test(operator)) return reply(401)
+  let stores: Record<string, string> = {}
   try {
     const api = trimOrigin(env.FIELD_CAFE_API_BASE_URL, '店舗サービスの接続先がありません。')
-    const settings = await requestJson(`${api}/v1/order-board`, {
+    const read = (path: string) => requestJson(api + path, {
       headers: { Authorization: authorization, 'x-operator-id': operator },
       signal: AbortSignal.timeout(8000),
-    }) as { stages?: unknown } | null
+    })
+    // Card subscriptions require order read access. Resolve only stores
+    // returned by the same authenticated API, once per connection.
+    const [settings, orders, locations] = await Promise.all([
+      read('/v1/order-board') as Promise<{ stages?: unknown }>,
+      cards ? read('/v1/orders?updatedAfter=' + encodeURIComponent(new Date().toISOString())) as Promise<{ orders?: unknown }> : null,
+      cards ? read('/v1/order-stores') : null,
+    ])
     if (!Array.isArray(settings?.stages)) return reply(403)
+    if (cards) {
+      if (!Array.isArray(orders?.orders) || !Array.isArray(locations)) return reply(403)
+      stores = Object.fromEntries(await Promise.all(locations.map(async ({ id }) =>
+        [await hashPublicToken('field-order-store:v1:' + id), id])))
+    }
   } catch { return reply(403) }
   const key = await hashPublicToken(`field-order-board:v1:${operator}`)
-  if (action === 'ticket') {
-    const response = await board(key).fetch('https://board/ticket', { method: 'POST' })
+  if (cards || action === 'ticket') {
+    const response = await board(key).fetch('https://board/' + action, { method: 'POST' })
     if (!response.ok) return reply(503)
-    return Response.json(await response.json(), { headers })
+    const result = await response.json<{ ticket: string }>()
+    return Response.json(cards ? { ticket: result.ticket, stores } : result, { headers })
   }
   await notifyBoard(key, action)
   return reply(204)

@@ -26,7 +26,7 @@ const meta = {
     selectStore({ id: 'tn_story', name: 'サンプル店舗' })
     window.fetch = async input => {
       const path = new URL(String(input), location.href).pathname
-      if (path.endsWith('/board/ticket')) return live ? Response.json({ ticket: 'story' }) : new Response(null, { status: 503 })
+      if (path.endsWith('/board/ticket-v2')) return live ? Response.json({ ticket: 'story' }) : new Response(null, { status: 503 })
       if (path.endsWith('/v1/orders')) return Response.json({ orders })
       if (path.endsWith('/order-board')) return Response.json({})
       return Response.json([])
@@ -38,7 +38,7 @@ const meta = {
         orders.unshift({ ...orders[0], orderId: 'new', orderNumber: '022', status: 'placed', tableNumber: '5',
           placedAt: new Date().toISOString(), paymentStatus: 'unpaid', channel: 'self', totalAmount: 550,
           items: [{ itemId: 'cake', name: 'チーズケーキ', quantity: 1, amount: 550 }] })
-        this.onmessage?.(new MessageEvent('message', { data: 'changed' }))
+        this.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ type: 'created', storeKey: '', order: orders[0] }) }))
       }, 800)
       close() { clearTimeout(this.ready); clearTimeout(this.changed) }
     }
