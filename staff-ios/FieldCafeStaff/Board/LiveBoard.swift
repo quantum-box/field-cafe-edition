@@ -7,25 +7,42 @@ final class LiveBoard: ObservableObject {
     @Published private(set) var stores: [Store]
     @Published private(set) var selection: String?
     @Published private(set) var settings: BoardSettings
-    @Published private(set) var today: [Order]
-    @Published private(set) var history: [Order]
+    @Published private var savedToday: [Order]
+    @Published private var savedHistory: [Order]
     @Published private(set) var totals: DaySummary?
     @Published private(set) var updated: Date?
     @Published private(set) var loaded = false
     @Published private(set) var loadingHistory = false
     @Published private(set) var boardError: String?
     @Published private(set) var historyError: String?
-    @Published private(set) var pending: Set<String> = []
+    @Published private var previews: [String: Order] = [:]
+    @Published private(set) var paying: Set<String> = []
     @Published var actionError: String?
     @Published var selectedID: String?
 
     var store: Store? { Store.current(in: stores, selection: selection) }
+    var today: [Order] { displaying(savedToday) }
+    var history: [Order] { displaying(savedHistory) }
     var visible: [Order] { today.filter { !$0.cancelled && $0.visible(in: store) } }
     var visibleHistory: [Order] { history.filter { $0.visible(in: store) } }
+    var syncingCount: Int { previews.values.filter { $0.visible(in: store) }.count }
+    func syncing(_ id: String) -> Bool { previews[id] != nil }
+    func completing(_ id: String) -> Bool {
+        previews[id]?.status == "picked_up" && updates[id]?.confirmed.status != "picked_up"
+    }
+    func savingDetails(_ id: String) -> Bool { updates[id]?.savingDetails == true }
+
+    private func displaying(_ orders: [Order]) -> [Order] {
+        previews.isEmpty ? orders : orders.map { previews[$0.id] ?? $0 }
+    }
 
     private let chime = OrderChime()
     private var notifications = OrderNotifications()
-    private var revision = UUID()
+    private var updates: [String: BoardUpdates] = [:]
+    private var editsDuringBoardRead: Set<String>?
+    private var editsDuringHistoryRead: Set<String>?
+    private var detailRequests: [String: UUID] = [:]
+    private var unsavedDetails: [String: OrderDetails] = [:]
     private var totalsRequest = UUID()
     private var boardRequest = UUID()
     private var historyRequest = UUID()
@@ -39,8 +56,8 @@ final class LiveBoard: ObservableObject {
         settings = cache.read("settings", for: tenant) ?? .defaults
         let first: [Order] = cache.read("today", for: tenant) ?? []
         let day = Japan.day()
-        today = first.filter { $0.open || $0.date.map { Japan.day($0) } == day }
-        history = cache.read("history", for: tenant) ?? []
+        savedToday = first.filter { $0.open || $0.date.map { Japan.day($0) } == day }
+        savedHistory = cache.read("history", for: tenant) ?? []
     }
 
     func select(_ store: Store?) {
@@ -92,16 +109,18 @@ final class LiveBoard: ObservableObject {
     func reload(forceTotals: Bool = false) async {
         let request = UUID()
         boardRequest = request
-        let atStart = revision
+        editsDuringBoardRead = []
+        defer { if boardRequest == request { editsDuringBoardRead = nil } }
         do {
             let result: Orders = try await client.get("/v1/orders", query: [.init(name: "scope", value: "today")])
-            guard boardRequest == request, atStart == revision, !Task.isCancelled else { return }
+            guard boardRequest == request, !Task.isCancelled else { return }
             loaded = true
             boardError = nil
-            let changed = today != result.orders
+            let fresh = merged(result.orders, into: savedToday, protecting: editsDuringBoardRead)
+            let changed = savedToday != fresh
             if changed {
-                today = result.orders
-                client.session.cache.write(today, key: "today", for: client.tenant)
+                savedToday = fresh
+                client.session.cache.write(fresh, key: "today", for: client.tenant)
             }
             if notifications.update(visible) { chime.play() }
             updated = Date()
@@ -128,102 +147,200 @@ final class LiveBoard: ObservableObject {
     func loadHistory() async {
         let request = UUID()
         historyRequest = request
-        let atStart = revision
+        editsDuringHistoryRead = []
         loadingHistory = true
-        defer { if request == historyRequest { loadingHistory = false } }
+        defer {
+            if request == historyRequest {
+                editsDuringHistoryRead = nil
+                loadingHistory = false
+            }
+        }
         do {
             let results: Orders = try await client.get("/v1/orders", query: [.init(name: "scope", value: "all")])
-            guard request == historyRequest, atStart == revision else { return }
-            history = results.orders
+            guard request == historyRequest, !Task.isCancelled else { return }
+            savedHistory = merged(results.orders, into: savedHistory, protecting: editsDuringHistoryRead)
             historyError = nil
-            client.session.cache.write(history, key: "history", for: client.tenant)
+            client.session.cache.write(savedHistory, key: "history", for: client.tenant)
         } catch {
             if request == historyRequest && !Task.isCancelled { historyError = message(for: error) }
         }
     }
 
     func find(_ id: String) -> Order? {
-        visible.first { $0.id == id } ?? visibleHistory.first { $0.id == id }
+        guard let order = previews[id] ?? saved(id), order.visible(in: store) else { return nil }
+        return order
+    }
+
+    /// A poll started before a tap can finish after the write. Keep those orders, while
+    /// still accepting new tickets and unrelated updates from other terminals.
+    private func merged(_ remote: [Order], into existing: [Order], protecting edits: Set<String>?) -> [Order] {
+        let held = Set(updates.keys).union(edits ?? [])
+        guard !held.isEmpty else { return remote }
+        var missing = held
+        let refreshed = remote.map { incoming -> Order in
+            guard held.contains(incoming.id) else { return incoming }
+            missing.remove(incoming.id)
+            return saved(incoming.id) ?? incoming
+        }
+        return existing.filter { missing.contains($0.id) } + refreshed
+    }
+
+    private func saved(_ id: String) -> Order? {
+        savedToday.first { $0.id == id } ?? savedHistory.first { $0.id == id }
+    }
+
+    private func invalidateReads(_ id: String) {
+        editsDuringBoardRead?.insert(id)
+        editsDuringHistoryRead?.insert(id)
+        detailRequests[id] = nil
     }
 
     private func replace(_ order: Order) {
-        revision = UUID()
-        if let index = today.firstIndex(where: { $0.id == order.id }) { today[index] = order }
-        if let index = history.firstIndex(where: { $0.id == order.id }) { history[index] = order }
+        invalidateReads(order.id)
+        if let index = savedToday.firstIndex(where: { $0.id == order.id }), savedToday[index] != order {
+            savedToday[index] = order
+            client.session.cache.write(savedToday, key: "today", for: client.tenant)
+        }
+        if let index = savedHistory.firstIndex(where: { $0.id == order.id }), savedHistory[index] != order {
+            savedHistory[index] = order
+            client.session.cache.write(savedHistory, key: "history", for: client.tenant)
+        }
+    }
+
+    @discardableResult
+    func refreshOrder(_ id: String) async -> Bool {
+        guard !syncing(id) else { return false }
+        let request = UUID()
+        detailRequests[id] = request
+        defer { if detailRequests[id] == request { detailRequests[id] = nil } }
+        if let order: Order = try? await client.get("/v1/orders/\(id)"),
+           order.id == id, detailRequests[id] == request, !syncing(id), !Task.isCancelled {
+            replace(order)
+            return true
+        }
+        return false
     }
 
     func refreshAfterEdit(_ id: String) async {
-        revision = UUID()
-        if let updated: Order = try? await client.get("/v1/orders/\(id)") { replace(updated) }
+        invalidateReads(id)
+        let refreshed = await refreshOrder(id)
         await reload(forceTotals: true)
-        if history.contains(where: { $0.id == id }) { await loadHistory() }
+        if !refreshed, savedHistory.contains(where: { $0.id == id }) { await loadHistory() }
     }
 
     func accept(_ order: Order) {
-        revision = UUID()
+        invalidateReads(order.id)
         // A poll may receive this order before the POST returns.
-        if !today.contains(where: { $0.id == order.id }) { today.insert(order, at: 0) }
-        if !history.contains(where: { $0.id == order.id }) { history.insert(order, at: 0) }
-    }
-
-    func perform(_ order: Order, operation: @escaping () async throws -> Void) {
-        guard pending.insert(order.id).inserted else { return }
-        actionError = nil
-        Task {
-            defer { pending.remove(order.id) }
-            do { try await operation() }
-            catch is CancellationError { return }
-            catch {
-                actionError = message(for: error)
-                await loadSettings()
-            }
-            await refreshAfterEdit(order.id)
-        }
-    }
-
-    private func move(_ order: Order, back: Bool) async throws -> Order {
-        guard let index = settings.index(for: order), let target = settings.step(for: order, back: back),
-              target.status != "picked_up" || order.allServed else { return order }
-        let action = back ? "board-back" : "board-advance"
-        var next: Order = try await client.send("POST", "/v1/orders/\(order.id)/\(action)",
-                                                 ["fromStageId": settings.stages[index].id])
-        if next.status != "picked_up" { next.servedItemIds = order.servedItemIds }
-        next.guestCount = next.guestCount ?? order.guestCount
-        replace(next)
-        return next
-    }
-
-    func advance(_ order: Order, back: Bool = false) {
-        perform(order) { _ = try await self.move(order, back: back) }
+        if !savedToday.contains(where: { $0.id == order.id }) { savedToday.insert(order, at: 0) }
+        if !savedHistory.contains(where: { $0.id == order.id }) { savedHistory.insert(order, at: 0) }
     }
 
     func toggle(_ item: Order.Item, on order: Order) {
-        struct Mark: Encodable { let itemId: String; let served: Bool }
-        struct Position: Decodable { let servedItemIds: [String] }
-        guard !item.itemId.isEmpty, !order.cancelled else { return }
-        let mark = Mark(itemId: item.itemId, served: !order.servedItemIds.contains(item.itemId))
-        perform(order) {
-            let result: Position = try await self.client.send("POST", "/v1/orders/\(order.id)/board-served", mark)
-            var current = order
-            current.servedItemIds = result.servedItemIds
-            self.replace(current)
-            guard mark.served && current.allServed else { return }
-            // A transition can skip a status or stay within it. Always use the stage the server returned.
-            for _ in self.settings.stages.indices {
-                guard current.open, current.allServed, let before = self.settings.index(for: current) else { break }
-                current = try await self.move(current, back: false)
-                if self.settings.index(for: current) == before { break }
-            }
+        guard !item.itemId.isEmpty, let current = find(order.id),
+              current.items.contains(where: { $0.itemId == item.itemId }) else { return }
+        enqueue(current) { $0.toggle(item.itemId, settings: settings) }
+    }
+
+    func advance(_ order: Order, back: Bool = false) {
+        guard !completing(order.id), let current = find(order.id), let index = settings.index(for: current),
+              index == settings.index(for: order), let target = settings.step(for: current, back: back),
+              target.status != "picked_up" || current.allServed else { return }
+        enqueue(current) { $0.move(from: settings.stages[index].id, to: target, back: back) }
+    }
+
+    func draftDetails(_ id: String) -> OrderDetails? { unsavedDetails[id] }
+
+    @discardableResult
+    func saveDetails(_ details: OrderDetails, for order: Order) -> Bool {
+        guard let current = find(order.id) else { return false }
+        return enqueue(current) { $0.edit(details) }
+    }
+
+    @discardableResult
+    private func enqueue(_ order: Order, change: (BoardUpdates) -> Void) -> Bool {
+        guard client.isCurrent, !order.cancelled, !paying.contains(order.id) else { return false }
+        let queue = updates[order.id] ?? BoardUpdates(order)
+        change(queue)
+        updates[order.id] = queue
+        previews[order.id] = queue.preview(settings)
+        if queue.task == nil {
+            detailRequests[order.id] = nil
+            queue.task = Task { await self.flush(queue) }
         }
+        return true
+    }
+
+    private func flush(_ queue: BoardUpdates) async -> Bool {
+        let id = queue.confirmed.id
+        var success = true
+        var updateTotals = false
+        defer {
+            queue.task = nil
+            updates[id] = nil
+            previews[id] = nil
+        }
+        while client.isCurrent, let change = queue.next(settings) {
+            do {
+                let result = try await change.send(for: queue.confirmed, using: client, settings: settings)
+                guard client.isCurrent else { return false }
+                queue.acknowledge(result)
+                if case .details = change {
+                    unsavedDetails[id] = nil
+                    updateTotals = true
+                }
+            } catch {
+                guard client.isCurrent else { return false }
+                success = false
+                if case .details(let details) = change { unsavedDetails[id] = details }
+                queue.reject()
+                previews[id] = queue.preview(settings)
+                actionError = "\(queue.confirmed.reference)　\(message(for: error))"
+                // A lost response can mean the server already committed part of a handover.
+                if let fresh: Order = try? await client.get("/v1/orders/\(id)"), fresh.id == id {
+                    queue.acknowledge(fresh)
+                }
+                if case .move = change { await loadSettings() }
+            }
+            let preview = queue.preview(settings)
+            if previews[id] != preview { previews[id] = preview }
+        }
+        guard client.isCurrent else { return false }
+        replace(queue.confirmed)
+        if updateTotals { Task { await loadTotals() } }
+        return success
     }
 
     func pay(_ order: Order, method: String?) {
-        perform(order) {
+        guard client.isCurrent, paying.insert(order.id).inserted else { return }
+        let previous = updates[order.id]?.task
+        Task {
+            defer { paying.remove(order.id) }
+            let synchronized = await previous?.value
+            guard client.isCurrent else { return }
+            if synchronized == false {
+                actionError = "\(order.reference)　注文の同期に失敗したため、会計の変更は送信していません。最新の内容を確認してください。"
+                return
+            }
             let path = "/v1/orders/\(order.id)"
-            let counter: Counter = try await self.client.get(path + "/counter")
-            let body = try counter.payment(for: order, method: method)
-            let action = method == nil ? "/counter-payment-void" : "/counter-payment"
-            let _: Empty = try await self.client.send("POST", path + action, body)
+            do {
+                let counter: Counter = try await client.get(path + "/counter")
+                let body = try counter.payment(for: order, method: method)
+                let action = method == nil ? "/counter-payment-void" : "/counter-payment"
+                let _: Empty = try await client.send("POST", path + action, body)
+                guard client.isCurrent else { return }
+                // Only show a completed payment after the version-checked write succeeded.
+                if var current = saved(order.id) {
+                    current.paymentStatus = method == nil ? "unpaid" : "paid"
+                    current.counterPaymentMethod = method
+                    replace(current)
+                }
+            } catch is CancellationError { return }
+            catch {
+                guard client.isCurrent else { return }
+                actionError = message(for: error)
+                await refreshOrder(order.id)
+            }
+            Task { await reload(forceTotals: true) }
         }
     }
 }

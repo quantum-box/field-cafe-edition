@@ -6,7 +6,6 @@ struct OrderDetailsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var details = GuestDetails()
     @State private var ready = false
-    @State private var working = false
     @State private var error: String?
 
     var body: some View {
@@ -17,22 +16,27 @@ struct OrderDetailsView: View {
                     GuestForm(details: $details, differentMemos: order.commonMemo == nil && order.items.contains { $0.note?.nonBlank != nil })
                 } else if error == nil { ProgressView() }
             }
-            .disabled(working)
             .navigationTitle(order.reference)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { CancelButton().disabled(working) }
+                ToolbarItem(placement: .cancellationAction) { CancelButton() }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { Task { await save() } }.keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!ready || !details.valid || working)
+                    Button("保存") { save() }.keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!ready || !details.valid || board.savingDetails(order.id))
                 }
             }
-            .interactiveDismissDisabled(working)
             .task { await load() }
         }
     }
 
     private func load() async {
+        if let draft = board.draftDetails(order.id) {
+            details = GuestDetails(table: draft.tableNumber ?? "", note: draft.note ?? order.commonMemo ?? "",
+                                   visitType: draft.visitType, guestCounts: draft.guestCounts)
+            error = "保存できなかった入力内容です。確認してから保存してください。"
+            ready = true
+            return
+        }
         do {
             let saved: OrderDetails = try await board.client.get("/v1/orders/\(order.id)/details")
             details = GuestDetails(table: saved.tableNumber ?? "", note: order.commonMemo ?? "",
@@ -42,16 +46,11 @@ struct OrderDetailsView: View {
         } catch { self.error = message(for: error) }
     }
 
-    private func save() async {
-        guard !working else { return }
-        working = true
-        defer { working = false }
-        do {
-            let body = OrderDetails(details, original: order.commonMemo ?? "")
-            let _: OrderDetails = try await board.client.send("PUT", "/v1/orders/\(order.id)/details", body)
-            dismiss()
-            await board.refreshAfterEdit(order.id)
-        } catch { self.error = message(for: error) }
+    private func save() {
+        guard ready, details.valid else { return }
+        let body = OrderDetails(details, original: order.commonMemo ?? "")
+        if board.saveDetails(body, for: order) { dismiss() }
+        else { error = "注文の状態が変わりました。閉じて最新の内容を確認してください。" }
     }
 }
 

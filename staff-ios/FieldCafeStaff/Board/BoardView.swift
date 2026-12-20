@@ -45,8 +45,9 @@ struct BoardView: View {
     }
 
     private var compact: some View {
-        let open = board.visible.filter(\.open)
-        let orders = finished ? board.visible.filter { !$0.open } : open
+        let visible = board.visible
+        let open = visible.filter(\.open)
+        let orders = finished ? visible.filter { !$0.open } : open
         return VStack(spacing: 8) {
             Picker("表示する注文", selection: $finished) {
                 Text("進行中 \(open.count) 件").tag(false)
@@ -88,8 +89,12 @@ private struct SyncStatus: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.triangle.2.circlepath")
-            Text("5 秒ごとに自動更新")
-            if let updated = board.updated { Text("· \(Japan.clock(updated)) 更新").monospacedDigit() }
+            if board.syncingCount > 0 {
+                Text("注文 \(board.syncingCount) 件を同期中")
+            } else {
+                Text("5 秒ごとに自動更新")
+                if let updated = board.updated { Text("· \(Japan.clock(updated)) 更新").monospacedDigit() }
+            }
         }.foregroundStyle(.secondary).font(.caption)
     }
 }
@@ -218,7 +223,13 @@ struct StageLabel: View {
     }
 
     var body: some View {
-        Text(board.settings.label(for: order)).font(.subheadline.weight(.semibold))
-            .foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.75)
+        HStack(spacing: 4) {
+            if board.syncing(order.id) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .accessibilityLabel("同期中").font(.caption)
+            }
+            Text(board.settings.label(for: order)).font(.subheadline.weight(.semibold))
+                .lineLimit(1).minimumScaleFactor(0.75)
+        }.foregroundStyle(color)
     }
 }

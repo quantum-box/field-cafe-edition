@@ -12,13 +12,21 @@ struct OrderPadView: View {
     var body: some View {
         VStack(spacing: 0) {
             StorePicker()
-            if let receipt = pad.receipt {
+            if pad.sending {
+                Label("注文を送信中", systemImage: "paperplane")
+                    .font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 8)
+            } else if pad.draft.awaitingConfirmation {
+                Notice("送信結果が分かりません。「送信状況を確認」から注文を確認してください。")
+            } else if let error = pad.error {
+                Notice(error)
+            } else if let receipt = pad.receipt {
                 Label(receipt, systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green).font(.subheadline).padding(.bottom, 8)
             }
             ProductPicker(draft: $pad.draft, loading: $fetching, searchFocused: $searchFocused,
                           recommendations: recommended) {
                 pad.receipt = nil
+                pad.error = nil
             }
             .disabled(pad.sending || pad.draft.awaitingConfirmation)
         }
@@ -50,7 +58,7 @@ struct OrderPadView: View {
                 pad.error = nil
                 checking = true
             } label: {
-                Label(pad.draft.awaitingConfirmation ? "送信状況を確認" : "注文を確認", systemImage: "cart")
+                Label(pad.sending ? "送信中" : pad.draft.awaitingConfirmation ? "送信状況を確認" : "注文を確認", systemImage: "cart")
                     .font(.headline).frame(minHeight: 34)
             }
             .buttonStyle(.borderedProminent).disabled(fetching || pad.sending)
@@ -203,16 +211,29 @@ struct ProductPicker: View {
         // A focused search field can restore its keyboard over the tabs after the sheet closes.
         searchFocused = false
         error = nil
+        if let choices = catalog.cachedChoices(for: product.id) {
+            select(product, choices: choices)
+            return
+        }
         loadingID = product.id
         loading = true
         Task {
             defer { loadingID = nil; loading = false }
             do {
-                let choices: Selections = try await catalog.client.get("/v1/menu/selections/\(product.id)")
-                if choices == .plain, let line = choices.line(for: product, selected: [:]) { append(line) }
-                else { choosing = Picking(product: product, choices: choices) }
+                let choices = try await catalog.choices(for: product.id)
+                select(product, choices: choices)
             } catch { self.error = message(for: error) }
         }
+    }
+
+    private func select(_ product: Product, choices: Selections) {
+        guard catalog.products.contains(where: { $0.id == product.id && $0.orderable && $0.price == product.price })
+        else {
+            error = "商品の価格または販売状況が変わりました。メニューを確認してください。"
+            return
+        }
+        if choices == .plain, let line = choices.line(for: product, selected: [:]) { append(line) }
+        else { choosing = Picking(product: product, choices: choices) }
     }
 }
 
