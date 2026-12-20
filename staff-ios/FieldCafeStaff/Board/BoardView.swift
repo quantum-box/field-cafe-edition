@@ -162,11 +162,12 @@ struct OrderRail: View {
                         .foregroundStyle(served ? Color.secondary : Color.primary)
                 }
                 if order.items.count > 4 { Text("ほか \(order.items.count - 4) 品").font(.caption) }
-                if let memo = order.commonMemo { Label(memo, systemImage: "note.text").font(.caption).lineLimit(2) }
+                if let memo = order.railMemo { Label(memo, systemImage: "note.text").font(.caption).lineLimit(2) }
                 if order.paid {
                     Label("会計済み", systemImage: "checkmark.circle.fill").font(.caption)
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
             .multilineTextAlignment(.leading)
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
             .opacity(order.paid ? 0.65 : 1)

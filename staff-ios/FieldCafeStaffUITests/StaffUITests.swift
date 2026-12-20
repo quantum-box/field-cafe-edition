@@ -2,10 +2,10 @@ import XCTest
 
 final class StaffUITests: XCTestCase {
     @MainActor
-    private func launch() -> XCUIApplication {
+    private func launch(_ arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--staff-ui-testing", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launchArguments = ["--staff-ui-testing", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"] + arguments
         app.launch()
         tap(app.buttons["デモで試す"])
         tap(app.buttons["テストカフェ"])
@@ -87,6 +87,25 @@ final class StaffUITests: XCTestCase {
         tap(app.buttons["会計を取り消す"])
         tap(app.buttons["未会計に戻す"])
         XCTAssertTrue(app.buttons["会計"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testRailKeepsMemoAfterAddingTea() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = launch(["--order-with-memo"])
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS '#007' AND label CONTAINS '先に提供'")).firstMatch
+        tap(card)
+        let originalHeight = card.frame.height
+        tap(app.buttons["注文の修正・追加"])
+        tap(app.buttons["メニューを追加"])
+        tap(button(app, starting: "紅茶"))
+        tap(app.buttons["完了"])
+        tap(app.buttons["訂正を保存"])
+        XCTAssertTrue(button(app, starting: "紅茶 × 1").waitForExistence(timeout: 10))
+        capture(app, "追加後の注文ボード")
+        XCTAssertTrue(card.exists)
+        XCTAssertTrue(card.label.contains("紅茶"))
+        XCTAssertGreaterThan(card.frame.height, originalHeight)
     }
 
     @MainActor
