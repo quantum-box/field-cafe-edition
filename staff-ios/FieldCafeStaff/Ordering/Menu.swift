@@ -59,7 +59,7 @@ struct Product: Identifiable, Equatable {
     let id: String
     let name: String
     let price: Int
-    let orderable: Bool
+    var orderable: Bool
     let category: String
     let soldAs: String?
     let photo: URL?

@@ -16,6 +16,10 @@ xcodebuild test -project FieldCafeStaff.xcodeproj -scheme FieldCafeStaff \
 
 UI テストのローカル応答は Debug のシミュレータ専用です。テストのログイン情報とキャッシュは通常起動から分離しています。商品検索とキーボード、メニューの選択肢、注文確認、数量の訂正、提供、値引き、会計、履歴、顧客詳細を確認します。iPad では横幅 700 pt 以上で注文一覧が左に出ます。
 
+注文ボードは注文ごとに送信の順序を保ち、未確定のチェック・段階・テーブル情報を確認済みの注文に重ねて表示します。端末に保存する一覧には確認済みの内容だけを使います。注文の受付や会計の完了はサーバーの応答後に表示します。
+
+通信が遅い場合の動作は、単体テストの OptimisticBoardTests と UI テストの testCanCheckAndUndoBeforeServerResponds で確認できます。UI テストは提供の書き込みだけを保留し、古い注文一覧が返る間もチェックを付けたり外したりできることを確認します。
+
 ## TestFlight
 
 [Mobile TestFlight](../.github/workflows/mobile-testflight.yml) を引き続き使います。PR ではテストだけを実行します。main でのアプリや共有辞書の更新、`v*` タグ、手動実行では、テスト後に Release アーカイブを既存の `com.quantumbox.fieldcafe.staff` にアップロードします。バージョンは `0.3.<実行番号>`、ビルド番号はワークフローの実行番号です。
