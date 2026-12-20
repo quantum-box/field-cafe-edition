@@ -35,15 +35,19 @@ enum CafeError: LocalizedError, Equatable {
             case 404: return "対象が見つかりません。最新の一覧を確認してください。"
             case 409: return "ほかの端末で内容が変わりました。最新の状態を確認してください。"
             case 400, 422:
-                // Only surface short Japanese validation messages. Upstream diagnostics can contain IDs.
-                if reason.count < 160, reason.range(of: "[ぁ-んァ-ヶ一-龯]", options: .regularExpression) != nil,
-                   reason.range(of: #"[a-zA-Z0-9_]{3,}|[{}<>]"#, options: .regularExpression) == nil {
-                    return reason
-                }
+                if let reason = Self.userFacingReason(reason) { return reason }
                 return "入力内容を確認して、もう一度お試しください。"
             default: return "サーバーに接続できませんでした。しばらくしてからお試しください。"
             }
         }
+    }
+
+    // Upstream diagnostics can contain IDs. Only show short Japanese messages.
+    static func userFacingReason(_ reason: String?) -> String? {
+        guard let reason = reason?.nonBlank, reason.count < 160,
+              reason.range(of: "[ぁ-んァ-ヶ一-龯]", options: .regularExpression) != nil,
+              reason.range(of: #"[a-zA-Z0-9_]{3,}|[{}<>]"#, options: .regularExpression) == nil else { return nil }
+        return reason
     }
 
     // A write may have succeeded even if its response was lost or malformed.

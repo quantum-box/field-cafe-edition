@@ -1,37 +1,49 @@
 import SwiftUI
 
-struct MenuImport: View {
-    private struct Candidate: Decodable {
-        let name: String
-        let price: Int?
-        let category: String?
-        let description: String?
+struct MenuImportRow: Decodable, Identifiable {
+    let id = UUID()
+    var selected = true
+    var draft = MenuDraft()
+    var saved = false
+    var error: String?
+
+    private enum CodingKeys: String, CodingKey { case name, price, category, description }
+
+    init(from decoder: Decoder) throws {
+        // Incomplete readings are editable. Never substitute a zero price for a missing one.
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        draft.name = (try? values.decode(String.self, forKey: .name))?.trimmed ?? ""
+        draft.price = (try? values.decode(Int.self, forKey: .price)).map(String.init) ?? ""
+        draft.category = (try? values.decode(String.self, forKey: .category))?.trimmed ?? ""
+        draft.description = (try? values.decode(String.self, forKey: .description))?.trimmed ?? ""
     }
 
-    private struct ResultList: Decodable { let candidates: [Candidate] }
-
-    private struct Row: Identifiable {
-        let id = UUID()
-        var selected = true
-        var draft = MenuDraft()
-        var saved = false
-        var error: String?
-
-        init(_ candidate: Candidate) {
-            draft.name = candidate.name
-            draft.price = candidate.price.map(String.init) ?? ""
-            draft.category = candidate.category ?? ""
-            draft.description = candidate.description ?? ""
+    /// Validate the full selection before making the first request. A retry never includes saved items.
+    static func pending(_ rows: inout [MenuImportRow]) throws -> [(Int, MenuChange)] {
+        var pending: [(Int, MenuChange)] = []
+        for index in rows.indices where rows[index].selected && !rows[index].saved {
+            do {
+                pending.append((index, try rows[index].draft.change()))
+                rows[index].error = nil
+            } catch {
+                rows[index].error = message(for: error)
+                throw CafeError.input("\(index + 1) 行目を確認してください。今回はまだ登録していません。")
+            }
         }
+        return pending
     }
+}
+
+struct MenuImport: View {
+    private struct ResultList: Decodable { let candidates: [MenuImportRow] }
 
     @EnvironmentObject private var catalog: Catalog
     @Environment(\.dismiss) private var dismiss
-    @State private var rows: [Row] = []
+    @State private var rows: [MenuImportRow] = []
     @State private var error: String?
     @State private var processing = false
     @State private var saving = false
-    @State private var registered = 0
+    private var registered: Int { rows.filter(\.saved).count }
 
     private var count: Int { rows.filter { $0.selected && !$0.saved }.count }
 
@@ -90,8 +102,7 @@ struct MenuImport: View {
             request.httpBody = photo.data
             request.setValue(photo.contentType, forHTTPHeaderField: "Content-Type")
             let response: ResultList = try await decode(catalog.client.data(request))
-            registered = 0
-            rows = response.candidates.map(Row.init)
+            rows = response.candidates
             if rows.isEmpty { error = "商品が見つかりませんでした。別の写真をお試しください。" }
         } catch { self.error = message(for: error) }
     }
@@ -101,24 +112,17 @@ struct MenuImport: View {
         saving = true
         defer { saving = false }
         error = nil
-        // Validate the entire selection before creating the first item.
-        var pending: [(Int, MenuChange)] = []
-        for index in rows.indices where rows[index].selected && !rows[index].saved {
-            do {
-                pending.append((index, try rows[index].draft.change()))
-                rows[index].error = nil
-            } catch {
-                rows[index].error = message(for: error)
-                self.error = "\(index + 1) 行目を確認してください。今回はまだ登録していません。"
-                return
-            }
+        let pending: [(Int, MenuChange)]
+        do { pending = try MenuImportRow.pending(&rows) }
+        catch {
+            self.error = message(for: error)
+            return
         }
         var failed = 0
         for (index, input) in pending {
             do {
                 let item: MenuItem = try await catalog.client.send("POST", "/v1/menu/items", input)
                 rows[index].saved = true
-                registered += 1
                 catalog.replace(item)
             } catch is CancellationError { return }
             catch {

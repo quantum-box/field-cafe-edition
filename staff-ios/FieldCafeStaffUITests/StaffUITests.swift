@@ -194,6 +194,23 @@ final class StaffUITests: XCTestCase {
     }
 
     @MainActor
+    func testCancelledHistoryShowsTotalsWithoutPaymentControls() {
+        let app = launch(["--cancelled-history"])
+        tap(app.buttons["注文履歴"])
+        tap(app.buttons["history.order"].firstMatch)
+        let summary = app.descendants(matching: .any)
+        XCTAssertTrue(summary.matching(NSPredicate(format: "label CONTAINS '返金済み'")).firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["小計 ¥550 − ランチ割引 ¥50"].exists)
+        XCTAssertTrue(app.staticTexts["¥500"].exists)
+        XCTAssertTrue(app.staticTexts["テスト 花子 様"].exists)
+        XCTAssertTrue(summary.matching(NSPredicate(format: "label CONTAINS '10:20'")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["会計"].exists)
+        XCTAssertFalse(app.buttons["会計を取り消す"].exists)
+        XCTAssertFalse(app.buttons["注文の修正・追加"].exists)
+        capture(app, "取消済みの注文履歴")
+    }
+
+    @MainActor
     func testSearchStoreAndRecommendBeforeFirstItem() {
         let app = launch(["--several-stores", "--suggestions"])
         XCTAssertTrue(app.staticTexts["AI のおすすめ"].firstMatch.waitForExistence(timeout: 10))

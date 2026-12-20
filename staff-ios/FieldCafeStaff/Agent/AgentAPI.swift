@@ -90,19 +90,12 @@ struct AgentEvent: Decodable {
     let tool_name: String?
     let state: String?
 
-    // Tool arguments may arrive as a JSON object or as a JSON-encoded string.
-    private struct Arguments: Decodable {
-        let query: String?
+    private let reason: String?
+    private let query: String?
+    private let operation: Operation?
 
-        init(from decoder: Decoder) throws {
-            struct Search: Decodable { let query: String? }
-            let value = try decoder.singleValueContainer()
-            if let string = try? value.decode(String.self) {
-                query = (try? JSONDecoder().decode(Search.self, from: Data(string.utf8)))?.query
-            } else {
-                query = (try? value.decode(Search.self))?.query
-            }
-        }
+    private enum Keys: String, CodingKey {
+        case type, text, result, tool_id, tool_name, state, args, operation, message, error
     }
 
     private struct Operation: Decodable {
@@ -110,8 +103,29 @@ struct AgentEvent: Decodable {
         let summary: String?
     }
 
-    private let args: Arguments?
-    private let operation: Operation?
+    init(from decoder: Decoder) throws {
+        struct Search: Decodable { let query: String? }
+        let values = try decoder.container(keyedBy: Keys.self)
+        func string(_ key: Keys) -> String? { try? values.decode(String.self, forKey: key) }
+        type = try values.decode(String.self, forKey: .type)
+        text = string(.text)
+        result = string(.result)
+        tool_id = string(.tool_id)
+        tool_name = string(.tool_name)
+        state = string(.state)
+        reason = CafeError.userFacingReason(string(.message) ?? string(.error))
+        // Extra tool metadata is optional. A different JSON shape must not interrupt the stream.
+        operation = try? values.decode(Operation.self, forKey: .operation)
+        if let json = string(.args) {
+            query = (try? JSONDecoder().decode(Search.self, from: Data(json.utf8)))?.query
+        } else {
+            query = (try? values.decode(Search.self, forKey: .args))?.query
+        }
+    }
+
+    var failureMessage: String {
+        "Field Agent が途中で停止しました。" + (reason ?? "")
+    }
 
     private func labelText(_ value: String?) -> String? {
         guard let text = value?.nonBlank, text.count <= 120,
@@ -123,7 +137,7 @@ struct AgentEvent: Decodable {
     var toolLabel: String {
         switch tool_name {
         case "field_search_operations":
-            return labelText(args?.query).map { "「\($0)」の操作を探す" } ?? "操作を探す"
+            return labelText(query).map { "「\($0)」の操作を探す" } ?? "操作を探す"
         case "field_execute_operation":
             if let summary = labelText(operation?.summary) { return summary }
             switch operation?.method?.uppercased() {
@@ -215,7 +229,7 @@ extension CafeClient {
                 guard let event = try reader.feed(byte) else { continue }
                 try Task.checkCancellation()
                 guard isCurrent else { throw CancellationError() }
-                if event.type == "error" { throw CafeError.input("Field Agent が途中で停止しました。") }
+                if event.type == "error" { throw CafeError.input(event.failureMessage) }
                 if event.type == "done" { return }
                 receive(event)
             }

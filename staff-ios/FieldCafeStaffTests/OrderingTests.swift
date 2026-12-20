@@ -76,6 +76,7 @@ final class OrderingTests: XCTestCase {
     func testRecommendationKeyIncludesEmptyCartAndIgnoresCountsAndVariants() {
         var cart = OrderDraft()
         let start = RecommendationKey(cart)
+        XCTAssertNotEqual(start, RecommendationKey(OrderDraft(date: "2000-01-01")))
         let line = CartLine(productId: "p", name: "紅茶", unitPrice: 480)
         cart.add(line)
         let tea = RecommendationKey(cart)

@@ -40,6 +40,7 @@ struct OrderPadView: View {
                 pad.receipt = nil
                 pad.error = nil
             }
+            .id(pad.draft.date)
             .disabled(pad.sending || pad.draft.awaitingConfirmation)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -72,6 +73,7 @@ struct OrderPadView: View {
     private func checkDay() {
         if pad.startNewDayIfNeeded() {
             checking = false
+            searchFocused = false
             lastRequest = nil
         }
     }
@@ -267,12 +269,14 @@ struct ProductPicker: View {
             select(product, choices: choices)
             return
         }
+        let day = draft.date
         loadingID = product.id
         loading = true
         Task {
             defer { loadingID = nil; loading = false }
             do {
                 let choices = try await catalog.choices(for: product.id)
+                guard day == draft.date else { return }
                 select(product, choices: choices)
             } catch { self.error = message(for: error) }
         }

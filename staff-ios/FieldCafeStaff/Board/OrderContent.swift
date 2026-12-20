@@ -22,9 +22,9 @@ struct OrderContent: View {
             if !order.cancelled {
                 actions
                 Divider()
-                payments
-                adjustments
             }
+            payments
+            if !order.cancelled { adjustments }
         }
         .disabled(recordingPayment)
         .sheet(item: $editing) { editor in
@@ -143,12 +143,12 @@ struct OrderContent: View {
                             }
                             Button("キャンセル", role: .cancel) {}
                         }
-                } else if order.paid {
+                } else if order.paid && !order.cancelled {
                     Label(order.paymentLabel, systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green).font(.subheadline.bold())
                 }
             }
-            if order.paid {
+            if order.paid && !order.cancelled {
                 Button("会計を取り消す", role: .destructive) { voiding = true }
                     .font(.subheadline).frame(minHeight: 36)
                     .confirmationDialog("\(order.reference) を未会計に戻しますか？", isPresented: $voiding, titleVisibility: .visible) {
@@ -194,7 +194,7 @@ struct HistoryView: View {
             StorePicker()
             List {
                 let sections = self.sections
-                if let error = board.historyError { Notice(error) { Task { await board.loadHistory() } } }
+                if let error = board.historyError { Notice(error) { Task { await refresh() } } }
                 if board.loadingHistory && board.history.isEmpty { ProgressView().frame(maxWidth: .infinity) }
                 else if sections.isEmpty && board.historyError == nil {
                     EmptyState(icon: "clock", title: "該当する注文がありません").listRowSeparator(.hidden)
@@ -225,14 +225,16 @@ struct HistoryView: View {
                     }
                 }
             }.listStyle(.plain)
-            .refreshable { await board.loadHistory() }
+            .refreshable { await refresh() }
         }
         .searchable(text: $query, prompt: "テーブル・注文番号・商品・金額で検索")
-        .task {
-            async let settings: Void = board.loadSettings()
-            await board.loadHistory()
-            await settings
-        }
+        .task { await refresh() }
+    }
+
+    private func refresh() async {
+        async let settings: Void = board.loadSettings()
+        await board.loadHistory()
+        await settings
     }
 }
 
@@ -245,8 +247,10 @@ private struct HistoryDetail: View {
             let current = board.find(order.id) ?? order
             VStack(alignment: .leading, spacing: 12) {
                 OrderContent(order: current, showDate: true)
-                Divider()
-                ValueRow("支払い", current.paymentLabel)
+                if !current.paid || current.cancelled || current.updatedAt != nil { Divider() }
+                if !current.paid || current.cancelled {
+                    ValueRow("支払い", current.paymentLabel)
+                }
                 if let updated = current.updatedAt.flatMap(Japan.date) {
                     ValueRow("更新", Japan.timestamp(updated))
                 }

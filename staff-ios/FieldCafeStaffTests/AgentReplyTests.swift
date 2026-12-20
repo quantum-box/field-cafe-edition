@@ -55,6 +55,15 @@ final class AgentReplyTests: XCTestCase {
         XCTAssertEqual(source.trimmed, "let count = 2")
     }
 
+    func testUnknownMetadataDoesNotStopRepliesAndDiagnosticsRemainPrivate() throws {
+        let event: AgentEvent = try decode(Data(#"{"type":"field_tool","operation":"unknown","args":[],"result":{}}"#.utf8))
+        XCTAssertEqual(event.toolLabel, "Field の操作")
+        let error: AgentEvent = try decode(Data(#"{"type":"error","error":"注文を確認してください。"}"#.utf8))
+        XCTAssertTrue(error.failureMessage.contains("注文を確認してください。"))
+        let internalError: AgentEvent = try decode(Data(#"{"type":"error","message":"顧客 cn_abcdef123 がありません。"}"#.utf8))
+        XCTAssertEqual(internalError.failureMessage, "Field Agent が途中で停止しました。")
+    }
+
     @MainActor
     func testOperationsUseFinalLabelsAndKeepFailedAndInterruptedCounts() async throws {
         let session = StaffSession()

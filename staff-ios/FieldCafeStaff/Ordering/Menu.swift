@@ -148,10 +148,12 @@ struct Recommendations: Decodable {
 
 // Reordering the cart, changing quantities or selecting another size does not need another AI request.
 struct RecommendationKey: Equatable {
+    let day: String
     let products: Set<String>
     let guests: Int
 
     init(_ draft: OrderDraft) {
+        day = draft.date
         products = Set(draft.lines.map(\.productId))
         guests = draft.details.count
     }

@@ -36,7 +36,7 @@ private final class CoffeeShop: @unchecked Sendable {
     private let lock = NSLock()
     private let arguments = ProcessInfo.processInfo.arguments
     private let startsWithMemo = ProcessInfo.processInfo.arguments.contains("--order-with-memo")
-    private lazy var placed = startsWithMemo
+    private lazy var placed = startsWithMemo || arguments.contains("--cancelled-history")
     private var addedTea = false
     private var paid = false
     private var served = false
@@ -73,6 +73,15 @@ private final class CoffeeShop: @unchecked Sendable {
         let tea = addedTea ? #",{"itemId":"extra","productId":"tea","name":"紅茶","quantity":1,"amount":400,"options":[]}"# : ""
         let items = #"[{"itemId":"line","productId":"latte","name":"カフェラテ","quantity":\#(quantity),"variantName":"L","amount":\#(quantity * 550),"options":["HOT"]\#(memo)}\#(tea)]"#
         func order() -> String {
+            if arguments.contains("--cancelled-history") {
+                return #"""
+                {"orderId":"placed","orderNumber":"007","status":"cancelled","paymentStatus":"refunded",
+                 "channel":"staff","tableNumber":"B2","customerName":"テスト 花子","storeId":"cafe",
+                 "totalAmount":500,"discountAmount":50,"counterDiscountName":"ランチ割引",
+                 "placedAt":"2026-12-01T10:12:34+09:00","updatedAt":"2026-12-01T10:20:00+09:00",
+                 "items":\#(items),"servedItemIds":[]}
+                """#
+            }
             let payment = paid ? #""paid","counterPaymentMethod":"cash""# : #""unpaid""#
             return #"""
             {"orderId":"placed","orderNumber":"007","status":"\#(BoardStage.statuses[stage])","paymentStatus":\#(payment),

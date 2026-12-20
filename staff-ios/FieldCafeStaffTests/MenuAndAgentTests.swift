@@ -60,6 +60,25 @@ final class MenuAndAgentTests: XCTestCase {
         XCTAssertThrowsError(try MenuPhoto(image, type: .heic, use: .product))
     }
 
+    func testPhotoBatchChecksEverySelectionBeforeSavingAndSkipsCompletedRows() throws {
+        let candidates = #"[{"name":" ラテ ","price":480},{"name":"紅茶","price":null},{"name":null,"price":400}]"#
+        var rows: [MenuImportRow] = try decode(Data(candidates.utf8))
+        XCTAssertEqual(rows[0].draft.name, "ラテ")
+        XCTAssertEqual(rows[1].draft.price, "")
+        XCTAssertThrowsError(try MenuImportRow.pending(&rows))
+        XCTAssertNotNil(rows[1].error)
+        rows[1].draft.price = "４００"
+        XCTAssertThrowsError(try MenuImportRow.pending(&rows))
+        XCTAssertNotNil(rows[2].error)
+        rows[2].selected = false
+        let pending = try MenuImportRow.pending(&rows)
+        XCTAssertEqual(pending.map { $0.1.price }, [480, 400])
+        XCTAssertTrue(pending.allSatisfy { !$0.1.published })
+        XCTAssertNil(rows[1].error)
+        rows[0].saved = true
+        XCTAssertEqual(try MenuImportRow.pending(&rows).map { $0.0 }, [1])
+    }
+
     func testEditingNamePreservesRawDatesAndUnloadedSelections() throws {
         var draft = MenuDraft(item)
         draft.name = "ラテ"
