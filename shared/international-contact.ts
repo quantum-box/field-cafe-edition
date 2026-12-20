@@ -154,6 +154,13 @@ export function formatAddress(address: PostalAddressLines, locale: ReceptionLoca
   return [address.address1, address.address2, address.city, region, countryName(country, locale)].filter(Boolean).join(', ')
 }
 
+/** Keep invalid input visible for validation and leave international dialing intact. */
+export function compactDomesticPhone(input: string): string {
+  const value = input.normalize('NFKC').trim()
+  const digits = value.replace(/[\s()-]/gu, '')
+  return /^0\d*$/u.test(digits) ? digits : input
+}
+
 interface DigitRange { min: number; max: number }
 
 /** `GET /v1/reception-form` limits. A server too old to send the international range gets E.164's. */
@@ -182,11 +189,11 @@ export function checkPhone(input: string, limits: PhoneLimits, locale: Reception
   }
   if (!/^[\d\s()-]+$/u.test(value) || !digits.startsWith('0') || digits.length < domestic.min || digits.length > domestic.max) {
     return { ok: false, error: t(
-      `電話番号は市外局番からの${domestic.min}桁または${domestic.max}桁を、数字とハイフンで入力してください。海外の番号は「+」と国番号から入力してください。`,
+      `電話番号は市外局番からの${domestic.min}桁または${domestic.max}桁の数字で入力してください（ハイフン可）。海外の番号は「+」と国番号から入力してください。`,
       `Enter a Japanese number with the area code (${domestic.min} or ${domestic.max} digits), or an international number starting with + and the country code.`,
     ) }
   }
-  return { ok: true, phone: value }
+  return { ok: true, phone: digits }
 }
 
-export const phonePlaceholder = (locale: ReceptionLocale) => locale === 'en' ? '090-1234-5678 or +1 415 555 0100' : '090-1234-5678（海外は +1 415 555 0100）'
+export const phonePlaceholder = (locale: ReceptionLocale) => locale === 'en' ? '09012345678 or +1 415 555 0100' : '09012345678（海外は +1 415 555 0100）'

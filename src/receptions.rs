@@ -630,7 +630,7 @@ fn validate_owner(
     } else {
         crate::limits::normalize_phone(&phone).ok_or_else(|| {
             format!(
-                "電話番号は市外局番からの{}桁または{}桁を、数字とハイフンで入力してください。海外の番号は「+」と国番号から入力してください。",
+                "電話番号は市外局番からの{}桁または{}桁の数字で入力してください（ハイフン可）。海外の番号は「+」と国番号から入力してください。",
                 LIMITS.phone_digits.min, LIMITS.phone_digits.max
             )
         })?
@@ -1929,18 +1929,27 @@ mod field_reception_tests {
         stub.lock().unwrap().customer_pages = vec![vec![
             json!({"id":"cus_one","name":"見本 花子","phone":"090-1234-5678","email":"private@example.com","nameKana":"ミホン ハナコ"}),
             json!({"id":"cus_two","name":"見本 太郎","phone":"09012345678","email":""}),
+            json!({"id":"cus_wide","name":"見本 次郎","phone":"０９０－１２３４－５６７８","email":""}),
             json!({"id":"cus_other","name":"部分一致","phone":"090123456789","email":""}),
         ]];
-        let names = reception_names(&state, credentials(), "09012345678")
-            .await
-            .unwrap();
-        assert_eq!(
-            serde_json::to_value(names).unwrap(),
-            json!([
-                {"customerId":"cus_one", "name":"見本 花子"},
-                {"customerId":"cus_two", "name":"見本 太郎"},
-            ])
-        );
+        for input in [
+            "09012345678",
+            "090-1234-5678",
+            "０９０－１２３４－５６７８",
+            "090 1234 5678",
+            "+81 90-1234-5678",
+        ] {
+            let names = reception_names(&state, credentials(), input).await.unwrap();
+            assert_eq!(
+                serde_json::to_value(names).unwrap(),
+                json!([
+                    {"customerId":"cus_one", "name":"見本 花子"},
+                    {"customerId":"cus_two", "name":"見本 太郎"},
+                    {"customerId":"cus_wide", "name":"見本 次郎"},
+                ]),
+                "{input}"
+            );
+        }
         assert!(reception_names(&state, credentials(), "090").await.is_err());
         server.abort();
     }

@@ -170,7 +170,7 @@ test('sends every entered field and shows the number issued by the API', async (
       owner: {
         name: '山田 花子',
         nameKana: 'やまだ はなこ',
-        phone: '090-1234-5678',
+        phone: '09012345678',
         email: 'hanako@example.com',
         address: { country: 'JP', postalCode: '1000001', state: '東京都', city: '千代田区', address1: '千代田1-1', address2: 'サンプル101' },
       },
@@ -379,9 +379,14 @@ test('suggests only a matching name on the owner step, without overwriting input
   expect(screen.queryByText(/山田太郎/)).not.toBeInTheDocument()
   fireEvent.click(guest)
   expect(screen.getByLabelText('メール')).toHaveValue('')
+  expect(phone).toHaveValue('09012345678')
+  fireEvent.change(phone, { target: { value: '０９０－１２３４－５６７８' } })
+  expect(phone).toHaveValue('09012345678')
+  expect(screen.getByLabelText(/お名前 必須/)).toHaveValue('山田 花子')
+  expect(screen.getByRole('radio', { name: '山田花子' })).toBeChecked()
   fireEvent.change(phone, { target: { value: '090' } })
   expect(screen.queryByRole('radio', { name: /山田花子/ })).not.toBeInTheDocument()
-  expect(contacts).toEqual(['090-1234-5678'])
+  expect(contacts).toEqual(['09012345678'])
 })
 
 test('checks the normalized phone before the checklist and keeps the chosen guest through confirmation', async () => {
@@ -959,7 +964,7 @@ test.each([combinationScan.expiresOn, '2029-04-03'])('checks in an existing memb
   expect(await screen.findByRole('button', { name: '証明書 1 の有効期限' })).toHaveTextContent(expiresOn.replaceAll('-', '/'))
   expect(screen.getByLabelText(/お名前 必須/)).toHaveValue('架空 花子')
   const phone = screen.getByLabelText(/電話番号 必須/)
-  expect(phone).toHaveValue('090-0000-1234')
+  expect(phone).toHaveValue('09000001234')
   expect(phone).toAppearBefore(screen.getByRole('checkbox', { name: '証明書を確認した' }))
   expect(phone).toAppearBefore(screen.getByLabelText(/お名前 必須/))
   expect(screen.getByLabelText('番地')).toHaveValue('神南1-2-3')
@@ -979,13 +984,13 @@ test.each([combinationScan.expiresOn, '2029-04-03'])('checks in an existing memb
   await screen.findByText('RCP-0007')
   expect(uploads).toHaveLength(1)
   expect(uploads[0]).toBe(photo)
-  expect(contacts).toEqual(['090-0000-1234'])
+  expect(contacts).toEqual(['09000001234'])
   expect(staged).toHaveLength(1)
   expect(confirmed).toEqual(staged)
   expect(confirmed[0]).toMatchObject({
     confirmedCustomerId: 'cus_hanako', confirmedSubjectIds: ['dog_moka'],
     owner: {
-      name: '架空 花子', nameKana: 'カクウ ハナコ', birthDate: '1986-07-14', phone: '090-0000-1234',
+      name: '架空 花子', nameKana: 'カクウ ハナコ', birthDate: '1986-07-14', phone: '09000001234',
       address: { country: 'JP', postalCode: '1500041', state: '東京都', city: '渋谷区', address1: '神南1-2-3' },
     },
     dogs: [{ name: 'モカ', breed: '柴犬', birthDate: '2021-03-16', sex: 'female' }],
@@ -1018,7 +1023,7 @@ test('fills owner fields and preserves the exact printed expiry immediately on t
   expect(screen.getByRole('checkbox', { name: '証明書を確認した' })).not.toBeChecked()
   expect(screen.getByLabelText(/お名前 必須/)).toHaveValue('架空 花子')
   expect(screen.getByLabelText(/ふりがな 必須/)).toHaveValue('カクウ ハナコ')
-  expect(screen.getByLabelText(/電話番号 必須/)).toHaveValue('090-9999-9999')
+  expect(screen.getByLabelText(/電話番号 必須/)).toHaveValue('09099999999')
   expect(screen.getByLabelText('郵便番号')).toHaveValue('')
   expect(screen.getByLabelText('市区町村')).toHaveValue('渋谷区')
   expect(screen.getByLabelText('番地')).toHaveValue('神南1-2-3')
@@ -1091,7 +1096,7 @@ test('applies a rabies certificate before the guest fields and retains it for th
   expect(await screen.findByText('狂犬病予防接種証明書')).toBeInTheDocument()
   expect(name).toHaveValue('架空 花子')
   expect(screen.getByRole('button', { name: '生年月日' })).toHaveTextContent('1986/07/14')
-  expect(screen.getByLabelText(/電話番号 必須/)).toHaveValue('090-1234-5678')
+  expect(screen.getByLabelText(/電話番号 必須/)).toHaveValue('09012345678')
   fireEvent.change(screen.getByLabelText(/ふりがな 必須/), { target: { value: 'かくう はなこ' } })
   // 証明書の控えは愛犬の入力より前、お客さま情報の画面で済ませる。
   expect(screen.getByRole('radio', { name: '狂犬病予防接種証明書' })).toBeChecked()
@@ -1146,7 +1151,7 @@ test('reads one certificate per dog without losing the first scan, filling the a
   expect(screen.getByText('柴')).toBeInTheDocument()
 
   expect(screen.getByLabelText(/お名前 必須/)).toHaveValue('架空 花子')
-  expect(screen.getByLabelText(/電話番号 必須/)).toHaveValue('090-1234-5678')
+  expect(screen.getByLabelText(/電話番号 必須/)).toHaveValue('09012345678')
   expect(screen.getByLabelText('郵便番号')).toHaveValue('150-0041')
   expect(screen.getByLabelText('都道府県')).toHaveValue('東京都')
   expect(screen.getByLabelText('市区町村')).toHaveValue('渋谷区')
@@ -1316,7 +1321,7 @@ test('shows everything entered on the last step and lets the guest go back to fi
 
   expect(screen.getByRole('heading', { name: '入力内容の確認' })).toBeInTheDocument()
   expect(screen.getByText('山田 花子')).toBeInTheDocument()
-  expect(screen.getByText('090-1234-5678')).toBeInTheDocument()
+  expect(screen.getByText('09012345678')).toBeInTheDocument()
   expect(screen.getByText('モカ')).toBeInTheDocument()
   expect(screen.getByText('トイプードル / 5歳 / メス')).toBeInTheDocument()
   expect(screen.getByText('4 / 4 項目 確認済み')).toBeInTheDocument()

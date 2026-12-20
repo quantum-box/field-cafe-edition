@@ -140,7 +140,7 @@ it('adds the owner’s kana, phone and whole address only to blank fields', () =
   const certificate = { ownerName: '架空 花子', ownerNameKana: 'カソウ ハナコ', ownerPhone: '090-1234-5678', ownerAddress }
   const boxes = { ...LEGACY_BOXES, address: { ...LEGACY_BOXES.address, shown: true } }
   const prefill = (owner: typeof EMPTY_OWNER) => prefillFromCertificate(owner, emptyDog(), certificate, boxes, LIMITS).owner
-  expect(prefill(EMPTY_OWNER)).toEqual({ name: '架空 花子', nameKana: 'カソウ ハナコ', phone: '090-1234-5678', ...ownerAddress })
+  expect(prefill(EMPTY_OWNER)).toEqual({ name: '架空 花子', nameKana: 'カソウ ハナコ', phone: '09012345678', ...ownerAddress })
   expect(prefill({ ...EMPTY_OWNER, name: '架空花子', phone: '080-0000-0000', city: '港区' })).toEqual({ nameKana: 'カソウ ハナコ' })
   expect(prefill({ ...EMPTY_OWNER, name: '別人 太郎' })).toEqual({})
   expect(prefillFromCertificate(EMPTY_OWNER, emptyDog(), certificate, LEGACY_BOXES, LIMITS).owner).not.toHaveProperty('city')

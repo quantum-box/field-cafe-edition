@@ -207,7 +207,8 @@ pub async fn migrate(pool: &Db) -> Result<()> {
 /// させるが、候補を返すだけで名寄せはしない。同じお客さまかどうかの判断は
 /// 呼び出し側の仕事なので、その判断にこのキーを使う。
 pub fn phone_key(phone: &str) -> String {
-    phone.chars().filter(char::is_ascii_digit).collect()
+    use unicode_normalization::UnicodeNormalization;
+    phone.nfkc().filter(char::is_ascii_digit).collect()
 }
 
 /// 一意制約違反かどうか。受付番号の採番競合を検出して再試行するために使う。

@@ -49,7 +49,7 @@ import {
 import { HEALTH_POLL_INTERVAL_MS, type ConnectionState } from './connection'
 import { lookupPostalAddress, normalizePostalCode, type PostalAddress } from './postalAddress'
 import { mergePostalAddress } from '../../shared/postal-address'
-import { formatAddress, hasAddressInput, HOME_COUNTRY, toAddressInput } from '../../shared/international-contact'
+import { compactDomesticPhone, formatAddress, hasAddressInput, HOME_COUNTRY, toAddressInput } from '../../shared/international-contact'
 import { useCurrentStore } from './auth/useCurrentStore'
 
 const STEPS = [
@@ -491,7 +491,7 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
         name: current.name.trim() ? current.name : details.ownerName ?? '',
         ...(prefillFields.ownerNameKana && !current.nameKana.trim() && details.ownerNameKana ? { nameKana: details.ownerNameKana } : {}),
         ...(prefillFields.ownerBirthDate && !current.birthDate && details.ownerBirthDate ? { birthDate: details.ownerBirthDate } : {}),
-        ...(prefillFields.ownerPhone && !current.phone.trim() && details.ownerPhone ? { phone: details.ownerPhone } : {}),
+        ...(prefillFields.ownerPhone && !current.phone.trim() && details.ownerPhone ? { phone: compactDomesticPhone(details.ownerPhone) } : {}),
         ...(merged ? { address: merged } : {}),
       }
     })
@@ -897,7 +897,9 @@ export default function Reception({ initialCode = '', onCancel, returningCustome
     setOwner(nextOwner)
   }
 
-  const renderPhone = () => form && <OwnerPhone form={form} locale={locale} phone={owner.phone} onChange={phone => {
+  const renderPhone = () => form && <OwnerPhone form={form} locale={locale} phone={owner.phone} onChange={value => {
+    const phone = compactDomesticPhone(value)
+    if (phone === owner.phone) return
     setChosenCustomerId('')
     setOwner(current => ({ ...current, phone, name: suggestedName && current.name === suggestedName ? '' : current.name }))
     setSuggestedName('')
