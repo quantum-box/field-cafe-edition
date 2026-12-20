@@ -1138,6 +1138,129 @@ async fn repeated_visits_register_with_field_without_duplicating_the_dog() {
 }
 
 #[tokio::test]
+async fn acknowledges_only_missing_details_and_preserves_previous_dog_answers() {
+    let app = test_app!("acknowledge_gaps");
+    let mut guest = reception("090-1111-0901", 1);
+    let path = "/v1/receptions/validate";
+    let (status, first) = app.post_reception(&guest).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    guest["owner"]["nameKana"] = json!("");
+    guest["dogs"][0]["ageYears"] = Value::Null;
+    guest["dogs"][0]["sex"] = json!("");
+    guest["dogs"][0]["breed"] = json!("");
+    assert_eq!(app.post(path, &guest).await.0, StatusCode::BAD_REQUEST);
+    guest["acknowledgedMissingFields"] = json!([
+        "customer_name_kana",
+        "customer_subject.breed",
+        "customer_subject.age",
+        "subject_sex"
+    ]);
+    let (status, result) = app.post(path, &guest).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let (status, stage) = app.post("/v1/pre-receptions", &guest).await;
+    assert_eq!(status, StatusCode::CREATED, "{stage}");
+    let (status, second) = app
+        .post(
+            &format!(
+                "/v1/pre-receptions/{}/confirm",
+                stage["code"].as_str().unwrap()
+            ),
+            &json!({"reception":guest}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{second}");
+    assert_eq!(second["dogs"][0]["ageYears"], 3);
+    assert_eq!(second["dogs"][0]["breed"], "トイプードル");
+    assert_eq!(second["dogs"][0]["sex"], "female");
+    assert_eq!(
+        app.field.registrations.lock().unwrap()[1]["acknowledgedMissingFields"],
+        guest["acknowledgedMissingFields"]
+    );
+    let mut new_guest = guest.clone();
+    new_guest["owner"]["phone"] = json!("090-1111-0902");
+    new_guest["owner"]["name"] = json!("別のお客様");
+    let (status, stage) = app.post("/v1/pre-receptions", &new_guest).await;
+    assert_eq!(status, StatusCode::CREATED, "{stage}");
+    let (status, result) = app
+        .post(
+            &format!(
+                "/v1/pre-receptions/{}/confirm",
+                stage["code"].as_str().unwrap()
+            ),
+            &json!({"reception":new_guest}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert!(result["dogs"][0]["ageYears"].is_null());
+    let mut no_rules = guest.clone();
+    no_rules["confirmedRules"] = json!([]);
+    assert_eq!(app.post(path, &no_rules).await.0, StatusCode::BAD_REQUEST);
+    let mut no_name = guest.clone();
+    no_name["owner"]["name"] = json!("");
+    assert_eq!(app.post(path, &no_name).await.0, StatusCode::BAD_REQUEST);
+    guest["owner"]["phone"] = json!("");
+    guest["acknowledgedMissingFields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("customer_phone"));
+    assert_eq!(app.post(path, &guest).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn mobile_can_defer_dog_details_but_not_name_or_phone() {
+    let app = test_app!("mobile_gaps");
+    let mut guest = reception("090-1111-0903", 1);
+    guest["dogs"][0]["ageYears"] = Value::Null;
+    guest["dogs"][0]["sex"] = json!("");
+    guest["dogs"][0]["breed"] = json!("");
+    guest["acknowledgedMissingFields"] = json!([
+        "customer_subject.breed",
+        "customer_subject.age",
+        "subject_sex"
+    ]);
+    let code = app.pre_register(OPERATOR_ID, &guest).await;
+    let (_, preview) = app.get(&format!("/v1/pre-receptions/{code}")).await;
+    assert!(preview["dogs"][0]["ageYears"].is_null());
+    let path = format!("/v1/public/reception/{OPERATOR_ID}/pre-receptions");
+    guest["owner"]["phone"] = json!("");
+    assert_eq!(
+        app.post_anonymous(&path, &guest).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    guest["owner"]["phone"] = json!("09011110903");
+    guest["owner"]["name"] = json!("");
+    assert_eq!(
+        app.post_anonymous(&path, &guest).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(app.field.count(), 0);
+}
+
+#[tokio::test]
+async fn review_checks_the_live_definition_without_staging_or_registering() {
+    let app = test_app!("review_checks");
+    let path = "/v1/receptions/validate";
+    let mut guest = reception("090-1111-1234", 1);
+    assert_eq!(
+        app.post_anonymous(path, &guest).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, result) = app.post(path, &guest).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result, json!({"valid": true}));
+    *app.field.require_plan.lock().unwrap() = true;
+    let (status, result) = app.post(path, &guest).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(result["message"].as_str().unwrap().contains("会員プラン"));
+    guest["owner"]["nameKana"] = json!("");
+    assert_eq!(app.post(path, &guest).await.0, StatusCode::BAD_REQUEST);
+    assert!(app.field.registrations.lock().unwrap().is_empty());
+    assert_eq!(app.field.count(), 0);
+    let (_, pending) = app.get("/v1/pre-receptions").await;
+    assert_eq!(pending["preReceptions"], json!([]));
+}
+
+#[tokio::test]
 async fn registers_the_guest_in_the_field_customer_ledger() {
     let app = test_app!("field_ledger");
 

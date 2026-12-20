@@ -4,6 +4,20 @@ export function receptionTranslator(locale: ReceptionLocale) {
   return (japanese: string, english: string) => locale === 'en' ? english : japanese
 }
 
+// Keep a single field key for the API, but name every dog with a missing answer.
+export function dogGapLabels(perDog: Map<string, string>[], locale: ReceptionLocale) {
+  const labels = new Map<string, string>()
+  const t = receptionTranslator(locale)
+  perDog.forEach((fields, index) => {
+    const prefix = perDog.length > 1 ? t(`${index + 1}頭目の`, `Dog ${index + 1} `) : ''
+    for (const [key, label] of fields) {
+      const previous = labels.get(key)
+      labels.set(key, (previous ? previous + t('、', ', ') : '') + prefix + label)
+    }
+  })
+  return labels
+}
+
 export function receptionAmount(amount: number, locale: ReceptionLocale) {
   return locale === 'en' ? `¥${amount.toLocaleString('en')}` : `${amount.toLocaleString('ja-JP')}円`
 }

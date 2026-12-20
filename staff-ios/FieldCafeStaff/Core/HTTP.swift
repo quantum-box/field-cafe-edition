@@ -160,7 +160,11 @@ struct CafeClient {
     }
 
     func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
-        try await decode(data(URLRequest(Service.cafe, path, query: query)))
+        var request = try URLRequest(Service.cafe, path, query: query)
+        if path == "/v1/customers" || path.hasPrefix("/v1/customers/") {
+            request.setValue("1", forHTTPHeaderField: "x-field-cafe-nullable-dog-age")
+        }
+        return try await decode(data(request))
     }
 
     func send<T: Decodable>(_ method: String, _ path: String, _ body: some Encodable, query: [URLQueryItem] = []) async throws -> T {

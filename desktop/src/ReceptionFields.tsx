@@ -1,6 +1,6 @@
 import { receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../shared/reception-language'
 import { addressLines, countryOptions, HOME_COUNTRY, phonePlaceholder } from '../../shared/international-contact'
-import { DatePicker } from './DatePicker'
+import { BirthDateField, DatePicker } from './DatePicker'
 
 const EMPTY_ADDRESS = { postalCode: '', state: '', city: '', address1: '' }
 import { ChoiceSelect } from './ChoiceSelect'
@@ -62,9 +62,10 @@ export function OwnerFields({ form, owner, onChange, addressAssist, locale = 'ja
       if (!form.receptionFields && (key === 'birthDate' || key === 'sex')) return null
       const setting = fieldSetting(form, fieldKey, label, required)
       if (!setting.enabled) return null
+      if (key === 'birthDate') return <BirthDateField key={key} locale={locale} label={receptionFieldLabel(setting.label, locale)}
+        required={setting.required} value={owner.birthDate ?? ''} onChange={birthDate => onChange({ ...owner, birthDate })} />
       return <label className="field" key={key}><span>{receptionFieldLabel(setting.label, locale)} {setting.required && <b>{t('必須', 'Required')}</b>}</span>
-        {key === 'birthDate' ? <DatePicker locale={locale} label={receptionFieldLabel(setting.label, locale)} value={owner.birthDate ?? ''} onChange={(value) => onChange({ ...owner, birthDate: value })} />
-          : key === 'sex' ? <ChoiceSelect label={receptionFieldLabel(setting.label, locale)} value={owner.sex ?? ''} onChange={(value) => onChange({ ...owner, sex: value })}
+        {key === 'sex' ? <ChoiceSelect label={receptionFieldLabel(setting.label, locale)} value={owner.sex ?? ''} onChange={(value) => onChange({ ...owner, sex: value })}
             // 選択式になる前に登録された表記は、選び直すまでそのまま残す。
             options={[{ value: '', label: t('未選択', 'Select') }, ...[...new Set([...OWNER_SEX_OPTIONS, ...(owner.sex ? [owner.sex] : [])])].map((option) => ({ value: option, label: receptionFieldLabel(option, locale) }))]} />
           : <input type={type} value={owner[key] ?? ''} onChange={(e) => onChange({ ...owner, [key]: e.target.value })} />}

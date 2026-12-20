@@ -137,13 +137,14 @@ export interface OwnerInput {
 export interface DogInput {
   name: string
   breed: string
-  ageYears: number
-  sex: DogSex
+  ageYears: number | null
+  sex: DogSex | ''
   birthDate?: string
 }
 
 /** `POST /v1/public/reception/{tenant_id}/pre-receptions` body. */
 export interface PreReceptionInput {
+  acknowledgedMissingFields?: string[]
   owner: OwnerInput
   dogs: DogInput[]
   confirmedRules: string[]

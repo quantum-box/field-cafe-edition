@@ -4,7 +4,12 @@ struct Customer: Codable, Identifiable {
     struct Dog: Codable {
         let name: String
         let breed: String
-        let ageYears: Int
+        let ageYears: Int?
+
+        var details: String {
+            let age = ageYears.map { "\($0) 歳" } ?? "年齢未入力"
+            return [breed, age].filter { !$0.isEmpty }.joined(separator: "・")
+        }
     }
     struct Reception: Codable {
         let receptionNumber: String
@@ -123,7 +128,7 @@ private struct CustomerDetail: View {
                 Section("愛犬") {
                     ForEach(current.dogs.indices, id: \.self) { index in
                         let dog = current.dogs[index]
-                        ValueRow(dog.name, "\(dog.breed)・\(dog.ageYears) 歳")
+                        ValueRow(dog.name, dog.details)
                     }
                 }
             }

@@ -120,6 +120,7 @@ a { color: inherit; }
 
 @keyframes loading { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 
+.form-error.rc-warning { background: #fff6df; color: #704709; border-left-color: #cd912d; }
 .form-error { margin: 0 0 16px; padding: 12px 14px; border-left: 4px solid var(--coral); color: #8b3f2a; background: #fff0e7; }
 
 .field-label { display: grid; gap: 7px; margin-top: 25px; color: var(--ink); font-weight: 750; }
@@ -272,6 +273,12 @@ a { color: inherit; }
 .rc-field input, .rc-field select { width: 100%; min-width: 0; min-height: 52px; padding: 8px 12px; border: 1px solid #aebcb7; border-radius: 12px; color: var(--ink); background: #fff; font: inherit; font-size: 1.125rem; font-weight: 500; }
 
 .rc-field input:focus, .rc-field select:focus { border-color: var(--teal); outline: 3px solid #efa55c; outline-offset: 2px; }
+
+.rc-birthday { display: grid; grid-template-columns: minmax(0, 1fr) 52px; gap: 8px; }
+.rc-birthday-calendar { display: grid; place-items: center; position: relative; font-size: 24px; border: 1px solid #aebcb7; border-radius: 12px; background: #fff; }
+.rc-birthday-calendar:focus-within { outline: 3px solid #efa55c; outline-offset: 2px; }
+.rc-birthday-calendar input[type=date] { position: absolute; inset: 0; opacity: 0; height: 100%; min-height: 0; padding: 0; cursor: pointer; }
+.rc-birthday-calendar input::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
 
 .rc-field-group { display: grid; gap: 6px; min-width: 0; }
 .rc-field-note { color: var(--muted); font-size: .9375rem; font-weight: 500; }
