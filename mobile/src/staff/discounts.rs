@@ -776,7 +776,7 @@ fn editor(pad: Pad, rule: Rule, on_close: Callback<()>) -> Element {
 mod tests {
     use super::*;
 
-    fn fixture() -> (Catalog, Vec<CartLine>) {
+    pub(super) fn fixture() -> (Catalog, Vec<CartLine>) {
         let catalog = decode(json!({
             "storeId":"","categories":[],"variants":[],
             "products":[{"id":"prod_latte","storefrontId":"pd_latte","name":"ラテ","categoryId":"drink"},
@@ -884,3 +884,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "discount_ui_tests.rs"]
+mod ui;
