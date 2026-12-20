@@ -63,6 +63,13 @@ final class StaffUITests: XCTestCase {
     @MainActor
     func testRegisteredDiscountRecalculatesWithQuantity() {
         let app = launch()
+        tap(app.buttons["サイドメニュー"])
+        tap(button(app, starting: "メニュー・顧客"))
+        tap(app.buttons["メニュー管理"])
+        tap(app.buttons["割引管理"])
+        tap(app.buttons["閉じる"])
+        tap(app.buttons["サイドメニュー"])
+        tap(app.buttons["注文"])
         tap(button(app, starting: "紅茶、"))
         tap(app.buttons["割引"])
         let discount = app.buttons["discount.d"]
