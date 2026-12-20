@@ -1,5 +1,6 @@
 import XCTest
 import UniformTypeIdentifiers
+import UIKit
 @testable import FieldCafeStaff
 
 final class MenuAndAgentTests: XCTestCase {
@@ -58,6 +59,24 @@ final class MenuAndAgentTests: XCTestCase {
         XCTAssertEqual(try MenuPhoto(image, type: .heic, use: .extraction).contentType, "image/heic")
         XCTAssertThrowsError(try MenuPhoto(image, type: .gif, use: .extraction))
         XCTAssertThrowsError(try MenuPhoto(image, type: .heic, use: .product))
+    }
+
+    @MainActor
+    func testPickedFilesKeepNamesAndContentsAndRejectNonImages() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("メニュー.png")
+        let bytes = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).pngData { _ in }
+        try bytes.write(to: url)
+        let attachment = try Attachment.read(url)
+        XCTAssertEqual(attachment.name, "メニュー.png")
+        XCTAssertEqual(attachment.contentType, "image/png")
+        XCTAssertEqual(attachment.bytes, bytes)
+        XCTAssertEqual(try MenuPhoto(file: url, use: .product).data, bytes)
+        XCTAssertEqual(try MenuPhoto(file: url, use: .extraction).contentType, "image/png")
+        try Data("画像ではありません".utf8).write(to: url, options: .atomic)
+        XCTAssertThrowsError(try MenuPhoto(file: url, use: .product))
     }
 
     func testPhotoBatchChecksEverySelectionBeforeSavingAndSkipsCompletedRows() throws {
@@ -178,6 +197,15 @@ final class MenuAndAgentTests: XCTestCase {
         XCTAssertTrue(request.task.contains("read_with_field_read_attachment"))
         XCTAssertTrue(request.task.contains("pass_by_attachmentId"))
         XCTAssertEqual(request.attachments.first?.data, uploads[0].1.bytes)
+    }
+
+    func testPreviousPDFIsReadableEvenWithAGenericContentType() throws {
+        let pdf = AgentFile(id: "file1", name: "メニュー.PDF", content_type: "application/octet-stream", size: 1024)
+        let next = try AgentRequest(text: "続けて価格も教えて", previous: [pdf], uploads: [])
+        XCTAssertEqual(next.files.map(\.id), [pdf.id])
+        XCTAssertTrue(next.attachments.isEmpty)
+        XCTAssertTrue(next.task.contains("read_with_field_read_attachment"))
+        XCTAssertFalse(next.task.contains("attached_inline"))
     }
 
     func testCallbackOnlyAcceptsOneCodeWithMatchingStateAndRedirect() throws {

@@ -66,7 +66,7 @@ final class AgentReplyTests: XCTestCase {
 
     @MainActor
     func testOperationsUseFinalLabelsAndKeepFailedAndInterruptedCounts() async throws {
-        let session = StaffSession()
+        let session = StaffSession(keychain: Keychain(service: "tests." + UUID().uuidString))
         let tenant = Tenant(id: "test", name: "テスト", platformId: nil)
         let chat = AgentChat(client: CafeClient(session: session, tenant: tenant))
         let stream = [
