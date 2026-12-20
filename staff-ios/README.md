@@ -1,6 +1,6 @@
 # Field Cafe Staff（SwiftUI）
 
-iPhone と iPad の店頭用アプリです。注文入力・注文ボード・注文履歴を起点に、左上のメニューからメニュー管理と顧客一覧に切り替えられます。両方の分野から Field Agent を開けます。
+iPhone と iPad の店頭用アプリです。注文入力・注文ボード・注文履歴を起点に、左上のメニューからメニュー管理と顧客一覧に切り替えられます。両方の分野から Field Agent を開けます。注文入力・会計の流れは[スタッフアプリの操作ガイド](../docs/src/userguide/mobile/staff-app.md)で確認できます。
 
 ## 開発とテスト
 
@@ -14,7 +14,7 @@ xcodebuild test -project FieldCafeStaff.xcodeproj -scheme FieldCafeStaff \
   -destination 'platform=iOS Simulator,name=iPhone 17' -parallel-testing-enabled NO
 ```
 
-UI テストのローカル応答は Debug のシミュレータ専用です。テストのログイン情報とキャッシュは通常起動から分離しています。メニューの選択肢、注文確認、数量の訂正、提供、値引き、会計、履歴、顧客詳細を確認します。iPad では横幅 700 pt 以上で注文一覧が左に出ます。
+UI テストのローカル応答は Debug のシミュレータ専用です。テストのログイン情報とキャッシュは通常起動から分離しています。商品検索とキーボード、メニューの選択肢、注文確認、数量の訂正、提供、値引き、会計、履歴、顧客詳細を確認します。iPad では横幅 700 pt 以上で注文一覧が左に出ます。
 
 ## TestFlight
 
