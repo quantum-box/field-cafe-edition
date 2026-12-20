@@ -20,6 +20,12 @@ UI テストのローカル応答は Debug のシミュレータ専用です。�
 
 通信が遅い場合の動作は、単体テストの OptimisticBoardTests と UI テストの testCanCheckAndUndoBeforeServerResponds で確認できます。UI テストは提供の書き込みだけを保留し、古い注文一覧が返る間もチェックを付けたり外したりできることを確認します。
 
+## SwiftUI の画面例
+
+[スタッフアプリの操作ガイド](../docs/src/userguide/mobile/staff-app.md) と [Storybook のストーリー](../desktop/src/StaffApp.stories.tsx) では、同じシミュレータ画像を使用します。`desktop` で `npm ci`、`npm run storybook` を実行すると、[スタッフアプリの画面例](http://127.0.0.1:6006/?path=/story/staff-ios--menu) を開けます。
+
+画面を更新するときは `xcodebuild test` に `-resultBundlePath` を付け、`xcrun xcresulttool export attachments` で [StaffUITests](FieldCafeStaffUITests/StaffUITests.swift) の添付画像を取り出します。会社名や注文がテスト用のデータであることを確かめてから、[共通の画像](../docs/src/userguide/mobile/images/swiftui/) を更新します。卓上 QR の追加注文は iPad のテストで撮影します。
+
 ## TestFlight
 
 [Mobile TestFlight](../.github/workflows/mobile-testflight.yml) を引き続き使います。PR ではテストだけを実行します。main でのアプリや共有辞書の更新、`v*` タグ、手動実行では、テスト後に Release アーカイブを既存の `com.quantumbox.fieldcafe.staff` にアップロードします。バージョンは `0.3.<実行番号>`、ビルド番号はワークフローの実行番号です。
