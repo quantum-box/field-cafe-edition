@@ -426,8 +426,6 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
         <div className="reception-step-body">
           {currentStep === 0 && (
             <div className="rc-course-options">
-              <ChoiceSelect label={t('利用履歴', 'Visit history')} value={returningVisit ? 'returning' : 'first'} onChange={value => setReturningVisit(value === 'returning')}
-                options={[{ value: 'first', label: t('初めて利用する', 'First visit') }, { value: 'returning', label: t('以前利用したことがある', 'I have visited before') }]} />
               {form.courses.map((option) => (
                 <label
                   key={option.dogCount}
@@ -451,7 +449,6 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
 
           {currentStep === 1 && returningVisit && (
             <div className="rc-fields">
-              {certificatePrefill}
               <ChoiceSelect label={t('検索に使う情報', 'Search field')} value={returnLookupBy} options={lookupOptions.map(option => ({ ...option }))}
                 onChange={value => {
                   const option = lookupOptions.find(choice => choice.value === value)
@@ -465,11 +462,16 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
                   maxLength={returnLookupBy === 'email' ? 254 : returnLookupBy === 'nameKana' ? 100 : 20}
                   value={returnLookupValue} onChange={event => updateOwner(returnLookupBy, event.target.value)} />
               </label>
+              {certificatePrefill}
             </div>
           )}
 
           {currentStep === 1 && !returningVisit && (
             <div className="rc-fields">
+              <label className="rc-field">
+                <span>{t('電話番号', 'Phone number')} <b>{t('必須', 'Required')}</b></span>
+                <input type="tel" inputMode="tel" autoComplete="tel" value={owner.phone} onChange={(event) => updateOwner('phone', event.target.value)} placeholder={phonePlaceholder(locale)} />
+              </label>
               {certificatePrefill}
               <label className="rc-field">
                 <span>{t('お名前', 'Name')} <b>{t('必須', 'Required')}</b></span>
@@ -488,10 +490,6 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
                   {!boxes.nameKana.required && <small>{t('店舗でお伺いする場合があります。', 'Staff may ask for this at check-in.')}</small>}
                 </label>
               )}
-              <label className="rc-field">
-                <span>{t('電話番号', 'Phone number')} <b>{t('必須', 'Required')}</b></span>
-                <input type="tel" inputMode="tel" autoComplete="tel" value={owner.phone} onChange={(event) => updateOwner('phone', event.target.value)} placeholder={phonePlaceholder(locale)} />
-              </label>
               {boxes.email.shown && (
                 <label className="rc-field">
                   <span>{receptionFieldLabel(boxes.email.label, locale)} <RequiredMark box={boxes.email} locale={locale} /></span>
@@ -534,6 +532,15 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
               )}
             </div>
           )}
+
+          {currentStep === 1 && <button type="button" className="button button-secondary"
+            onClick={() => {
+              setReturningVisit(!returningVisit)
+              setReturnLookupBy('phone')
+              setStepError(null)
+            }}>
+            {returningVisit ? t('お客さま情報の入力に戻る', 'Enter my details') : t('登録情報を店頭で確認してもらう', 'Ask staff to look up my details at check-in')}
+          </button>}
 
           {currentStep === 2 && (
             <div className="rc-dogs">
