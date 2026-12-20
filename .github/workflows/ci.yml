@@ -19,10 +19,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# 公開リポジトリの CI は GitHub ホストランナーで実行する。
 jobs:
   rust:
     name: Rust API
-    runs-on: tachyoncloud
+    runs-on: ubuntu-24.04
     services:
       mysql:
         image: mysql:8.4
@@ -61,7 +62,7 @@ jobs:
 
   frontend:
     name: Frontends / Cloudflare Worker
-    runs-on: tachyoncloud
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: desktop
@@ -118,7 +119,7 @@ jobs:
     name: Rust ordering BFF / Durable Objects
     # 重い（worker-build の install と workerd での実行）ので PR では回さず、main への push だけで回す。
     if: github.event_name == 'push'
-    runs-on: tachyoncloud
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.95.0
