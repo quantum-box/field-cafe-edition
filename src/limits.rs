@@ -67,7 +67,7 @@ pub fn normalize_phone(input: &str) -> Option<String> {
         .all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '-' | '(' | ')'))
         && digits.starts_with('0')
         && LIMITS.phone_digits.contains(count))
-    .then_some(value)
+    .then_some(digits)
 }
 
 #[cfg(test)]
@@ -78,7 +78,7 @@ mod tests {
     fn keeps_japanese_numbers_as_dialed_in_japan() {
         assert_eq!(
             normalize_phone(" 090-1234-5678 ").as_deref(),
-            Some("090-1234-5678")
+            Some("09012345678")
         );
         assert_eq!(
             normalize_phone("０９０１２３４５６７８").as_deref(),

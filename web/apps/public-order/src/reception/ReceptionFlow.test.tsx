@@ -82,7 +82,7 @@ describe('automatic certificate prefill', () => {
       fireEvent.change(input, { target: { files: [new File(['fixture'], 'certificate.jpg', { type: 'image/jpeg' })] } })
     })
 
-    expect(screen.getByRole('textbox', { name: /^電話番号/ })).toHaveValue('090-1234-5678')
+    expect(screen.getByRole('textbox', { name: /^電話番号/ })).toHaveValue('09012345678')
     expect(screen.getByRole('textbox', { name: /^ふりがな/ })).toHaveValue('カソウ ハナコ')
     expect(screen.getByRole('textbox', { name: /^郵便番号/ })).toHaveValue('150-0041')
     expect(screen.getByRole('textbox', { name: /^都道府県/ })).toHaveValue('東京都')

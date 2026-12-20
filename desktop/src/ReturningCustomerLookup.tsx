@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { compactDomesticPhone } from '../../shared/international-contact'
 import { PHONE_LOOKUP_DELAY_MS, phoneForLookup } from './receptionForm'
 import { fetchReceptionForm, lookupReceptionCustomer, type Limits, type MembershipMatch, type ReturningCustomer } from './api'
 import { useReceptionNames } from './useReceptionNames'
@@ -30,7 +31,7 @@ export function ReceptionPhoneSearch({ onSelect }: { onSelect: (customer: Return
   return <section className="record-panel reception-phone-search" aria-label="電話番号で受付">
     <div className="reception-phone-row">
       {!manual && <label>電話番号
-        <input type="tel" autoComplete="off" placeholder="090-1234-5678" value={phone} onChange={event => setPhone(event.target.value)} />
+        <input type="tel" autoComplete="off" placeholder="09012345678" value={phone} onChange={event => setPhone(compactDomesticPhone(event.target.value))} />
       </label>}
       <button type="button" className="back-button" onClick={() => setManual(!manual)}>
         {manual ? '電話番号で受付に戻る' : 'ほかの方法で検索'}

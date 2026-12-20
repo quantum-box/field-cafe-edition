@@ -5,7 +5,7 @@ import {
   keepDogLabel, receptionAmount, receptionCourse, receptionDogCount, receptionFieldLabel, receptionRule, receptionTranslator,
   type ReceptionLocale,
 } from '../../../../../shared/reception-language'
-import { addressLines, addressPlaceholder, countryOptions, HOME_COUNTRY, phonePlaceholder } from '../../../../../shared/international-contact'
+import { addressLines, addressPlaceholder, compactDomesticPhone, countryOptions, HOME_COUNTRY, phonePlaceholder } from '../../../../../shared/international-contact'
 import { CertificatePrefill } from './CertificatePrefill'
 import type { CertificateDetails } from './certificate-details'
 import { mergePostalAddress, type PostalAddressMatch } from '../../../../../shared/postal-address'
@@ -235,7 +235,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
   }
 
   const updateOwner = (field: keyof OwnerForm, value: string) => {
-    setDraft(current => ({ ...current, owner: { ...current.owner, [field]: value } }))
+    setDraft(current => ({ ...current, owner: { ...current.owner, [field]: field === 'phone' ? compactDomesticPhone(value) : value } }))
   }
 
   const updateDog = <Field extends keyof DogForm>(index: number, field: Field, value: DogForm[Field]) => {

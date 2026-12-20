@@ -10,7 +10,7 @@
  */
 import { LEGACY_BOXES, type DogInput, type DogSex, type GuestBox, type GuestBoxes, type Limits, type OwnerInput } from './contract'
 import { receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../../../../shared/reception-language'
-import { checkPhone, hasAddressInput, HOME_COUNTRY, toAddressInput, validateAddress } from '../../../../../shared/international-contact'
+import { checkPhone, compactDomesticPhone, hasAddressInput, HOME_COUNTRY, toAddressInput, validateAddress } from '../../../../../shared/international-contact'
 import { ageFromBirthDate, matchesCertificateName, validBirthDate } from '../../../../../shared/reception-prefill'
 import type { CertificateDetails } from './certificate-details'
 
@@ -102,7 +102,7 @@ export function prefillFromCertificate(
   if (ownerMatches && boxes.nameKana.shown && !owner.nameKana.trim() && details.ownerNameKana) {
     prefill.owner.nameKana = details.ownerNameKana
   }
-  if (ownerMatches && !owner.phone.trim() && details.ownerPhone) prefill.owner.phone = details.ownerPhone
+  if (ownerMatches && !owner.phone.trim() && details.ownerPhone) prefill.owner.phone = compactDomesticPhone(details.ownerPhone)
   // The certificate's address is Japanese. A partly typed address is the guest's own.
   if (ownerMatches && boxes.address.shown && (owner.country || HOME_COUNTRY) === HOME_COUNTRY && !hasAddress(owner) && details.ownerAddress) {
     Object.assign(prefill.owner, details.ownerAddress)

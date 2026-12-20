@@ -5,7 +5,7 @@ const LIMITS = { phoneDigits: { min: 10, max: 11 }, internationalPhoneDigits: { 
 
 describe('phone numbers from Japan and abroad', () => {
   it('keeps a Japanese number the way it is dialed in Japan, whichever way it was written', () => {
-    expect(checkPhone('090-1234-5678', LIMITS, 'ja')).toEqual({ ok: true, phone: '090-1234-5678' })
+    expect(checkPhone('090-1234-5678', LIMITS, 'ja')).toEqual({ ok: true, phone: '09012345678' })
     expect(checkPhone('+81 90-1234-5678', LIMITS, 'ja')).toEqual({ ok: true, phone: '09012345678' })
     expect(checkPhone('+81 (0)3 1234 5678', LIMITS, 'ja')).toEqual({ ok: true, phone: '0312345678' })
   })

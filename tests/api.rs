@@ -1147,7 +1147,7 @@ async fn registers_the_guest_in_the_field_customer_ledger() {
     assert_eq!(customers.len(), 1, "Field に1件だけ登録される");
     assert_eq!(customers[0]["name"], "山田 花子");
     assert_eq!(customers[0]["name_kana"], "ヤマダ ハナコ");
-    assert_eq!(customers[0]["phone"], "090-1111-0002");
+    assert_eq!(customers[0]["phone"], "09011110002");
     assert_eq!(customers[0]["email"], "hanako@example.com");
     // 受付が持つのは Field の顧客 ID だけで、台帳の複製ではない。
     assert_eq!(body["customer"]["customerId"], customers[0]["id"]);
@@ -1177,7 +1177,7 @@ async fn stores_the_reception_so_it_can_be_read_back() {
     assert_eq!(listed["receptionId"], created["receptionId"]);
     assert_eq!(listed["receptionNumber"], "RCP-0001");
     assert_eq!(listed["totalAmount"], 2_600);
-    assert_eq!(listed["customer"]["phone"], "090-3333-0001");
+    assert_eq!(listed["customer"]["phone"], "09033330001");
     assert_eq!(listed["dogs"].as_array().unwrap().len(), 2);
     assert_eq!(listed["dogs"][0]["breed"], "トイプードル");
     assert_eq!(
@@ -1926,7 +1926,7 @@ async fn rejects_incomplete_owner_details_in_japanese() {
         (
             "phone",
             json!("0120"),
-            "電話番号は市外局番からの10桁または11桁を、数字とハイフンで入力してください。海外の番号は「+」と国番号から入力してください。",
+            "電話番号は市外局番からの10桁または11桁の数字で入力してください（ハイフン可）。海外の番号は「+」と国番号から入力してください。",
         ),
         (
             "email",
@@ -2330,7 +2330,7 @@ async fn entering_the_code_at_the_terminal_completes_the_reception() {
     assert_eq!(status, StatusCode::OK, "{preview}");
     assert_eq!(preview["status"], "pending");
     assert_eq!(preview["owner"]["name"], "山田 花子");
-    assert_eq!(preview["owner"]["phone"], "090-7000-0002");
+    assert_eq!(preview["owner"]["phone"], "09070000002");
     assert_eq!(preview["owner"]["address"]["postalCode"], "1000001");
     assert_eq!(preview["owner"]["address"]["address2"], "テスト101");
     assert_eq!(preview["dogs"][0]["name"], "モカ0");
