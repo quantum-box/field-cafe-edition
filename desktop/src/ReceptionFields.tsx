@@ -31,6 +31,21 @@ export function CustomFields({ definitions, entity, values = {}, onChange, local
   })}</>
 }
 
+export function OwnerPhone({ form, phone, onChange, children, locale }: {
+  form: ReceptionForm; phone: string; onChange: (value: string) => void; children?: ReactNode; locale: ReceptionLocale
+}) {
+  const setting = fieldSetting(form, 'customer_phone', '電話番号', true)
+  if (!setting.enabled) return null
+  const t = receptionTranslator(locale)
+  return <div className="phone-lookup">
+    <label className="field">
+      <span>{receptionFieldLabel(setting.label, locale)} {setting.required && <b>{t('必須', 'Required')}</b>}</span>
+      <input type="tel" autoComplete="off" value={phone} placeholder={phonePlaceholder(locale)} onChange={event => onChange(event.target.value)} />
+    </label>
+    {children}
+  </div>
+}
+
 export function OwnerFields({ form, owner, onChange, addressAssist, locale = 'ja' }: { form: ReceptionForm; owner: ReceptionOwnerInput; addressAssist?: ReactNode; locale?: ReceptionLocale; onChange: (owner: ReceptionOwnerInput) => void }) {
   const t = receptionTranslator(locale)
   const address = fieldSetting(form, 'customer_address', '住所')
@@ -40,19 +55,19 @@ export function OwnerFields({ form, owner, onChange, addressAssist, locale = 'ja
     <label className="field"><span>{t('お名前', 'Name')} <b>{t('必須', 'Required')}</b></span><input autoComplete="name" value={owner.name} onChange={(e) => onChange({ ...owner, name: e.target.value })} placeholder={t('山田 花子', 'Jane Smith')} /></label>
     {([
       ['nameKana', 'customer_name_kana', 'ふりがな', 'text', true],
-      ['phone', 'customer_phone', '電話番号', 'tel', true],
       ['email', 'customer_email', 'メール', 'email', false],
       ['birthDate', 'customer_birth_date', '生年月日', 'date', false],
       ['sex', 'customer_sex', '性別', 'text', false],
     ] as const).map(([key, fieldKey, label, type, required]) => {
       if (!form.receptionFields && (key === 'birthDate' || key === 'sex')) return null
       const setting = fieldSetting(form, fieldKey, label, required)
-      return setting.enabled && <label className="field" key={key}><span>{receptionFieldLabel(setting.label, locale)} {setting.required && <b>{t('必須', 'Required')}</b>}</span>
+      if (!setting.enabled) return null
+      return <label className="field" key={key}><span>{receptionFieldLabel(setting.label, locale)} {setting.required && <b>{t('必須', 'Required')}</b>}</span>
         {key === 'birthDate' ? <DatePicker locale={locale} label={receptionFieldLabel(setting.label, locale)} value={owner.birthDate ?? ''} onChange={(value) => onChange({ ...owner, birthDate: value })} />
           : key === 'sex' ? <ChoiceSelect label={receptionFieldLabel(setting.label, locale)} value={owner.sex ?? ''} onChange={(value) => onChange({ ...owner, sex: value })}
             // 選択式になる前に登録された表記は、選び直すまでそのまま残す。
             options={[{ value: '', label: t('未選択', 'Select') }, ...[...new Set([...OWNER_SEX_OPTIONS, ...(owner.sex ? [owner.sex] : [])])].map((option) => ({ value: option, label: receptionFieldLabel(option, locale) }))]} />
-          : <input type={type} value={owner[key] ?? ''} placeholder={key === 'phone' ? phonePlaceholder(locale) : undefined} onChange={(e) => onChange({ ...owner, [key]: e.target.value })} />}
+          : <input type={type} value={owner[key] ?? ''} onChange={(e) => onChange({ ...owner, [key]: e.target.value })} />}
       </label>
     })}
     {address.enabled && <>

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { emptyDog, receptionFormFor, validateDog, validateOwner, toDogInput, toOwnerInput, type DogForm } from './receptionForm'
+import { mergeCertificateAddress, emptyDog, receptionFormFor, validateDog, validateOwner, toDogInput, toOwnerInput, type DogForm } from './receptionForm'
 import type { Limits, ReceptionForm, ReceptionOwnerInput } from './api'
 
 const limits: Limits = { dogAgeYears: { min: 0, max: 30 }, phoneDigits: { min: 10, max: 11 } }
@@ -115,4 +115,15 @@ test('applies the guest-only requirements to guests but not to staff entry', () 
   expect(validateOwner({ ...filled, birthDate: '1990-01-01' }, limits, receptionFormFor(form, false))).toBeNull()
   // スタッフ用の必須は、スタッフの入力でもそのまま当てる。
   expect(validateOwner({ ...filled, email: '' }, limits, receptionFormFor(form, true))).toBe('メールを入力してください。')
+})
+
+test('merges only compatible Japanese address fields from the certificate', () => {
+  const scanned = { postalCode: '150-0041', state: '東京都', city: '渋谷区', address1: '神南1-2-3' }
+  const partial = { country: 'JP', postalCode: '1500041', state: '', city: '', address1: '', address2: 'マンション101' }
+  expect(mergeCertificateAddress(partial, scanned)).toEqual({
+    ...scanned, postalCode: partial.postalCode, country: 'JP', address2: partial.address2,
+  })
+  expect(mergeCertificateAddress({ ...partial, country: 'US' }, scanned)).toBeUndefined()
+  expect(mergeCertificateAddress({ ...partial, city: '千代田区' }, scanned)).toBeUndefined()
+  expect(mergeCertificateAddress({ ...partial, postalCode: '1000001' }, scanned)).toBeUndefined()
 })

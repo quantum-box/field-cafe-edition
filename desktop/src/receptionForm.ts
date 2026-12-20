@@ -1,6 +1,6 @@
 import { receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../shared/reception-language'
 import { validDate } from '../../shared/reception-prefill'
-import { checkPhone, hasAddressInput, toAddressInput, validateAddress } from '../../shared/international-contact'
+import { HOME_COUNTRY, checkPhone, hasAddressInput, toAddressInput, validateAddress } from '../../shared/international-contact'
 export { ageFromBirthDate, matchesCertificateName } from '../../shared/reception-prefill'
 /**
  * セルフ受付の入力状態と検証。
@@ -9,7 +9,18 @@ export { ageFromBirthDate, matchesCertificateName } from '../../shared/reception
  * `GET /v1/reception-form` の `limits` から受け取り、画面側では持たない。
  */
 
-import type { CustomFieldDefinition, DogSex, Limits, ReceptionDogInput, ReceptionOwnerInput, ReceptionForm, CustomValues } from './api'
+import type { ReceptionAddress, CustomFieldDefinition, DogSex, Limits, ReceptionDogInput, ReceptionOwnerInput, ReceptionForm, CustomValues } from './api'
+
+export const PHONE_LOOKUP_DELAY_MS = 350
+
+export function phoneForLookup(input: string, limits: Limits, editing = true) {
+  const result = checkPhone(input, limits, 'ja')
+  if (!result.ok) return ''
+  // 携帯・IP電話は、固定電話の桁数に達した時点ではまだ入力途中。
+  const digits = result.phone.replace(/\D/gu, '')
+  if (editing && /^0[5789]0/u.test(digits) && digits.length < limits.phoneDigits.max) return ''
+  return result.phone
+}
 
 export interface DogForm {
   birthDate?: string
@@ -20,6 +31,29 @@ export interface DogForm {
   /** 未入力と 0歳 を区別するため、入力欄の値をそのまま保持する。 */
   ageYears: string
   sex: DogSex | ''
+}
+
+/** Preserve entered fields. Do not combine two conflicting addresses. */
+export function mergeCertificateAddress(current?: ReceptionAddress, scanned?: ReceptionAddress): ReceptionAddress | undefined {
+  if (!scanned || (current?.country && current.country !== HOME_COUNTRY)) return
+  const result = { postalCode: '', state: '', city: '', address1: '', address2: '', ...current }
+  const normalize = (key: string, text: string) => {
+    const compact = text.normalize('NFKC').replace(/\s/gu, '')
+    return key === 'postalCode' ? compact.replace('-', '') : compact
+  }
+  let changed = false
+  for (const key of ['postalCode', 'state', 'city', 'address1', 'address2'] as const) {
+    const value = scanned[key]?.trim()
+    if (!value) continue
+    const entered = result[key]?.trim()
+    if (entered) {
+      if (normalize(key, entered) !== normalize(key, value)) return
+      continue
+    }
+    result[key] = value
+    changed = true
+  }
+  return changed ? result : undefined
 }
 
 export const EMPTY_OWNER: ReceptionOwnerInput = {

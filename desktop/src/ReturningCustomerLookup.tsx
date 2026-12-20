@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
-import { lookupReceptionCustomer, type MembershipMatch, type ReturningCustomer } from './api'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { PHONE_LOOKUP_DELAY_MS, phoneForLookup } from './receptionForm'
+import { fetchReceptionForm, lookupReceptionCustomer, type Limits, type MembershipMatch, type ReturningCustomer } from './api'
+import { useReceptionNames } from './useReceptionNames'
 import { ChoiceSelect } from './ChoiceSelect'
 import { formatDateTime } from './format'
 
@@ -11,8 +13,43 @@ const METHODS = [
   { value: 'memberNumber', label: '会員番号で会員照合' },
 ] as const
 
-export default function ReturningCustomerLookup({ onSelect, initialContact = '', initialNameKana = '' }: {
+export function ReceptionPhoneSearch({ onSelect }: { onSelect: (customer: ReturningCustomer) => void }) {
+  const [phone, setPhone] = useState('')
+  const [limits, setLimits] = useState<Limits>()
+  const [unavailable, setUnavailable] = useState(false)
+  const [manual, setManual] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetchReceptionForm(controller.signal).then(form => {
+      if (!controller.signal.aborted) setLimits(form.limits)
+    }).catch(() => { if (!controller.signal.aborted) setUnavailable(true) })
+    return () => controller.abort()
+  }, [])
+  const number = limits && !manual ? phoneForLookup(phone, limits) : ''
+  const { names, error, retry } = useReceptionNames(number)
+  return <section className="record-panel reception-phone-search" aria-label="電話番号で受付">
+    <div className="reception-phone-row">
+      {!manual && <label>電話番号
+        <input type="tel" autoComplete="off" placeholder="090-1234-5678" value={phone} onChange={event => setPhone(event.target.value)} />
+      </label>}
+      <button type="button" className="back-button" onClick={() => setManual(!manual)}>
+        {manual ? '電話番号で受付に戻る' : 'ほかの方法で検索'}
+      </button>
+    </div>
+    {manual ? <ReturningCustomerLookup limits={limits} onSelect={onSelect} /> : <>
+      {unavailable && <p role="alert">電話番号の自動照合が使えません。「ほかの方法で検索」をお使いください。</p>}
+      {error && <p role="alert">電話番号を確認できませんでした。<button type="button" className="back-button" onClick={retry}>再試行</button></p>}
+      {names.length > 0 && <div className="reception-phone-names" aria-live="polite">
+        {names.map(({ customerId, name }) => <button type="button" className="refresh-button" key={customerId}
+          onClick={() => onSelect({ customerId, owner: { name, nameKana: '', phone: number }, dogs: [], lastVisitedAt: null })}>{name}</button>)}
+      </div>}
+    </>}
+  </section>
+}
+
+export default function ReturningCustomerLookup({ onSelect, initialContact = '', initialNameKana = '', limits }: {
   onSelect: (customer: ReturningCustomer) => void
+  limits?: Limits
   initialContact?: string
   initialNameKana?: string
 }) {
@@ -24,7 +61,17 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '',
   const [results, setResults] = useState<ReturningCustomer[] | null>(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+  const [fetchedLimits, setPhoneLimits] = useState<Limits>()
+  const phoneLimits = limits ?? fetchedLimits
   const activeRequest = useRef<AbortController | null>(null)
+  useEffect(() => {
+    if (limits) return
+    const controller = new AbortController()
+    void fetchReceptionForm(controller.signal).then(form => {
+      if (!controller.signal.aborted) setPhoneLimits(form.limits)
+    }).catch(() => { /* 桁数を取得できない場合も手動検索は使える。 */ })
+    return () => controller.abort()
+  }, [limits])
   useEffect(() => () => activeRequest.current?.abort(), [])
 
   const kanaLookup = method === 'nameKana'
@@ -40,12 +87,13 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '',
   const canSearch = !pending && Boolean(primary.value.trim() && (!isMemberMatch || verification.trim()))
   const resetResults = () => {
     activeRequest.current?.abort()
+    activeRequest.current = null
     setResults(null)
     setError('')
     setPending(false)
   }
 
-  const search = async () => {
+  const search = async (phone?: string) => {
     if (!canSearch) return
     activeRequest.current?.abort()
     const controller = new AbortController()
@@ -55,7 +103,7 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '',
     setPending(true)
     try {
       const customers = await lookupReceptionCustomer(dogLookup ? { dogName: dogName.trim() } : kanaLookup ? { nameKana: nameKana.trim() } : {
-        contact: contact.trim(),
+        contact: phone ?? contact.trim(),
         ...(isMemberMatch ? { membership: { by: method, value: verification.trim() } } : {}),
       }, controller.signal)
       if (!controller.signal.aborted) setResults(customers)
@@ -66,9 +114,21 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '',
     }
   }
 
+  const suggest = useEffectEvent((number: string) => {
+    // 「検索する」で先に検索済みの入力は再送しない。
+    if (!activeRequest.current) void search(number)
+  })
+  useEffect(() => {
+    if (method !== 'contact' || !phoneLimits || !contact.trim()) return
+    const phone = phoneForLookup(contact, phoneLimits)
+    if (!phone) return
+    const timer = window.setTimeout(() => suggest(phone), PHONE_LOOKUP_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [method, contact, phoneLimits])
+
   return <section className="record-panel" aria-labelledby="returning-customer-title">
-    <h2 id="returning-customer-title">再来店のお客さま</h2>
-    <div className="returning-customer-form" role="search" aria-label="再来店のお客さまを検索" onKeyDown={event => {
+    <h2 id="returning-customer-title">お客さまを検索</h2>
+    <div className="returning-customer-form" role="search" aria-label="お客さまを検索" onKeyDown={event => {
       if (event.target instanceof HTMLInputElement && event.key === 'Enter' && !event.nativeEvent.isComposing) {
         event.preventDefault()
         if (event.metaKey) void search()
@@ -102,7 +162,7 @@ export default function ReturningCustomerLookup({ onSelect, initialContact = '',
     <p id="returning-customer-help">{isMemberMatch
       ? `登録した連絡先と${verificationLabel}を入力してください。`
       : dogLookup ? '登録した愛犬の名前をすべて入力してください。'
-        : kanaLookup ? '登録したお名前のフリガナをすべて入力してください。' : '登録した連絡先をすべて入力してください。'}</p>
+        : kanaLookup ? '登録したお名前のフリガナをすべて入力してください。' : '電話番号を入力すると候補が表示されます。メールアドレスは「検索する」を押してください。'}</p>
     {error && <p role="alert" className="staff-error">{error}</p>}
     <div role="status">
       {pending && (isMemberMatch ? '会員情報を照合しています…' : 'お客さまを検索しています…')}

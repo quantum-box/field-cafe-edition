@@ -34,7 +34,7 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-export const Entry: Story = { name: '初回・再来店の入口' }
+export const Entry: Story = { name: '受付の入口' }
 
 export const CertificateFirst: Story = {
   name: '混合ワクチンの接種証明書を先に読み取る',
@@ -99,9 +99,9 @@ export const CertificateDogDetails: Story = {
 export const ReturningGuest: Story = {
   name: '再来店のお客さま情報',
   play: async ({ canvas, userEvent }) => {
-    await userEvent.click(canvas.getByRole('radio', { name: '以前利用したことがある' }))
     await userEvent.click(canvas.getByText('愛犬 1頭', { exact: true }))
     await userEvent.click(canvas.getByRole('button', { name: /次へ進む/ }))
+    await userEvent.click(canvas.getByRole('button', { name: '登録情報を店頭で確認してもらう' }))
     await expect(canvas.getByText(/前回登録した情報を1つ/)).toBeVisible()
     await userEvent.click(canvas.getByRole('radio', { name: 'メールアドレス' }))
     await expect(canvas.getByRole('textbox', { name: 'メールアドレス' })).toBeVisible()

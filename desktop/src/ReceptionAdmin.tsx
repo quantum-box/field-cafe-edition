@@ -4,7 +4,7 @@ import { formatDateTime, formatSex, formatYen } from './format'
 import MembershipSummary from './MembershipSummary'
 import MemberNumberReception from './MemberNumberReception'
 import Reception from './Reception'
-import ReturningCustomerLookup from './ReturningCustomerLookup'
+import { ReceptionPhoneSearch } from './ReturningCustomerLookup'
 import { credentialReview, readReceptionReviews, type CredentialReview, type ReviewedReception } from './receptionReview'
 
 function businessDate() {
@@ -137,7 +137,7 @@ export default function ReceptionAdmin() {
       <div><p className="section-code">Dog run / Reception</p><h1>ドッグラン受付確認</h1></div>
       <p>事前受付を確定し、Cafeで受付したお客さまの証明書を確認します。</p>
     </section>
-    <ReturningCustomerLookup onSelect={setReturningCustomer} />
+    <ReceptionPhoneSearch onSelect={setReturningCustomer} />
     <MemberNumberReception onDone={reload} />
     <section className="record-panel reception-admin-pending" aria-labelledby="pending-title">
       <h2 id="pending-title">事前受付の確認</h2>

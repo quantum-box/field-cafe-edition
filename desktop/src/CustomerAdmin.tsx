@@ -160,7 +160,7 @@ export default function CustomerAdmin() {
 
   if (confirmingCode) return <>
     <button type="button" className="back-button" onClick={() => { setConfirmingCode(null); refresh() }}>顧客管理へ戻る</button>
-    <Reception initialCode={confirmingCode} onCancel={() => { setConfirmingCode(null); refresh() }} />
+    <Reception staff initialCode={confirmingCode} onCancel={() => { setConfirmingCode(null); refresh() }} />
   </>
 
   return (

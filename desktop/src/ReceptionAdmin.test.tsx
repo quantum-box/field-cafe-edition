@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import ReceptionAdmin from './ReceptionAdmin'
 import { selectStore } from './auth/session'
@@ -7,18 +7,18 @@ import { CUSTOMER, defaultRoutes, json, mockApi, PRE_RECEPTION, RECEPTION } from
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); selectStore(null); window.localStorage.clear() })
 
-test('looks up a returning guest in the staff reception and uses only the selected registration', async () => {
+test('suggests a returning guest as soon as the phone is entered and uses only the selected registration', async () => {
   selectStore({ id: 'tn_test', name: 'テスト店舗' })
-  const owner = { name: CUSTOMER.name, nameKana: CUSTOMER.nameKana, phone: CUSTOMER.phone, email: CUSTOMER.email }
-  const customer = { customerId: CUSTOMER.customerId, owner, dogs: CUSTOMER.dogs, lastVisitedAt: CUSTOMER.lastVisitedAt }
+  const owner = { name: CUSTOMER.name, nameKana: '', phone: '09012345678' }
+  const customer = { customerId: CUSTOMER.customerId, name: CUSTOMER.name }
   let staged: unknown
   const routes = defaultRoutes()
-  routes.unshift([/\/v1\/receptions\/customer-lookup$/, (_url, init) => {
+  routes.unshift([/\/v1\/receptions\/customer-names$/, (_url, init) => {
     expect(init?.method).toBe('POST')
     expect(JSON.parse(String(init?.body))).toEqual({ contact: '09012345678' })
     return json([
       customer,
-      { ...customer, customerId: 'cus_other', owner: { ...owner, name: '山田 太郎' }, dogs: [] },
+      { customerId: 'cus_other', name: '山田 太郎' },
     ])
   }])
   routes.unshift([/\/v1\/pre-receptions$/, (_url, init) => {
@@ -28,20 +28,20 @@ test('looks up a returning guest in the staff reception and uses only the select
   }])
   mockApi(routes)
   render(<ReceptionAdmin />)
-  fireEvent.change(screen.getByLabelText('電話番号またはメールアドレス'), { target: { value: '09012345678' } })
-  fireEvent.click(screen.getByRole('button', { name: '検索する' }))
-  expect(await screen.findByText('愛犬 モカ')).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: '山田 太郎さまの情報で受付する' })).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('電話番号'), { target: { value: '09012345678' } })
+  expect(await screen.findByRole('button', { name: '山田 花子' }, { timeout: 3000 })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '山田 太郎' })).toBeInTheDocument()
   expect(staged).toBeUndefined()
 
-  fireEvent.click(screen.getByRole('button', { name: '山田 花子さまの情報で受付する' }))
+  fireEvent.click(screen.getByRole('button', { name: '山田 花子' }))
   await screen.findByRole('heading', { name: '利用コースを選ぶ' })
   const next = () => fireEvent.click(screen.getByRole('button', { name: /次へ進む/ }))
   fireEvent.click(screen.getByLabelText(/愛犬 1頭/))
   next()
   expect(screen.getByLabelText(/お名前 必須/)).toHaveValue(owner.name)
   expect(screen.getByLabelText(/電話番号 必須/)).toHaveValue(owner.phone)
-  expect(screen.getByLabelText('メール')).toHaveValue(owner.email)
+  expect(screen.getByLabelText('メール')).toHaveValue('')
+  fireEvent.change(screen.getByLabelText(/ふりがな/), { target: { value: CUSTOMER.nameKana } })
   next()
   fireEvent.change(screen.getByLabelText(/愛犬のお名前 必須/), { target: { value: 'モカ' } })
   fireEvent.change(screen.getByLabelText(/犬種 必須/), { target: { value: 'トイプードル' } })
@@ -52,11 +52,46 @@ test('looks up a returning guest in the staff reception and uses only the select
   next()
   fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
   await screen.findByRole('heading', { name: '受付票' })
-  expect(staged).toMatchObject({ owner, confirmedCustomerId: customer.customerId })
+  expect(staged).toMatchObject({ owner: { name: CUSTOMER.name, phone: owner.phone }, confirmedCustomerId: customer.customerId })
   expect(staged).not.toHaveProperty('planId')
   fireEvent.click(screen.getByRole('button', { name: '受付確認へ戻る' }))
-  expect(screen.getByLabelText('電話番号またはメールアドレス')).toHaveValue('')
+  expect(screen.getByLabelText('電話番号')).toHaveValue('')
   expect(screen.queryByText('愛犬 モカ')).not.toBeInTheDocument()
+})
+
+test('only suggests complete phone numbers and discards stale results when the contact changes', async () => {
+  const searches: string[] = []
+  let finish: (response: Response) => void = () => {}
+  mockApi([
+    [/\/v1\/receptions\/customer-names$/, (_url, init) => {
+      searches.push(JSON.parse(String(init?.body)).contact)
+      return new Promise<Response>(resolve => { finish = resolve })
+    }],
+    ...defaultRoutes(),
+  ])
+  render(<ReceptionAdmin />)
+  const contact = screen.getByLabelText('電話番号')
+  const type = (value: string) => fireEvent.change(contact, { target: { value } })
+  type('0901234567')
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 420)) })
+  expect(searches).toEqual([])
+  type('09012345678')
+  type('＋８１ ９０ ００００ ２４６８')
+  await waitFor(() => expect(searches).toEqual(['09000002468']), { timeout: 3000 })
+  type('0900000246')
+  await act(async () => {
+    finish(json([{ customerId: 'previous', owner: { name: '以前の候補' }, dogs: [] }]))
+    await new Promise(resolve => setTimeout(resolve, 420))
+  })
+  expect(screen.queryByText('以前の候補')).not.toBeInTheDocument()
+  expect(searches).toHaveLength(1)
+  type('09000002467')
+  await waitFor(() => expect(searches[1]).toBe('09000002467'))
+  await act(async () => finish(json([])))
+  expect(screen.queryByText(/見つかりません|再来店のお客さま/)).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '検索する' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'ほかの方法で検索' }))
+  expect(screen.getByLabelText('電話番号またはメールアドレス')).toBeInTheDocument()
 })
 
 test('opens a completed reception and loads its certificates for staff review', async () => {
