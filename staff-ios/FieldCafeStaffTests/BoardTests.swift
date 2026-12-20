@@ -130,13 +130,15 @@ final class BoardTests: XCTestCase {
     func testAmendmentValidatesVersionedLinesAndReusesRequestKey() throws {
         let current = counter()
         var edited = current.items
-        edited[0].quantity = 0
+        edited[0].quantity = 2
         let correction = try Amendment(counter: current, edited: edited, added: [])
         let first = try jsonObject(correction)
         let retry = try jsonObject(correction)
         XCTAssertEqual(first["requestKey"] as? String, retry["requestKey"] as? String)
         XCTAssertEqual(correction.expectedVersion, 5)
         XCTAssertThrowsError(try Amendment(counter: current, edited: [], added: []))
+        edited[0].quantity = 0
+        XCTAssertThrowsError(try Amendment(counter: current, edited: edited, added: []))
         XCTAssertThrowsError(try Amendment(counter: counter(status: "picked_up"), edited: edited, added: []))
         XCTAssertThrowsError(try Amendment(counter: counter(paid: true), edited: edited, added: []))
     }

@@ -258,9 +258,11 @@ struct AmendView: View {
                 let body = PlaceOrder(additions, store: counter.storeId?.nonBlank ?? order.storeId)
                 let next: Order = try await board.client.send("POST", "/v1/orders", body)
                 board.accept(next)
+            } else if cancelling {
+                try await board.client.cancelUnpaidOrder(order.id, original: counter)
             } else {
                 var body = try retry ?? Amendment(counter: counter, edited: lines, added: additions.lines)
-                if counter.registeredDiscount != nil && !cancelling && retry == nil {
+                if counter.registeredDiscount != nil && retry == nil {
                     error = nil
                     body.discountReview = try Amendment.Review(confirmed: preview)
                     if preview == nil {
@@ -276,7 +278,11 @@ struct AmendView: View {
             dismiss()
             await board.refreshAfterEdit(order.id)
         } catch {
-            if (counter.paid || retry != nil) && CafeError.uncertain(error) {
+            if cancelling && CafeError.uncertain(error) {
+                uncertainFollowUp = true
+                self.error = "取消結果を確認できません。閉じて注文履歴を確認してください。"
+                await board.refreshAfterEdit(order.id)
+            } else if (counter.paid || retry != nil) && CafeError.uncertain(error) {
                 uncertainFollowUp = counter.paid
                 self.error = counter.paid
                     ? "送信結果を確認できません。閉じて注文ボードで追加分を確認してください。"
