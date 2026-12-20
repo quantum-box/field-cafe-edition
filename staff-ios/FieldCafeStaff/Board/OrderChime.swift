@@ -1,10 +1,15 @@
 import AVFoundation
 
-@MainActor
-final class OrderChime {
+/// Keep session activation, tone generation and player access serialized
+/// away from the main actor. Publishing a new card must never wait on audio.
+actor OrderChime {
     private var player: AVAudioPlayer?
 
-    func play() {
+    nonisolated func play() {
+        Task { await playTone() }
+    }
+
+    private func playTone() {
         // 消音スイッチが入っていても鳴らす。ほかのアプリの音は止めない。
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, options: [.mixWithOthers])
