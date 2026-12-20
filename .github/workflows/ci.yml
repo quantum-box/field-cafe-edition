@@ -111,6 +111,10 @@ jobs:
         working-directory: web
         run: npm run typecheck
 
+      - name: Verify board notifications and tenant isolation
+        working-directory: web
+        run: node apps/public-order/scripts/board-integration.mjs
+
       - name: Verify Worker deployment bundle
         working-directory: web/apps/public-order
         run: npm exec wrangler deploy -- --dry-run

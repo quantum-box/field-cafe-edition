@@ -1,3 +1,4 @@
+import { signalBoard } from './boardEvents'
 import { accessToken, currentStore, signOut, type Store } from './auth/session'
 import { boardSettingsFrom, type BoardSettings, type BoardStage, type ItemGroup } from './boardStages'
 
@@ -325,6 +326,8 @@ async function request<T>(path: string, init?: RequestInit, includeStore = true,
     throw await apiError(response)
   }
   if (!response.ok) throw await apiError(response)
+  const authorization = headers.get('Authorization')
+  if (store && authorization && baseUrl === apiBaseUrl) signalBoard(path, init?.method, store.id, authorization)
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
 }

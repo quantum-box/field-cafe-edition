@@ -111,7 +111,7 @@ private struct SyncStatus: View {
             if board.syncingCount > 0 {
                 Text("注文 \(board.syncingCount) 件を同期中")
             } else {
-                Text("5 秒ごとに自動更新")
+                Text(board.live ? "リアルタイム更新中" : "5 秒ごとに自動更新")
                 if let updated = board.updated { Text("· \(Japan.clock(updated)) 更新").monospacedDigit() }
             }
         }.foregroundStyle(.secondary).font(.caption)

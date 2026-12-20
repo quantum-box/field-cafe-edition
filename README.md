@@ -40,6 +40,29 @@ Fieldの会員プラン販売は、この画面の来場コースとは別です
 CloudflareのWorker、domain、WAF/rate-limit、bindingは、このリポジトリから手作業で作成せず、
 `quantum-box/governance` のTerraformで管理します。
 
+## 注文ボードのリアルタイム更新
+
+お客様の「みんなで注文」は、従来どおり Rust Worker の `OrderGroup` が卓と来店ごとにカートと注文状態を同期します。
+スタッフの注文ボードは複数の卓とキオスクの注文を扱うため、同じ注文確定処理から
+スタッフ専用の `OrderBoard` にも変更を通知します。お客様の接続には他の卓の通知を送りません。
+
+管理画面・厨房モニター・SwiftUI スタッフアプリは、公開注文 Worker の
+`/api/order-staff/board/ticket` へ Bearer と `x-operator-id` を送ります。
+Worker はスタッフ API の `GET /v1/order-board` で権限を確認してから、30 秒間だけ使える
+使い切りチケットを発行します。端末はこれを WebSocket のサブプロトコルに指定して
+`/api/order-staff/board/events` に接続します。10 分で再認証します。
+
+- `tachyon.yml` の `ORDER_BOARDS` はテナントごとに 1 つの Durable Object を使います。
+  配信するのは接続完了・注文変更・設定変更の合図だけです。各端末は既存 API を読み直し、選択中の店舗で絞ります。
+- QR・キオスク注文は Field の注文確定応答に付く `x-order-board-key` を使います。
+  値は `field-order-board:v1:` にテナント ID を続けた文字列の SHA-256（小文字の 16 進表記）です。
+  スタッフ操作は端末が書き込み成功後に認証付きで変更を通知します。通知に失敗しても注文を再送しません。
+- 再接続時に一覧と設定を読み直します。古い端末からの変更や決済の反映も拾うため、
+  接続中も 5 秒ごとに注文を確認します。共有注文を無効にしたプレビュー環境では定期確認のみです。
+
+ビルド後に `node web/apps/public-order/scripts/board-integration.mjs` を実行すると、
+ローカルの Worker と SQLite、3 本の WebSocket で配信とテナント分離を確認できます。
+
 ## 必要なツール
 
 - Rust stable

@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' customprotocol: asset:; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:8080; img-src 'self' asset: http://asset.localhost data: blob: https://tachyon-field-api.txcloud.app https://*.r2.cloudflarestorage.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; object-src 'none'; base-uri 'self'"
+      "csp": "default-src 'self' customprotocol: asset:; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:8080 https://fieldcafe.txcloud.app wss://fieldcafe.txcloud.app; img-src 'self' asset: http://asset.localhost data: blob: https://tachyon-field-api.txcloud.app https://*.r2.cloudflarestorage.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; object-src 'none'; base-uri 'self'"
     }
   },
   "bundle": {

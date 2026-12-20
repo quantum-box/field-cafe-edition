@@ -1,7 +1,7 @@
 /**
  * How the counter's queue keeps up without re-reading everything.
  *
- * Field has no push channel for consumer orders, but it answers "what changed
+ * On a board notification or periodic check, Field answers "what changed
  * since this instant" (`updated_after`, tachyonfield#1139). The queue reads
  * the whole list once, then asks only for changes and folds them in here.
  */

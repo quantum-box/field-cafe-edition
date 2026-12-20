@@ -166,7 +166,11 @@ struct CafeClient {
     func send<T: Decodable>(_ method: String, _ path: String, _ body: some Encodable, query: [URLQueryItem] = []) async throws -> T {
         var request = try URLRequest(Service.cafe, path, method: method, query: query)
         try request.json(body)
-        return try await decode(data(request))
+        let result = try await data(request)
+        if let event = BoardEvent.mutation(method, path) {
+            Task { _ = try? await boardPost(event.rawValue) }
+        }
+        return try decode(result)
     }
 
     func delete(_ path: String) async throws {
