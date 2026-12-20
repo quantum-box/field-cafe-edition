@@ -133,6 +133,7 @@ struct AmendView: View {
     @State private var counter: Counter?
     @State private var lines: [Counter.Line] = []
     @State private var additions = OrderDraft()
+    @FocusState private var searchFocused: Bool
     @State private var table = ""
     @State private var choosing = false
     @State private var loading = false
@@ -182,7 +183,8 @@ struct AmendView: View {
             .task { await load() }
             .sheet(isPresented: $choosing) {
                 StaffNavigation {
-                    ProductPicker(draft: $additions, loading: $loading, onlyOrderable: true, onAdd: {})
+                    ProductPicker(draft: $additions, loading: $loading, searchFocused: $searchFocused,
+                                  onlyOrderable: true, onAdd: {})
                         .navigationTitle("メニューを追加").navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .confirmationAction) {
                             Button("完了") { choosing = false }.disabled(loading)

@@ -99,15 +99,21 @@ struct ValueRow: View {
 struct SearchField: View {
     @Binding var query: String
     let placeholder: String
+    @FocusState.Binding var focused: Bool
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField(placeholder, text: $query)
+                .focused($focused)
+                .onSubmit { focused = false }
                 .textInputAutocapitalization(.never).disableAutocorrection(true)
                 .submitLabel(.search)
             if !query.isEmpty {
-                Button { query = "" } label: {
+                Button {
+                    focused = false
+                    query = ""
+                } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }.accessibilityLabel("検索をクリア")
             }

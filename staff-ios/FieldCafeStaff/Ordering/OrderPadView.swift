@@ -4,6 +4,7 @@ struct OrderPadView: View {
     @EnvironmentObject private var pad: OrderPad
     @EnvironmentObject private var board: LiveBoard
     @EnvironmentObject private var catalog: Catalog
+    @FocusState private var searchFocused: Bool
     @State private var checking = false
     @State private var fetching = false
     @State private var recommended: [String] = []
@@ -15,7 +16,8 @@ struct OrderPadView: View {
                 Label(receipt, systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green).font(.subheadline).padding(.bottom, 8)
             }
-            ProductPicker(draft: $pad.draft, loading: $fetching, recommendations: recommended) {
+            ProductPicker(draft: $pad.draft, loading: $fetching, searchFocused: $searchFocused,
+                          recommendations: recommended) {
                 pad.receipt = nil
             }
             .disabled(pad.sending || pad.draft.awaitingConfirmation)
@@ -44,6 +46,7 @@ struct OrderPadView: View {
             }.layoutPriority(1)
             Spacer()
             Button {
+                searchFocused = false
                 pad.error = nil
                 checking = true
             } label: {
@@ -67,6 +70,7 @@ struct ProductPicker: View {
     @EnvironmentObject private var catalog: Catalog
     @Binding var draft: OrderDraft
     @Binding var loading: Bool
+    @FocusState.Binding var searchFocused: Bool
     var recommendations: [String] = []
     var onlyOrderable = false
     var onAdd: () -> Void
@@ -91,7 +95,7 @@ struct ProductPicker: View {
         let all = groupedMenu(items, key: \.category)
         let filtered = items.filter { ($0.category == category || category == nil) && $0.search.matches(search) }
         VStack(spacing: 0) {
-            SearchField(query: $search, placeholder: "商品名・カテゴリで検索")
+            SearchField(query: $search, placeholder: "商品名・カテゴリで検索", focused: $searchFocused)
                 .padding(.horizontal).padding(.vertical, 8)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -121,7 +125,11 @@ struct ProductPicker: View {
                             EmptyState(icon: items.isEmpty ? "menucard" : "magnifyingglass",
                                        title: items.isEmpty ? "注文できる商品がありません" : "該当する商品がありません")
                             if !items.isEmpty {
-                                Button("条件をクリア") { search = ""; category = nil }.buttonStyle(.bordered)
+                                Button("条件をクリア") {
+                                    searchFocused = false
+                                    search = ""
+                                    category = nil
+                                }.buttonStyle(.bordered)
                             }
                         }.listRowSeparator(.hidden)
                     }
@@ -137,7 +145,10 @@ struct ProductPicker: View {
     }
 
     private func filter(_ value: String?) -> some View {
-        Button { category = value } label: {
+        Button {
+            searchFocused = false
+            category = value
+        } label: {
             Text(value ?? "すべて").font(.subheadline.weight(.medium))
                 .padding(.horizontal, 14).frame(minHeight: 36)
                 .foregroundStyle(category == value ? Color.white : Color.primary)
@@ -189,6 +200,8 @@ struct ProductPicker: View {
 
     private func choose(_ product: Product) {
         guard !loading, product.orderable else { return }
+        // A focused search field can restore its keyboard over the tabs after the sheet closes.
+        searchFocused = false
         error = nil
         loadingID = product.id
         loading = true

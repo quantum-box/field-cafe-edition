@@ -104,6 +104,22 @@ final class StaffUITests: XCTestCase {
     }
 
     @MainActor
+    func testClearingSearchAndAddingItemRestoresBoardTab() {
+        let app = launch()
+        let query = app.textFields["商品名・カテゴリで検索"]
+        tap(query)
+        query.typeText("tea")
+        tap(app.buttons["条件をクリア"])
+        tap(button(app, starting: "紅茶"))
+        XCTAssertTrue(app.buttons["注文を確認"].waitForExistence(timeout: 10))
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                   object: app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 8), .completed)
+        tap(app.buttons["注文ボード"])
+        XCTAssertTrue(app.buttons["注文ボードの設定"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testSwitchWorkspaceAndReadCustomer() {
         let app = launch()
         tap(app.buttons["サイドメニュー"])
