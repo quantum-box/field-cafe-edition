@@ -95,6 +95,13 @@ private final class Fixture {
         let index = try XCTUnwrap(requests.firstIndex { $0.path == path }, file: file, line: line)
         return requests.remove(at: index)
     }
+
+    func confirmOrder(_ id: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let read = try await take("/v1/orders/\(id)", file: file, line: line)
+        XCTAssertFalse(board.syncing(id), file: file, line: line)
+        XCTAssertEqual(read.request.httpMethod, "GET", file: file, line: line)
+        read.reply(try XCTUnwrap(board.find(id), file: file, line: line))
+    }
 }
 
 final class OptimisticBoardTests: XCTestCase {
@@ -152,8 +159,82 @@ final class OptimisticBoardTests: XCTestCase {
         await history.value
         XCTAssertEqual(board.history.first?.servedItemIds, [b.itemId])
         XCTAssertEqual(board.today.first?.servedItemIds, [b.itemId])
+        try await f.confirmOrder(order.id)
         XCTAssertTrue(f.requests.isEmpty)
         XCTAssertNil(board.actionError)
+    }
+
+    @MainActor
+    func testHistoryOnlyCheckFetchesOtherTerminalsChangesWithoutPolling() async throws {
+        let f = try await Fixture()
+        defer { f.close() }
+        let board = f.board
+        var order = ticket()
+        order.items.append(ticket("two").items[0])
+        let history = Task { await board.loadHistory() }
+        try await f.take("/v1/orders").reply(["orders": [order]])
+        await history.value
+        XCTAssertTrue(board.today.isEmpty)
+        board.toggle(order.items[0], on: order)
+        let check = try await f.take("/v1/orders/one/board-served")
+        var changed = order
+        changed.items.append(ticket("extra").items[0])
+        changed.tableNumber = "B2"
+        changed.servedItemIds = ["one-line"]
+        check.reply(["servedItemIds": changed.servedItemIds])
+        let read = try await f.take("/v1/orders/one")
+        XCTAssertFalse(board.syncing(order.id))
+        XCTAssertEqual(board.find(order.id)?.servedItemIds, changed.servedItemIds)
+        read.reply(changed)
+        try await f.wait { board.find(order.id)?.items.count == 3 }
+        XCTAssertEqual(board.visibleHistory.first?.tableNumber, "B2")
+        XCTAssertEqual(board.find(order.id), changed)
+        XCTAssertTrue(board.today.isEmpty)
+        XCTAssertTrue(f.requests.isEmpty)
+    }
+
+    @MainActor
+    func testOlderDetailReadDoesNotReplaceNewItemsSeenInAPoll() async throws {
+        let f = try await Fixture()
+        defer { f.close() }
+        let order = ticket()
+        f.board.accept(order)
+        let detail = Task { await f.board.refreshOrder(order.id) }
+        let stale = try await f.take("/v1/orders/one")
+        var changed = order
+        changed.items.append(ticket("another").items[0])
+        let poll = Task { await f.board.reload() }
+        try await f.take("/v1/orders").reply(["orders": [changed]])
+        await poll.value
+        stale.reply(order)
+        let applied = await detail.value
+        XCTAssertFalse(applied)
+        XCTAssertEqual(f.board.find(order.id), changed)
+    }
+
+    @MainActor
+    func testUndoDoesNotWaitForReconciliationOrAcceptItsLateResponse() async throws {
+        let f = try await Fixture()
+        defer { f.close() }
+        let b = f.board
+        var order = ticket()
+        order.items.append(ticket("extra").items[0])
+        b.accept(order)
+        b.toggle(order.items[0], on: order)
+        try await f.take("/v1/orders/one/board-served").reply(["servedItemIds": ["one-line"]])
+        let stale = try await f.take("/v1/orders/one")
+        let checked = try XCTUnwrap(b.find(order.id))
+        b.toggle(order.items[0], on: checked)
+        XCTAssertEqual(b.today.first?.servedItemIds, [])
+        try await f.take("/v1/orders/one/board-served").json(#"{"servedItemIds":[]}"#)
+        let latest = try await f.take("/v1/orders/one")
+        stale.reply(checked)
+        order.guestCount = 2
+        latest.reply(order)
+        try await f.wait { b.today.first?.guestCount == 2 }
+        XCTAssertEqual(b.today.first?.servedItemIds, [])
+        XCTAssertEqual(b.history.first, order)
+        XCTAssertTrue(f.requests.isEmpty)
     }
 
     @MainActor
@@ -185,6 +266,7 @@ final class OptimisticBoardTests: XCTestCase {
         try await f.wait { !b.syncing(order.id) }
         XCTAssertEqual(b.history.first?.guestCount, 3)
         XCTAssertEqual(b.find(order.id)?.status, "picked_up")
+        try await f.confirmOrder(order.id)
         XCTAssertTrue(f.requests.isEmpty)
     }
 
@@ -214,6 +296,7 @@ final class OptimisticBoardTests: XCTestCase {
         XCTAssertEqual(b.find(order.id)?.status, "confirmed")
         XCTAssertEqual(b.find(order.id)?.servedItemIds, [])
         XCTAssertNil(b.actionError)
+        try await f.confirmOrder(order.id)
         XCTAssertTrue(f.requests.isEmpty)
     }
 
@@ -243,6 +326,7 @@ final class OptimisticBoardTests: XCTestCase {
         XCTAssertEqual(b.find(order.id)?.servedItemIds, ["second-line"])
         XCTAssertFalse(b.find(order.id)!.paid)
         XCTAssertTrue(b.actionError?.contains("会計の変更は送信していません") == true)
+        try await f.confirmOrder(order.id)
         XCTAssertTrue(f.requests.isEmpty)
     }
 
@@ -265,6 +349,7 @@ final class OptimisticBoardTests: XCTestCase {
         XCTAssertTrue(latest.open)
         XCTAssertEqual(latest.items.count, 2)
         XCTAssertEqual(latest.servedItemIds, ["one-line"])
+        try await f.confirmOrder(order.id)
         XCTAssertTrue(f.requests.isEmpty)
     }
 
@@ -290,6 +375,7 @@ final class OptimisticBoardTests: XCTestCase {
         XCTAssertEqual(b.today.first?.status, "placed")
         XCTAssertEqual(b.history.first?.servedItemIds, ["one-line"])
         XCTAssertNotNil(b.actionError)
+        try await f.confirmOrder(order.id)
         XCTAssertTrue(f.requests.isEmpty)
     }
 
@@ -360,6 +446,7 @@ final class OptimisticBoardTests: XCTestCase {
         try await f.wait { !b.syncing(order.id) }
         XCTAssertNil(b.draftDetails(order.id))
         XCTAssertEqual(b.find(order.id)?.commonMemo, details.note)
+        try await f.confirmOrder(order.id)
     }
 
     @MainActor

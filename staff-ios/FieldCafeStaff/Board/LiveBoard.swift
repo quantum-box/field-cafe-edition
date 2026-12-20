@@ -210,11 +210,13 @@ final class LiveBoard: ObservableObject {
     @discardableResult
     func refreshOrder(_ id: String) async -> Bool {
         guard !syncing(id) else { return false }
+        let original = saved(id)
         let request = UUID()
         detailRequests[id] = request
         defer { if detailRequests[id] == request { detailRequests[id] = nil } }
         if let order: Order = try? await client.get("/v1/orders/\(id)"),
-           order.id == id, detailRequests[id] == request, !syncing(id), !Task.isCancelled {
+           order.id == id, detailRequests[id] == request, !syncing(id), !Task.isCancelled,
+           saved(id) == original {
             replace(order)
             return true
         }
@@ -274,6 +276,7 @@ final class LiveBoard: ObservableObject {
         let id = queue.confirmed.id
         var success = true
         var updateTotals = false
+        var needsOrderRead = false
         defer {
             queue.task = nil
             updates[id] = nil
@@ -284,9 +287,14 @@ final class LiveBoard: ObservableObject {
                 let result = try await change.send(for: queue.confirmed, using: client, settings: settings)
                 guard client.isCurrent else { return false }
                 queue.acknowledge(result)
-                if case .details = change {
+                switch change {
+                case .check:
+                    needsOrderRead = true
+                case .details:
+                    needsOrderRead = true
                     unsavedDetails[id] = nil
                     updateTotals = true
+                case .move: break
                 }
             } catch {
                 guard client.isCurrent else { return false }
@@ -298,6 +306,7 @@ final class LiveBoard: ObservableObject {
                 // A lost response can mean the server already committed part of a handover.
                 if let fresh: Order = try? await client.get("/v1/orders/\(id)"), fresh.id == id {
                     queue.acknowledge(fresh)
+                    needsOrderRead = false
                 }
                 if case .move = change { await loadSettings() }
             }
@@ -306,6 +315,9 @@ final class LiveBoard: ObservableObject {
         }
         guard client.isCurrent else { return false }
         replace(queue.confirmed)
+        // Check and details responses are partial. History on iPhone does not poll.
+        // Fetch once per batch, off the write path. A newer tap invalidates this read.
+        if needsOrderRead { Task { await refreshOrder(id) } }
         if updateTotals { Task { await loadTotals() } }
         return success
     }
