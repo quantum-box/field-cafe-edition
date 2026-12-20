@@ -1,3 +1,4 @@
+import { watchBoard } from './boardEvents'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { advanceBoardStage, advanceOrder, markItemServed, fetchMenu, fetchMenuItems, fetchOrderBoard, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
 import { DEFAULT_BOARD_STAGES, boardStep, groupOrderItems, type BoardStage, type ItemGroup } from './boardStages'
@@ -21,14 +22,7 @@ const STATUS_LABELS: Record<string, string> = {
   cancelled: '取消',
 }
 
-/**
- * The counter's view of what is still owed.
- *
- * Field has no push channel for consumer orders, so this polls — but for
- * changes only, after the first full read. A delta is a handful of rows at
- * most, which is what makes a short interval affordable: a phone order shows
- * up before the guest has put their phone down.
- */
+// Recover missed hints and writes from older clients.
 const POLL_INTERVAL_MS = 5_000
 
 export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
@@ -37,6 +31,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   const [scope, setScope] = useState<QueueScope>('open')
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [live, setLive] = useState(false)
   const [loaded, setLoaded] = useState(false)
   // The latest change seen, as Field stamped it. Null until the full read.
   const cursor = useRef<string | null>(null)
@@ -81,6 +76,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
     async (signal?: AbortSignal) => {
       try {
         const next = await fetchOrders(scope, signal)
+        if (signal?.aborted) return
         cursor.current = nextCursor(next)
         setOrders(next)
         setError(null)
@@ -100,6 +96,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
       if (!since) return loadAll(signal)
       try {
         const changes = await fetchOrderChanges(since, signal)
+        if (signal?.aborted) return
         cursor.current = nextCursor(changes, since)
         setOrders((current) => mergeOrderChanges(current, changes, scope))
         setError(null)
@@ -110,17 +107,6 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
     },
     [loadAll, scope],
   )
-
-  useEffect(() => {
-    const controller = new AbortController()
-    cursor.current = null
-    void loadAll(controller.signal)
-    const timer = setInterval(() => void loadChanges(controller.signal), POLL_INTERVAL_MS)
-    return () => {
-      controller.abort()
-      clearInterval(timer)
-    }
-  }, [loadAll, loadChanges])
 
   // 店の段階。読めないうちは、これまでの段階で出す。
   const [stages, setStages] = useState<BoardStage[]>(DEFAULT_BOARD_STAGES)
@@ -133,9 +119,39 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   }, [])
   useEffect(() => {
     const controller = new AbortController()
-    loadStages(controller.signal)
-    return () => controller.abort()
-  }, [loadStages, store?.id])
+    const { signal } = controller
+    cursor.current = null
+    setLive(false)
+    setLoaded(false)
+    setOrders([])
+    setStages(DEFAULT_BOARD_STAGES)
+    setItemGroups([])
+    // One read at a time. If more hints arrive, do one trailing read after this response.
+    let reading = false
+    let pending = false
+    let full = false
+    const refresh = async (reset: boolean) => {
+      full ||= reset
+      pending = true
+      if (reading) return
+      reading = true
+      while (pending && !signal.aborted) {
+        const all = full
+        pending = full = false
+        const orders = all ? loadAll(signal) : loadChanges(signal)
+        if (all) loadStages(signal)
+        await orders
+      }
+      reading = false
+    }
+    void refresh(true)
+    const timer = setInterval(() => void refresh(false), POLL_INTERVAL_MS)
+    if (store) watchBoard(store.id, signal, refresh, setLive)
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+    }
+  }, [loadAll, loadChanges, loadStages, store?.id])
 
   const advance = async (order: Order, transition: OrderTransition | { fromStageId: string }) => {
     setBusyId(order.orderId)
@@ -144,7 +160,6 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
       const updated = typeof transition === 'string'
         ? await advanceOrder(order.orderId, transition)
         : await advanceBoardStage(order.orderId, transition.fromStageId)
-      cursor.current = nextCursor([updated], cursor.current)
       setOrders((current) => mergeOrderChanges(current, [updated], scope))
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : '注文を更新できませんでした')
@@ -178,7 +193,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
           <p className="section-code">Order queue</p>
           <h1>{kitchen ? '厨房モニター' : '注文状況'}</h1>
         </div>
-        <p>お客さまの注文とスタッフ入力の注文が同じ列に並びます。</p>
+        <p>{live ? 'リアルタイム更新中' : '5 秒ごとに自動更新'}</p>
       </section>
 
       <OrderStorePicker {...orderStore} label="表示する店舗" emptyLabel="すべての店舗" />

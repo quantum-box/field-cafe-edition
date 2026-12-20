@@ -140,6 +140,13 @@ spec:
         compatibilityFlags:
           - nodejs_compat
           - global_fetch_strictly_public
+        durableObjects:
+          - binding: ORDER_BOARDS
+            className: OrderBoard
+        migrations:
+          - tag: board-v1
+            newSqliteClasses:
+              - OrderBoard
         services:
           - binding: TXCLOUD_PROXY
             service: txcloud-proxy

@@ -11,6 +11,7 @@ final class LiveBoard: ObservableObject {
     @Published private var savedHistory: [Order]
     @Published private(set) var totals: DaySummary?
     @Published private(set) var updated: Date?
+    @Published private(set) var live = false
     @Published private(set) var loaded = false
     @Published private(set) var loadingHistory = false
     @Published private(set) var boardError: String?
@@ -87,11 +88,33 @@ final class LiveBoard: ObservableObject {
         async let settings: Void = loadSettings()
         async let first: Void = reload(forceTotals: true)
         _ = await (settings, first)
+        async let events: Void = listen()
         var ticks = 0
         while !Task.isCancelled && client.isCurrent {
             do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
             ticks += 1
             await reload(forceTotals: ticks.isMultiple(of: 12))
+            if ticks.isMultiple(of: 12) { await loadSettings() }
+        }
+        _ = await events
+    }
+
+    private func listen() async {
+        var retry: UInt64 = 1
+        while !Task.isCancelled && client.isCurrent {
+            do {
+                try await client.subscribeToBoard { event in
+                    if event == .ready {
+                        live = true
+                        retry = 1
+                    }
+                    if event != .changed { await loadSettings() }
+                    await reload(forceTotals: event != .changed)
+                }
+            } catch { /* The five-second refresh keeps running while offline. */ }
+            live = false
+            do { try await Task.sleep(nanoseconds: retry * 1_000_000_000) } catch { return }
+            retry = min(retry * 2, 30)
         }
     }
 

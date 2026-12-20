@@ -230,7 +230,8 @@ test('after the first read, asks only for what changed since the latest update',
 })
 
 test('keeps payment status separate from fulfillment and never guesses missing status', async () => {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ orders: [order({ status: 'picked_up', paymentStatus: 'unknown' })] }))
+  // 切り替え前の読み込みを中断するので、リクエストごとに新しい応答を返す。
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ orders: [order({ status: 'picked_up', paymentStatus: 'unknown' })] }))
   render(<OrderQueue />)
   fireEvent.click(screen.getByRole('button', { name: 'すべて' }))
   expect(await screen.findByText('会計: 状態を確認してください')).toBeInTheDocument()
