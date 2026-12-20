@@ -94,6 +94,14 @@ private struct DiscountEditor: View {
                         Text("対象を1件以上選んでください。").foregroundStyle(.secondary)
                     } else {
                         Text(catalog.conditions(draft)).foregroundStyle(.secondary)
+                        if rule.scope != .variant {
+                            let included = catalog.eligibleProducts(for: rule)
+                            NavigationLink {
+                                List(included) { Text($0.name) }
+                                    .navigationTitle("対象商品")
+                            } label: { ValueRow("対象商品を確認", "\(included.count)件") }
+                            .disabled(included.isEmpty)
+                        }
                     }
                 }
                 if let error { Notice(error) }

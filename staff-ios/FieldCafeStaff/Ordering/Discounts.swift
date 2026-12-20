@@ -100,12 +100,20 @@ struct DiscountCatalog: Decodable {
     func matches(_ line: CartLine, rule: DiscountRule) -> Bool {
         guard let product = products.first(where: { $0.id == line.productId || $0.storefrontId == line.productId })
         else { return rule.scope == .all && rule.excludedProducts.isEmpty }
+        return matches(product, variant: line.variantId, rule: rule)
+    }
+
+    func eligibleProducts(for rule: DiscountRule) -> [Choice] {
+        products.filter { matches($0, variant: nil, rule: rule) }
+    }
+
+    private func matches(_ product: Choice, variant: String?, rule: DiscountRule) -> Bool {
         guard !rule.excludedProducts.contains(product.id) else { return false }
         switch rule.scope {
         case .all: return true
         case .product: return rule.targets.contains(product.id)
         case .category: return product.categoryId.map(rule.targets.contains) ?? false
-        case .variant: return line.variantId.map(rule.targets.contains) ?? false
+        case .variant: return variant.map(rule.targets.contains) ?? false
         }
     }
 

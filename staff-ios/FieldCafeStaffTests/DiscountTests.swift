@@ -18,6 +18,7 @@ final class DiscountTests: XCTestCase {
         let list = catalog(rule)
         let quote = list.quote(rule, lines: [latte, tea])
         XCTAssertEqual(quote.eligible, 1102)
+        XCTAssertEqual(list.eligibleProducts(for: rule).map(\.id), ["master"])
         XCTAssertEqual(quote.amount, 165)
         var draft = OrderDraft(lines: [latte, tea], discount: .init(store: "shop", id: "d", revision: 3))
         draft.change(latte.id, by: -1)
