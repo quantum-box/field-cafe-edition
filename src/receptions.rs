@@ -1923,6 +1923,29 @@ mod field_reception_tests {
     }
 
     #[tokio::test]
+    async fn phone_suggestions_return_only_names_and_keys_for_exact_matches() {
+        use crate::customers::reception_names;
+        let (state, stub, server) = state().await;
+        stub.lock().unwrap().customer_pages = vec![vec![
+            json!({"id":"cus_one","name":"見本 花子","phone":"090-1234-5678","email":"private@example.com","nameKana":"ミホン ハナコ"}),
+            json!({"id":"cus_two","name":"見本 太郎","phone":"09012345678","email":""}),
+            json!({"id":"cus_other","name":"部分一致","phone":"090123456789","email":""}),
+        ]];
+        let names = reception_names(&state, credentials(), "09012345678")
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(names).unwrap(),
+            json!([
+                {"customerId":"cus_one", "name":"見本 花子"},
+                {"customerId":"cus_two", "name":"見本 太郎"},
+            ])
+        );
+        assert!(reception_names(&state, credentials(), "090").await.is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn confirmed_customer_selects_exact_match_on_later_page() {
         let (state, stub, server) = state().await;
         let mut first = vec![
