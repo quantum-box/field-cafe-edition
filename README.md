@@ -53,7 +53,12 @@ Worker はスタッフ API の `GET /v1/order-board` で権限を確認してか
 `/api/order-staff/board/events` に接続します。10 分で再認証します。
 
 - `tachyon.yml` の `ORDER_BOARDS` はテナントごとに 1 つの Durable Object を使います。
-  配信するのは接続完了・注文変更・設定変更の合図だけです。各端末は既存 API を読み直し、選択中の店舗で絞ります。
+  従来のチケットには接続完了・注文変更・設定変更の合図を送ります。
+- 新しい端末は `ticket-v2` で注文一覧の読み取り権限も確認し、認証した店舗の照合表を受け取ります。
+  Field の初回確定応答に `x-order-board-created` がある店頭払いの QR・キオスク注文は、
+  注文明細を直接反映し、並行して既存 API と照合します。店舗の照合には
+  `field-order-store:v1:` と店舗 ID をつないだ文字列の SHA-256 を使います。
+  店舗不明・再送・オンライン決済・64 KiB 超の注文は従来の再取得で反映します。
 - QR・キオスク注文は Field の注文確定応答に付く `x-order-board-key` を使います。
   値は `field-order-board:v1:` にテナント ID を続けた文字列の SHA-256（小文字の 16 進表記）です。
   スタッフ操作は端末が書き込み成功後に認証付きで変更を通知します。通知に失敗しても注文を再送しません。
@@ -61,7 +66,7 @@ Worker はスタッフ API の `GET /v1/order-board` で権限を確認してか
   接続中も 5 秒ごとに注文を確認します。共有注文を無効にしたプレビュー環境では定期確認のみです。
 
 ビルド後に `node web/apps/public-order/scripts/board-integration.mjs` を実行すると、
-ローカルの Worker と SQLite、3 本の WebSocket で配信とテナント分離を確認できます。
+ローカルの Worker と SQLite、新旧両方式の WebSocket で配信とテナント分離を確認できます。
 
 ## 必要なツール
 

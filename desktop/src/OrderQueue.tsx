@@ -34,6 +34,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   const [live, setLive] = useState(false)
   const [loaded, setLoaded] = useState(false)
   // The latest change seen, as Field stamped it. Null until the full read.
+  const cardVersion = useRef(0)
   const cursor = useRef<string | null>(null)
   const [counterOrder, setCounterOrder] = useState<Order | null>(null)
   const [customerOrder, setCustomerOrder] = useState<Order | null>(null)
@@ -75,8 +76,10 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   const loadAll = useCallback(
     async (signal?: AbortSignal) => {
       try {
+        const version = cardVersion.current
         const next = await fetchOrders(scope, signal)
-        if (signal?.aborted) return
+        // The socket queued a newer read. Never erase its card with an older list.
+        if (signal?.aborted || version !== cardVersion.current) return
         cursor.current = nextCursor(next)
         setOrders(next)
         setError(null)
@@ -146,12 +149,17 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
     }
     void refresh(true)
     const timer = setInterval(() => void refresh(false), POLL_INTERVAL_MS)
-    if (store) watchBoard(store.id, signal, refresh, setLive)
+    if (store) watchBoard(store.id, signal, refresh, setLive, order => {
+      // Only authoritative reads advance the cursor. A card can arrive out of order.
+      cardVersion.current++
+      setOrders(current => current.some(item => item.orderId === order.orderId)
+        ? current : mergeOrderChanges(current, [order], scope))
+    })
     return () => {
       controller.abort()
       clearInterval(timer)
     }
-  }, [loadAll, loadChanges, loadStages, store?.id])
+  }, [loadAll, loadChanges, loadStages, store?.id, scope])
 
   const advance = async (order: Order, transition: OrderTransition | { fromStageId: string }) => {
     setBusyId(order.orderId)

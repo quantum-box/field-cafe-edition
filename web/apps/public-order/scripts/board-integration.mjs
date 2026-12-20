@@ -1,4 +1,5 @@
 // Run after npm --prefix web run build. Exercise the actual Worker export and SQLite DO.
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { readdirSync } from 'node:fs'
@@ -18,8 +19,10 @@ const mf = new Miniflare(convertV4MiniflareOptions({
   serviceBindings: {
     TXCLOUD_PROXY: async request => {
       const tenant = request.headers.get('x-operator-id')
-      if (request.url !== 'https://staff.txcloud.app/v1/order-board' ||
+      if (!request.url.startsWith('https://staff.txcloud.app/v1/') ||
           request.headers.get('Authorization') !== 'Bearer test-' + tenant) return new Response(null, { status: 403 })
+      if (request.url.includes('/orders?')) return Response.json({ orders: [] })
+      if (request.url.endsWith('/order-stores')) return Response.json([{ id: 'shop' }])
       return Response.json({ stages: [] })
     },
   },
@@ -28,10 +31,11 @@ const sockets = []
 const post = (tenant, action, extra = {}) => mf.dispatchFetch('https://worker.test/api/order-staff/board/' + action, {
   method: 'POST', headers: { Origin: origin, Authorization: 'Bearer test-' + tenant, 'x-operator-id': tenant, ...extra },
 })
-async function connect(tenant) {
-  const result = await post(tenant, 'ticket')
+async function connect(tenant, version = 'ticket') {
+  const result = await post(tenant, version)
   assert.equal(result.status, 200)
-  const { ticket } = await result.json()
+  const { ticket, stores } = await result.json()
+  if (version === 'ticket-v2') assert.deepEqual(Object.values(stores), ['shop'])
   const url = new URL('/api/order-staff/board/events', await mf.ready)
   url.protocol = 'ws:'
   const socket = new WebSocket(url, ticket, { origin })
@@ -56,6 +60,18 @@ try {
   }
   assert.deepEqual(a.messages, ['ready', 'changed', 'settings'])
   assert.deepEqual(a.messages, b.messages)
+  assert.deepEqual(other.messages, ['ready'])
+  const v2 = await connect('tn_a', 'ticket-v2')
+  const isolated = await connect('tn_b', 'ticket-v2')
+  const ns = await mf.getDurableObjectNamespace('ORDER_BOARDS')
+  const key = createHash('sha256').update('field-order-board:v1:tn_a').digest('hex')
+  const card = JSON.stringify({ type: 'created', order: { orderId: 'co_1' } })
+  const received = Promise.all([a, b, v2].map(({ socket }) => once(socket, 'message', { signal: AbortSignal.timeout(5000) })))
+  await ns.get(ns.idFromName(key)).fetch('https://board/changed', { method: 'POST', body: card })
+  await received
+  assert.deepEqual(v2.messages, ['ready', card])
+  assert.equal(a.messages.at(-1), 'changed')
+  assert.deepEqual(isolated.messages, ['ready'])
   assert.deepEqual(other.messages, ['ready'])
   console.log('PASS: single-use tickets, two subscribers, isolated tenant, order and settings invalidations')
 } finally {

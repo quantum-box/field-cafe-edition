@@ -1,4 +1,5 @@
 import { env, waitUntil } from 'cloudflare:workers'
+import { createdCard } from './board-created'
 import { notifyBoard } from './board-events'
 import { normalizeEntry, type OrderEntryPoint } from '../public-order/api-contract'
 import { sessionTtlSeconds } from '../public-order/field-contract'
@@ -11,16 +12,21 @@ export async function fieldRequest(path: string, init: RequestInit = {}, token?:
   for (const [name, value] of new Headers(init.headers)) headers.set(name, value)
   if (token) headers.set('Authorization', `OrderSession ${token}`)
   const checkout = init.method === 'POST' && path === '/v1/public/order-sessions/current/orders'
-  return requestJson(`${trimOrigin(env.TACHYON_FIELD_API_BASE_URL, '注文サービスが準備中です。')}${path}`, {
+  let key: string | null = null
+  let created: string | null = null
+  const result = await requestJson(`${trimOrigin(env.TACHYON_FIELD_API_BASE_URL, '注文サービスが準備中です。')}${path}`, {
     ...init, headers, signal: AbortSignal.timeout(15_000),
   }, response => {
     if (!checkout || !response.ok) return
-    const key = response.headers.get('x-order-board-key')
-    if (key && /^[a-f0-9]{64}$/u.test(key)) {
-      // Both shared QR and individual checkout commit here. A missed hint must never fail checkout.
-      waitUntil(notifyBoard(key).catch(() => console.warn('Order board notification unavailable')))
-    }
+    key = response.headers.get('x-order-board-key')
+    created = response.headers.get('x-order-board-created')
   })
+  if (key && /^[a-f0-9]{64}$/u.test(key)) {
+    let card: string | undefined
+    try { card = createdCard(created, result, init.body) } catch { /* fall back to invalidation */ }
+    waitUntil(notifyBoard(key, 'changed', card).catch(() => console.warn('Order board notification unavailable')))
+  }
+  return result
 }
 
 export async function prepareFieldSession(publicToken: string): Promise<{

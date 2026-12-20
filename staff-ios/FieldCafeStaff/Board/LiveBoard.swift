@@ -103,19 +103,43 @@ final class LiveBoard: ObservableObject {
         var retry: UInt64 = 1
         while !Task.isCancelled && client.isCurrent {
             do {
-                try await client.subscribeToBoard { event in
+                // Do not block the next socket receive on a list or totals request.
+                var refresh: Task<Void, Never>?
+                var pending = false
+                var settings = false
+                defer { refresh?.cancel() }
+                try await client.subscribeToBoard { event, order in
+                    if let order { receiveNew(order) }
                     if event == .ready {
                         live = true
                         retry = 1
                     }
-                    if event != .changed { await loadSettings() }
-                    await reload(forceTotals: event != .changed)
+                    pending = true
+                    if event != .changed { settings = true }
+                    guard refresh == nil else { return }
+                    refresh = Task { @MainActor [self] in
+                        defer { refresh = nil }
+                        while pending && !Task.isCancelled && client.isCurrent {
+                            let full = settings
+                            pending = false
+                            settings = false
+                            if full { await loadSettings() }
+                            await reload(forceTotals: full)
+                        }
+                    }
                 }
             } catch { /* The five-second refresh keeps running while offline. */ }
             live = false
             do { try await Task.sleep(nanoseconds: retry * 1_000_000_000) } catch { return }
             retry = min(retry * 2, 30)
         }
+    }
+
+    func receiveNew(_ order: Order) {
+        guard saved(order.id) == nil, !syncing(order.id) else { return }
+        accept(order)
+        if notifications.update(visible) { chime.play() }
+        updated = Date()
     }
 
     func loadSettings() async {

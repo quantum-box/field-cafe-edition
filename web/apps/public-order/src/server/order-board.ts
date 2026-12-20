@@ -7,9 +7,10 @@ export class OrderBoard extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname
     if (path === '/changed' || path === '/settings') {
+      const card = path === '/changed' && request.body ? await request.text() : null
       for (const socket of this.ctx.getWebSockets()) {
         if (this.expired(socket)) continue
-        try { socket.send(path.slice(1)) } catch { /* disconnected */ }
+        try { socket.send(card && this.ctx.getTags(socket).includes('cards') ? card : path.slice(1)) } catch { /* disconnected */ }
       }
       return new Response(null, { status: 204 })
     }
@@ -17,18 +18,19 @@ export class OrderBoard extends DurableObject<Env> {
     const sql = this.ctx.storage.sql
     sql.exec('CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)')
     sql.exec('DELETE FROM tickets WHERE expires <= ?', Date.now())
-    if (path === '/ticket') {
+    if (path === '/ticket' || path === '/ticket-v2') {
+      const version = path === '/ticket-v2' ? 'board2' : 'board'
       const id = crypto.randomUUID()
-      sql.exec('INSERT INTO tickets VALUES (?, ?)', id, Date.now() + 30_000)
-      return Response.json({ ticket: `board.${this.ctx.id}.${id}` })
+      sql.exec('INSERT INTO tickets VALUES (?, ?)', version + '.' + id, Date.now() + 30_000)
+      return Response.json({ ticket: `${version}.${this.ctx.id}.${id}` })
     }
     const ticket = request.headers.get('Sec-WebSocket-Protocol')
     if (path !== '/events' || !ticket ||
-        !sql.exec('DELETE FROM tickets WHERE id = ? RETURNING id', ticket.split('.')[2]).toArray().length) {
+        !sql.exec('DELETE FROM tickets WHERE id = ? RETURNING id', ticket.split('.')[0] + '.' + ticket.split('.')[2]).toArray().length) {
       return new Response(null, { status: 403 })
     }
     const { 0: client, 1: server } = new WebSocketPair()
-    this.ctx.acceptWebSocket(server)
+    this.ctx.acceptWebSocket(server, ticket.startsWith('board2.') ? ['cards'] : [])
     const expires = Date.now() + CONNECTION_MS
     server.serializeAttachment(expires)
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(expires)

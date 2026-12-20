@@ -119,6 +119,23 @@ private final class Fixture {
 }
 
 final class OptimisticBoardTests: XCTestCase {
+    @MainActor
+    func testCardAppearsBeforePendingReadAndSurvivesItsStaleResponse() async throws {
+        let f = try await Fixture()
+        defer { f.close() }
+        let poll = Task { await f.board.reload() }
+        let read = try await f.take("/v1/orders")
+        let card = CreatedCard(type: "created", storeKey: "hash", order: ticket(channel: "self"))
+        XCTAssertNil(card.resolved(in: [:]))
+        let order = try XCTUnwrap(card.resolved(in: ["hash": "shop"]))
+        f.board.receiveNew(order)
+        f.board.receiveNew(ticket(amount: 900))
+        XCTAssertEqual(f.board.visible, [order])
+        read.json(#"{"orders":[]}"#)
+        await poll.value
+        XCTAssertEqual(f.board.visible, [order])
+    }
+
     private let discounted = #"{"version":5,"total":500000000,"discount":50000000,"registeredDiscount":{"rule":{"name":"朝割"}},"storeId":"shop","status":"placed","paymentStatus":"unpaid","items":[{"itemId":"one-line","name":"紅茶","quantity":1}]}"#
 
     @MainActor
