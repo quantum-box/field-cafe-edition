@@ -20,7 +20,6 @@ final class AgentChat: ObservableObject {
     private var conversation: String?
     private var operation: Task<Void, Never>?
     private var turn = UUID()
-    private var receivedReply = false
 
     init(client: CafeClient) { self.client = client }
 
@@ -54,7 +53,6 @@ final class AgentChat: ObservableObject {
         parts = []
         working = true
         error = nil
-        receivedReply = false
         operation = Task { [weak self] in
             guard let self else { return }
             defer { if self.turn == id { self.working = false } }
@@ -85,6 +83,17 @@ final class AgentChat: ObservableObject {
         }
     }
 
+    // A turn can contain commentary before tools run and then a separate final answer.
+    static func completionText(_ result: String?, after messages: [Message]) -> String? {
+        guard let result = result?.nonBlank else { return nil }
+        let start = messages.lastIndex { $0.kind == .user }.map { $0 + 1 } ?? 0
+        var shown = ""
+        for message in messages[start...] {
+            if case .reply = message.kind { shown += message.text }
+        }
+        return shown.contains(result) ? nil : result
+    }
+
     private func receive(_ event: AgentEvent) {
         switch event.type {
         case "assistant", "say", "ask":
@@ -92,7 +101,6 @@ final class AgentChat: ObservableObject {
             let kind = Message.Kind.reply(event.type)
             if messages.last?.kind == kind { messages[messages.count - 1].text += text }
             else { messages.append(Message(kind: kind, text: text)) }
-            receivedReply = true
         case "tool_call_pending":
             messages.append(Message(kind: .tool(event.tool_id ?? "", nil), text: event.toolLabel))
         case "field_tool":
@@ -100,8 +108,10 @@ final class AgentChat: ObservableObject {
             let result = Message.Kind.tool(id, event.state != "error")
             if let index = messages.lastIndex(where: { $0.kind == .tool(id, nil) }) { messages[index].kind = result }
             else { messages.append(Message(kind: result, text: event.toolLabel)) }
-        case "attempt_completion" where !receivedReply:
-            if let result = event.result?.nonBlank { messages.append(Message(kind: .reply(event.type), text: result)) }
+        case "attempt_completion":
+            if let result = Self.completionText(event.result, after: messages) {
+                messages.append(Message(kind: .reply(event.type), text: result))
+            }
         default: break
         }
     }

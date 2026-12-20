@@ -82,6 +82,35 @@ final class MenuAndAgentTests: XCTestCase {
         XCTAssertEqual(events.first?.text, "抹茶")
     }
 
+    @MainActor
+    func testAgentKeepsFinalAnswerAfterPreambleAndTool() {
+        let messages: [AgentChat.Message] = [
+            .init(kind: .user, text: "昨日の注文数は？"),
+            .init(kind: .reply("assistant"), text: "7 件です。"),
+            .init(kind: .user, text: "今日も 7 件ですか？"),
+            .init(kind: .reply("say"), text: "注文を確認します。"),
+            .init(kind: .tool("orders", true), text: "Field の操作")
+        ]
+        XCTAssertEqual(AgentChat.completionText(" 7 件です。\n", after: messages), "7 件です。")
+        XCTAssertEqual(AgentChat.completionText("Field の操作", after: messages), "Field の操作")
+        XCTAssertNil(AgentChat.completionText(" \n", after: messages))
+    }
+
+    @MainActor
+    func testAgentSuppressesOnlyAlreadyDisplayedCompletionInThisTurn() {
+        let messages: [AgentChat.Message] = [
+            .init(kind: .user, text: "注文数は？"),
+            .init(kind: .reply("ask"), text: "本日分ですね。"),
+            .init(kind: .reply("assistant"), text: "合計 7 件です。")
+        ]
+        XCTAssertNil(AgentChat.completionText("  合計 7 件です。\n", after: messages))
+        XCTAssertNil(AgentChat.completionText("本日分ですね。合計 7 件です。", after: messages))
+        XCTAssertEqual(AgentChat.completionText("合計 7 件です。未会計は 2 件です。", after: messages),
+                       "合計 7 件です。未会計は 2 件です。")
+        let completed = [AgentChat.Message(kind: .reply("attempt_completion"), text: "受付完了")]
+        XCTAssertNil(AgentChat.completionText("受付完了", after: completed))
+    }
+
     func testAgentFilesOnlyInlineSmallSupportedAttachments() throws {
         let uploads = ["text/csv", "application/pdf", "application/zip"].enumerated().map { i, mime in
             let part = Attachment(name: "menu\(i)", contentType: mime, bytes: Data("珈琲".utf8))
