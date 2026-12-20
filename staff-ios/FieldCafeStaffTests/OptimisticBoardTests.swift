@@ -105,6 +105,55 @@ private final class Fixture {
 }
 
 final class OptimisticBoardTests: XCTestCase {
+    private let discounted = #"{"version":5,"total":500000000,"discount":50000000,"registeredDiscount":{"rule":{"name":"朝割"}},"storeId":"shop","status":"placed","paymentStatus":"unpaid","items":[{"itemId":"one-line","name":"紅茶","quantity":1}]}"#
+
+    @MainActor
+    func testCancelDiscountedOrderChecksCounterAndRecoversLostReplyWithoutResending() async throws {
+        let f = try await Fixture()
+        defer { f.close() }
+        let original: Counter = try decode(Data(discounted.utf8))
+        for lost in [false, true] {
+            let task = Task { try await f.client.cancelUnpaidOrder("one", original: original) }
+            let read = try await f.take("/v1/orders/one/counter")
+            XCTAssertEqual(read.request.httpMethod, "GET")
+            read.json(discounted)
+            let cancel = try await f.take("/v1/orders/one/cancel")
+            XCTAssertEqual(cancel.request.httpMethod, "POST")
+            if lost {
+                cancel.json("{}", status: 502)
+                let check = try await f.take("/v1/orders/one/counter")
+                check.json(discounted.replacingOccurrences(of: "placed", with: "cancelled"))
+            } else {
+                cancel.reply(ticket(status: "cancelled"))
+            }
+            try await task.value
+            XCTAssertTrue(f.requests.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testOrderChangedOrPaidWhileConfirmingCancellationStopsBeforePost() async throws {
+        let f = try await Fixture()
+        defer { f.close() }
+        let original: Counter = try decode(Data(discounted.utf8))
+        for (before, after) in [("unpaid", "paid"), ("placed", "picked_up"), (#""version":5"#, #""version":6"#)] {
+            let changed = discounted.replacingOccurrences(of: before, with: after)
+            BoardTransport.receive = { request in
+                guard request.path == "/v1/orders/one/counter", request.request.httpMethod == "GET" else {
+                    XCTFail("Unexpected write to \(request.path)")
+                    request.json("{}", status: 409)
+                    return
+                }
+                request.json(changed)
+            }
+            do {
+                try await f.client.cancelUnpaidOrder("one", original: original)
+                XCTFail("Cancellation must stop when the counter changed")
+            } catch CafeError.input { }
+            XCTAssertTrue(f.requests.isEmpty)
+        }
+    }
+
     @MainActor
     func testRapidTapsProjectEverywhereAndReconcileAfterStaleReads() async throws {
         let f = try await Fixture()

@@ -1,7 +1,7 @@
 import Foundation
 
 // Counter endpoints use 1,000,000 units per yen. The order list and discountYen use whole yen.
-struct Counter: Decodable {
+struct Counter: Decodable, Equatable {
     struct Line: Decodable, Identifiable, Equatable {
         let itemId: String
         let name: String
@@ -13,8 +13,8 @@ struct Counter: Decodable {
     let subtotal: Int?
     let discount: Int?
     let manualDiscount: Int?
-    struct Registered: Decodable {
-        struct Rule: Decodable { let name: String }
+    struct Registered: Decodable, Equatable {
+        struct Rule: Decodable, Equatable { let name: String }
         let rule: Rule
     }
     var registeredDiscount: Registered?
@@ -33,6 +33,27 @@ struct Counter: Decodable {
         else { throw CafeError.input("注文が変更されました。金額と会計状況をもう一度確認してください。") }
         return Payment(expectedVersion: version, reason: method == nil ? "スタッフ用アプリで会計を取り消し" : "スタッフ用アプリで会計",
                        amount: method == nil ? 0 : total, method: method)
+    }
+}
+
+extension CafeClient {
+    // 全品の取消は数量の訂正ではない。確認中の会計・追加注文があれば中止する。
+    func cancelUnpaidOrder(_ id: String, original: Counter) async throws {
+        let path = "/v1/orders/\(id)"
+        let current: Counter = try await get(path + "/counter")
+        guard current == original, !current.paid,
+              ["placed", "confirmed", "preparing", "ready"].contains(current.status)
+        else { throw CafeError.input("注文が変更されました。最新の内容を確認してください。") }
+
+        do {
+            let result: Order = try await send("POST", path + "/cancel", Empty())
+            guard result.id == id, result.cancelled else { throw CafeError.invalidResponse }
+        } catch {
+            // 取消後の応答だけが失われた場合は、再送せず会計詳細で確かめる。
+            guard CafeError.uncertain(error),
+                  let state: Counter = try? await get(path + "/counter"),
+                  state.status == "cancelled" else { throw error }
+        }
     }
 }
 
@@ -101,8 +122,8 @@ struct Amendment: Encodable {
         guard !counter.paid, counter.items.map(\.id) == edited.map(\.id),
               edited.allSatisfy({ (0...99).contains($0.quantity) })
         else { throw CafeError.input("明細を読み直してください。") }
-        guard counter.status != "picked_up" || !added.isEmpty || edited.contains(where: { $0.quantity > 0 })
-        else { throw CafeError.input("お渡し済みの注文は 1 品以上残してください。") }
+        guard !added.isEmpty || edited.contains(where: { $0.quantity > 0 })
+        else { throw CafeError.input("全品を削除する場合は注文を取り消してください。") }
         expectedVersion = counter.version
         items = edited.map { Existing(itemId: $0.id, quantity: $0.quantity) }
         additions = added.isEmpty ? nil : added.map { ItemInput($0) }
