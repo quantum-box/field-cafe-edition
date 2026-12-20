@@ -45,6 +45,52 @@ private final class CoffeeShop: @unchecked Sendable {
     private var quantity = 1
     private var failedVariantLoad = false
 
+    private let pasta = ProcessInfo.processInfo.arguments.contains("--serving-checklist")
+    private var board = BoardSettings.defaults
+    private var started: ServingChecklist?
+    private var checks = Set<String>()
+
+    init() {
+        board.servingChecklists = [:]
+        if pasta {
+            placed = true
+            stage = 3
+            board.servingChecklists = ["pd_pasta": ServingChecklist(includedItems: ["前菜", "パン"])]
+        }
+    }
+
+    private func encode<T: Encodable>(_ data: T) -> String {
+        String(decoding: try! JSONEncoder().encode(data), as: UTF8.self)
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from request: URLRequest) -> T? {
+        var data = request.httpBody ?? Data()
+        if data.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let length = stream.read(&buffer, maxLength: buffer.count)
+                if length <= 0 { break }
+                data.append(contentsOf: buffer.prefix(length))
+            }
+        }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private var position: ServingPosition {
+        guard pasta, let recipe = started ?? board.servingChecklists?["pd_pasta"] else {
+            return ServingPosition(servedItemIds: served ? ["line"] : [], servingParts: [:])
+        }
+        var parts = [ServingPart(id: "main", name: "ボロネーゼ", served: checks.contains("main"))]
+        parts += recipe.includedItems.map { name in
+            let id = "included:\(name)"
+            return ServingPart(id: id, name: name, served: checks.contains(id))
+        }
+        return ServingPosition(servedItemIds: parts.allSatisfy(\.served) ? ["line"] : [],
+                               servingParts: ["line": parts])
+    }
+
     func response(for request: URLRequest) -> String? {
         lock.lock()
         defer { lock.unlock() }
@@ -60,18 +106,22 @@ private final class CoffeeShop: @unchecked Sendable {
               request.value(forHTTPHeaderField: "x-operator-id") == "tn_test" else { return nil }
 
         let categories = #"[{"id":"drink","name":"ドリンク"},{"id":"dessert","name":"デザート"}]"#
-        let menu = #"""
+        let menu = pasta ? #"""
+        [{"id":"pd_pasta","name":"ボロネーゼ","price":1280,"categoryId":"meal","category":"食事","published":true,"orderable":true},
+         {"id":"tea","name":"紅茶","price":400,"categoryId":"drink","category":"ドリンク","published":true,"orderable":true}]
+        """# : #"""
         [{"id":"latte","name":"カフェラテ","price":480,"categoryId":"drink","category":"ドリンク","published":true,"orderable":true},
          {"id":"tea","name":"紅茶","price":400,"storefrontProductId":"tea","categoryId":"drink","category":"ドリンク","published":true,"orderable":true},
          {"id":"pudding","name":"プリン","price":450,"categoryId":"dessert","category":"デザート","published":true,"orderable":false}]
         """#
         let stageName = BoardStage.statuses[stage]
         let status = paid ? "paid" : "unpaid"
-        let ids = served ? #"["line"]"# : "[]"
-        let amount = quantity * 550 + (addedTea ? 400 : 0) - discount
+        let amount = quantity * (pasta ? 1280 : 550) + (addedTea ? 400 : 0) - discount
         let memo = startsWithMemo ? #","note":"先に提供""# : ""
         let tea = addedTea ? #",{"itemId":"extra","productId":"tea","name":"紅茶","quantity":1,"amount":400,"options":[]}"# : ""
-        let items = #"[{"itemId":"line","productId":"latte","name":"カフェラテ","quantity":\#(quantity),"variantName":"L","amount":\#(quantity * 550),"options":["HOT"]\#(memo)}\#(tea)]"#
+        let items = pasta ? #"""
+        [{"itemId":"line","productId":"pd_pasta","name":"ボロネーゼ","quantity":1,"amount":1280,"options":[],"note":"チーズ抜き"}]
+        """# : #"[{"itemId":"line","productId":"latte","name":"カフェラテ","quantity":\#(quantity),"variantName":"L","amount":\#(quantity * 550),"options":["HOT"]\#(memo)}\#(tea)]"#
         func order() -> String {
             if arguments.contains("--cancelled-history") {
                 return #"""
@@ -86,7 +136,8 @@ private final class CoffeeShop: @unchecked Sendable {
             return #"""
             {"orderId":"placed","orderNumber":"007","status":"\#(BoardStage.statuses[stage])","paymentStatus":\#(payment),
             "channel":"staff","storeId":"cafe","totalAmount":\#(amount),"discountAmount":\#(discount),
-            "placedAt":"\#(Japan.day())T10:12:34+09:00","items":\#(items),"servedItemIds":\#(ids)}
+            "placedAt":"\#(Japan.day())T10:12:34+09:00","items":\#(items),"tableNumber":\#(pasta ? encode("3") : "null"),
+            "servedItemIds":\#(encode(position.servedItemIds)),"servingParts":\#(encode(position.servingParts))}
             """#
         }
         switch path {
@@ -140,7 +191,16 @@ private final class CoffeeShop: @unchecked Sendable {
             return #"[{"id":"temp","name":"温度","selectionType":"single","minSelect":1,"maxSelect":1,"options":[{"name":"HOT","priceDelta":0},{"name":"ICE","priceDelta":0}]}]"#
         case "/v1/menu/recommendations", "/v1/menu/option-presets": return #"{"items":[]}"#
         case "/v1/menu/items/latte/variants", "/v1/menu/items/latte/selections": return "[]"
-        case "/v1/order-board": return String(decoding: try! JSONEncoder().encode(BoardSettings.defaults), as: UTF8.self)
+        case "/v1/order-board":
+            if request.httpMethod == "PUT" {
+                guard let update = decode(BoardSettings.Update.self, from: request),
+                      update.expectedRevision == board.revision else { return nil }
+                board.stages = update.stages
+                board.summaryItems = update.summaryItems
+                board.servingChecklists = update.servingChecklists
+                board.revision += 1
+            }
+            return encode(board)
         case "/v1/orders" where request.httpMethod == "POST":
             guard !placed else { return nil }
             placed = true
@@ -190,8 +250,20 @@ private final class CoffeeShop: @unchecked Sendable {
             if startsWithMemo { addedTea = true }
             else { quantity = 2 }
             return "{}"
-        case "/v1/orders/placed/board-served": served.toggle(); return #"{"servedItemIds":\#(served ? #"["line"]"# : "[]")}"#
-        case "/v1/orders/placed/board-advance": stage = min(stage + 1, 4); return order()
+        case "/v1/orders/placed/board-served":
+            guard let mark = decode(ServingMark.self, from: request), mark.itemId == "line" else { return nil }
+            if let parts = position.servingParts?["line"] {
+                guard let id = mark.partId, parts.contains(where: { $0.id == id }) else { return nil }
+                started = started ?? board.servingChecklists?["pd_pasta"]
+                if mark.served { checks.insert(id) } else { checks.remove(id) }
+            } else {
+                served = mark.served
+            }
+            return encode(position)
+        case "/v1/orders/placed/board-advance":
+            if pasta && stage == 3 && position.servedItemIds.isEmpty { return nil }
+            stage = min(stage + 1, 4)
+            return order()
         case "/v1/orders/placed/board-back": stage = max(stage - 1, 0); return order()
         case "/v1/customers":
             return #"{"customers":[{"customerId":"example","name":"テスト 花子","visitCount":1,"totalAmount":400,"dogs":[]}]}"#

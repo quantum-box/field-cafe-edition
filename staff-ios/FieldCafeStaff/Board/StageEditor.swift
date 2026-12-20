@@ -1,8 +1,14 @@
 import SwiftUI
 
+enum BoardField: Hashable {
+    case stage(String)
+    case includedItem(String, Int)
+}
+
 struct StageEditor: View {
     @EnvironmentObject private var board: LiveBoard
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: BoardField?
     @State private var settings = BoardSettings.defaults
     @State private var ready = false
     @State private var saving = false
@@ -12,10 +18,17 @@ struct StageEditor: View {
     var body: some View {
         Form {
             if ready {
+                if settings.servingChecklists != nil {
+                    ServingEditor(checklists: Binding(
+                        get: { settings.servingChecklists ?? [:] },
+                        set: { settings.servingChecklists = $0 }
+                    ), focused: $focused)
+                }
                 Section {
                     ForEach($settings.stages) { $stage in
                         VStack(alignment: .leading, spacing: 6) {
                             TextField("段階名", text: $stage.label)
+                                .focused($focused, equals: .stage(stage.id))
                             Picker("注文の状態", selection: $stage.status) {
                                 ForEach(BoardStage.defaults) { state in
                                     Text(state.label).tag(state.status)
@@ -27,8 +40,15 @@ struct StageEditor: View {
                     .onDelete { settings.stages.remove(atOffsets: $0) }
                     Button { addStage() } label: { Label("段階を追加", systemImage: "plus") }
                         .disabled(settings.stages.count >= 10)
-                } header: { Text("注文の段階") }
-                footer: { Text("受付済みからお渡し済みまで、店舗で使う順に並べてください。") }
+                } header: {
+                    HStack {
+                        Text("注文の段階")
+                        Spacer()
+                        EditButton().font(.subheadline)
+                    }
+                } footer: {
+                    Text("受付済みからお渡し済みまで、店舗で使う順に並べてください。")
+                }
 
                 Section("今日の集計に表示する項目") {
                     ForEach(BoardSettings.summaries.indices, id: \.self) { index in
@@ -53,14 +73,20 @@ struct StageEditor: View {
         .navigationTitle("注文ボードの設定")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) { EditButton().disabled(!ready || saving) }
             ToolbarItem(placement: .confirmationAction) {
-                Button("保存") { Task { await save() } }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!ready || saving)
+                Button("保存") {
+                    // End editing before the form closes so the keyboard cannot cover the board tabs.
+                    focused = nil
+                    Task { await save() }
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!ready || saving || settings.servingChecklists?.values.contains {
+                    (try? $0.validated()) == nil
+                } == true)
             }
         }
-        .task { await load() }
+        // Returning from the menu picker must keep this unsaved draft.
+        .task { if !ready { await load() } }
         .interactiveDismissDisabled(saving)
     }
 

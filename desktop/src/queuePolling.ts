@@ -24,12 +24,26 @@ export function isClosed(order: Pick<Order, 'status' | 'items' | 'servedItemIds'
   return ['picked_up', 'delivered', 'cancelled'].includes(order.status) && !hasLateItems(order)
 }
 
+/** セットのある注文は一緒に頼んだ単品も含めて数える。単品だけなら従来どおり一括でお渡しできる。 */
+export function remainingForHandover(order: Pick<Order, 'items' | 'servingParts' | 'servedItemIds'>): number {
+  const sets = order.servingParts ?? {}
+  if (!Object.values(sets).some(parts => parts.length > 1)) return 0
+  return order.items.reduce((count, { itemId }) => {
+    if (!itemId) return count
+    const parts = sets[itemId]
+    if (parts?.length) return count + parts.filter(part => !part.served).length
+    return order.servedItemIds?.includes(itemId) ? count : count + 1
+  }, 0)
+}
+
 /**
  * The cursor for the next delta read: the latest change seen so far. Field's
  * bound is inclusive at second precision, so the same row can come back once
  * more; merging by id makes that harmless.
  */
 export function nextCursor(orders: Order[], previous: string | null = null): string | null {
+  // 提供状況を取得できなかった注文は、次の読み取りで必ず取り直す。
+  if (orders.some(order => order.servingUnavailable)) return null
   let latest = previous
   for (const order of orders) {
     if (order.updatedAt && (!latest || order.updatedAt > latest)) latest = order.updatedAt

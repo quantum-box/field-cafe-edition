@@ -23,7 +23,7 @@ export const VIEW_PATHS: Record<View, string> = {
 export const VIEW_TITLES: Record<View, string> = {
   home: 'ホーム',
   kitchen: '厨房モニター',
-  'board-stages': '注文ボードの段階',
+  'board-stages': '注文ボードの設定',
   cashier: '会計・締め',
   order: 'モバイルオーダー',
   reception: 'ドッグラン受付',

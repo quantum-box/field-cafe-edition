@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { fetchMenu, fetchMenuItems, fetchOrderBoard, saveOrderBoard } from './api'
-import { BOARD_STATUSES, boardStagesProblem, itemGroupsProblem, newGroupId, newStageId, type BoardStage, type BoardStatus, type ItemGroup } from './boardStages'
+import { BOARD_STATUSES, boardStagesProblem, itemGroupsProblem, newGroupId, newStageId, type BoardSettings, type BoardStage, type BoardStatus, type ItemGroup } from './boardStages'
+import IncludedItemsEditor, { checklistProblem } from './IncludedItemsEditor'
 import { categoryNamesByProduct, groupByCategory } from './menuGroups'
 
 /**
@@ -13,6 +14,8 @@ import { categoryNamesByProduct, groupByCategory } from './menuGroups'
 export default function OrderBoardStages() {
   const [stages, setStages] = useState<BoardStage[]>([])
   const [groups, setGroups] = useState<ItemGroup[]>([])
+  const [products, setProducts] = useState<Map<string, string> | null>()
+  const [servingChecklists, setServingChecklists] = useState<BoardSettings['servingChecklists']>()
   // メニューのカテゴリ名（注文入力と同じ並び）。
   const [menuCategories, setMenuCategories] = useState<string[]>([])
   const [revision, setRevision] = useState(0)
@@ -26,6 +29,7 @@ export default function OrderBoardStages() {
     fetchOrderBoard(controller.signal).then(settings => {
       setStages(settings.stages)
       setGroups(settings.groups)
+      setServingChecklists(settings.servingChecklists)
       setRevision(settings.revision)
       setLoaded(true)
     }).catch(cause => {
@@ -35,8 +39,16 @@ export default function OrderBoardStages() {
       fetchMenu(controller.signal),
       fetchMenuItems(controller.signal).catch(() => []),
     ]).then(([menu, admin]) => {
-      if (!controller.signal.aborted) setMenuCategories(groupByCategory(menu, categoryNamesByProduct(admin)).map(group => group.name))
-    }).catch(() => {})
+      if (controller.signal.aborted) return
+      const names = new Map(menu.items.map(item => [item.id, item.name]))
+      for (const item of admin) {
+        if (item.storefrontProductId) names.set(item.storefrontProductId, item.name)
+      }
+      setProducts(names)
+      setMenuCategories(groupByCategory(menu, categoryNamesByProduct(admin)).map(group => group.name))
+    }).catch(() => {
+      if (!controller.signal.aborted) setProducts(null)
+    })
     return () => controller.abort()
   }, [])
 
@@ -87,7 +99,7 @@ export default function OrderBoardStages() {
   }
   // 割り当て済みでもメニューから消えたカテゴリは、外せるように並べておく。
   const categoryChoices = [...menuCategories, ...groups.flatMap(group => group.categories).filter(name => !menuCategories.includes(name))]
-  const problem = boardStagesProblem(stages) ?? itemGroupsProblem(groups)
+  const problem = boardStagesProblem(stages) ?? itemGroupsProblem(groups) ?? checklistProblem(servingChecklists)
 
   const save = async (event: FormEvent) => {
     event.preventDefault()
@@ -103,9 +115,12 @@ export default function OrderBoardStages() {
         stages.map(stage => ({ ...stage, label: stage.label.trim() })),
         revision,
         groups.map(group => ({ ...group, label: group.label.trim() })),
+        servingChecklists && Object.fromEntries(Object.entries(servingChecklists).map(([id, setting]) =>
+          [id, { ...setting, includedItems: setting.includedItems.map(name => name.trim()) }])),
       )
       setStages(saved.stages)
       setGroups(saved.groups)
+      setServingChecklists(saved.servingChecklists)
       setRevision(saved.revision)
       setMessage('保存しました。注文状況・厨房モニター・スタッフアプリに反映されます。')
     } catch (cause) {
@@ -120,13 +135,17 @@ export default function OrderBoardStages() {
       <section className="page-intro">
         <div>
           <p className="section-code">Order board</p>
-          <h1>注文ボードの段階</h1>
+          <h1>注文ボードの設定</h1>
         </div>
-        <p>注文が進む段階の名前と数を決めます。段階ごとに、注文のどの状態にあたるかを選んでください。「注文を確認」のような使わない状態は飛ばせます。</p>
+        <p>注文が進む段階と品目のまとめを設定します。{servingChecklists && 'セットで出す品は「提供チェック」に登録できます。'}</p>
       </section>
       {!loaded && !error && <p role="status">段階を読み込んでいます。</p>}
       {loaded && (
-        <form onSubmit={event => void save(event)}>
+        <form onSubmit={event => void save(event)} onKeyDown={event => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || !(event.target instanceof HTMLInputElement)) return
+          event.preventDefault()
+          if ((event.metaKey || event.ctrlKey) && !busy && !problem) event.currentTarget.requestSubmit()
+        }}>
           <ol className="board-stage-list">
             {stages.map((stage, index) => (
               <li key={stage.id} className="board-stage-row">
@@ -185,6 +204,17 @@ export default function OrderBoardStages() {
             </ol>
             <button type="button" disabled={groups.length >= 10} onClick={addGroup}>まとめを足す</button>
           </section>
+          {servingChecklists && (products ? (
+            <IncludedItemsEditor menu={products} items={servingChecklists}
+              onChange={items => { setMessage(null); setServingChecklists(items) }} />
+          ) : (
+            <section className="board-group-section board-included">
+              <h2>提供チェック</h2>
+              {products === null
+                ? <p role="alert">メニューを読み込めませんでした。提供チェックを編集するには画面を開き直してください。</p>
+                : <p>メニューを読み込んでいます。</p>}
+            </section>
+          ))}
           {problem && <p className="board-stage-problem">{problem}</p>}
           <button type="submit" className="primary-button" disabled={busy || problem !== null}>{busy ? '保存中…' : '保存する'}</button>
         </form>

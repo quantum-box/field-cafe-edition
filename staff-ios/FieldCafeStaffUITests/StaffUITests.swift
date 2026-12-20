@@ -28,6 +28,12 @@ final class StaffUITests: XCTestCase {
     }
 
     @MainActor
+    private func expectValue(_ element: XCUIElement, _ value: String, file: StaticString = #filePath, line: UInt = #line) {
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, file: file, line: line)
+    }
+
+    @MainActor
     private func capture(_ app: XCUIApplication, _ name: String) {
         let image = XCTAttachment(screenshot: app.screenshot())
         image.name = name
@@ -108,7 +114,7 @@ final class StaffUITests: XCTestCase {
         } else {
             amount.typeText("50")
         }
-        XCTAssertEqual(amount.value as? String, "50")
+        expectValue(amount, "50")
         tap(app.buttons["適用"])
         XCTAssertTrue(app.staticTexts["小計 ¥550 − 値引き ¥50"].waitForExistence(timeout: 10))
         tap(app.buttons["会計"])
@@ -171,6 +177,97 @@ final class StaffUITests: XCTestCase {
         tap(tea)
         XCTAssertEqual(tea.value as? String, "提供済み")
         XCTAssertTrue(latte.isEnabled)
+    }
+
+    @MainActor
+    func testServingChecklistCanBeCorrectedBeforeHandover() {
+        let app = launch(["--serving-checklist"])
+        tap(app.buttons["注文ボード"])
+        let main = app.buttons["serve.line.main"]
+        let starter = app.buttons["serve.line.included:前菜"]
+        let bread = app.buttons["serve.line.included:パン"]
+        tap(starter)
+        expectValue(starter, "提供済み")
+        expectValue(main, "未提供")
+        XCTAssertEqual(app.staticTexts["serving.remaining"].label, "あと2品をチェックするとお渡し完了")
+        XCTAssertFalse(app.buttons["「お渡し済み」にする"].exists)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let card = app.buttons.matching(NSPredicate(format: "label CONTAINS 'チーズ抜き' AND label CONTAINS '1/3'")).firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+        }
+        capture(app, "swift-serving-one")
+        tap(bread)
+        expectValue(bread, "提供済み")
+        XCTAssertEqual(app.staticTexts["serving.remaining"].label, "あと1品をチェックするとお渡し完了")
+        capture(app, "swift-serving-two")
+        tap(bread)
+        expectValue(bread, "未提供")
+        expectValue(starter, "提供済み")
+        tap(main)
+        tap(bread)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            tap(button(app, starting: "今日のお渡し済み"))
+        }
+        XCTAssertTrue(app.staticTexts["お渡し済み"].firstMatch.waitForExistence(timeout: 10))
+        expectValue(main, "提供済み")
+        let locked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: bread)
+        XCTAssertEqual(XCTWaiter.wait(for: [locked], timeout: 10), .completed)
+        capture(app, "swift-serving-finished")
+    }
+
+    @MainActor
+    func testChooseMenuAndEnterTheFirstSide() {
+        let app = launch(["--serving-checklist"])
+        tap(app.buttons["注文ボード"])
+        tap(app.buttons["注文ボードの設定"])
+        tap(app.buttons["ボロネーゼに付く品 2 を削除"])
+        tap(app.buttons["ボロネーゼに付く品 1 を削除"])
+        tap(app.buttons["メニューを選ぶ"])
+        let pasta = button(app, starting: "ボロネーゼ")
+        XCTAssertTrue(pasta.waitForExistence(timeout: 12))
+        capture(app, "swift-serving-picker")
+        let search = app.textFields["メニューを検索"]
+        tap(search)
+        search.typeText("ボロ")
+        XCTAssertFalse(button(app, starting: "紅茶").exists)
+        tap(pasta)
+        let name = app.textFields["ボロネーゼに付く品 1"]
+        tap(name)
+        XCTAssertFalse(app.buttons["ボロネーゼに付く品 2 を削除"].exists)
+        XCTAssertFalse(app.buttons["保存"].isEnabled)
+        name.typeText("Bread\n")
+        tap(app.buttons["保存"])
+        XCTAssertTrue(app.buttons["serve.line.included:Bread"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["serve.line.included:前菜"].exists)
+    }
+
+    @MainActor
+    func testServingSettingsApplyUntilTheFirstCheck() {
+        let app = launch(["--serving-checklist"])
+        tap(app.buttons["注文ボード"])
+        tap(app.buttons["注文ボードの設定"])
+        let add = app.buttons["品を足す"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        capture(app, "swift-serving-settings")
+        tap(add)
+        let third = app.textFields["ボロネーゼに付く品 3"]
+        tap(third)
+        third.typeText("Soup")
+        expectValue(third, "Soup")
+        tap(app.buttons["保存"])
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                               object: app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 12), .completed)
+        let soup = app.buttons["serve.line.included:Soup"]
+        tap(soup)
+        expectValue(soup, "提供済み")
+        tap(app.buttons["注文ボードの設定"])
+        tap(app.buttons["ボロネーゼに付く品 3 を削除"])
+        tap(app.buttons["保存"])
+        tap(app.buttons["注文履歴"])
+        tap(app.buttons["history.order"].firstMatch)
+        XCTAssertTrue(soup.waitForExistence(timeout: 10))
+        expectValue(soup, "提供済み")
     }
 
     @MainActor

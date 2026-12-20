@@ -1,13 +1,14 @@
-import { watchBoard } from './boardEvents'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { advanceBoardStage, advanceOrder, markItemServed, fetchMenu, fetchMenuItems, fetchOrderBoard, fetchOrderChanges, fetchOrders, type Order, type OrderTransition } from './api'
-import { DEFAULT_BOARD_STAGES, boardStep, groupOrderItems, type BoardStage, type ItemGroup } from './boardStages'
+import { useEffect, useState } from 'react'
+import { fetchMenu, fetchMenuItems, type Order } from './api'
+import { boardStep, groupOrderItems } from './boardStages'
 import { categoryNamesByProduct, groupByCategory, type MenuGroup } from './menuGroups'
-import { hasLateItems, isClosed, mergeOrderChanges, nextCursor, type QueueScope } from './queuePolling'
+import { hasLateItems, isClosed, remainingForHandover, type QueueScope } from './queuePolling'
 import TableVisitControl from './TableVisitControl'
 import CounterOrderEditor from './CounterOrderEditor'
 import { printOrder } from './orderPrinting'
 import { useOrderAlerts } from './useOrderAlerts'
+import ServingChecklist from './ServingChecklist'
+import { useOrderBoard } from './useOrderBoard'
 import OrderCustomerEditor from './OrderCustomerEditor'
 import { useCurrentStore } from './auth/useCurrentStore'
 import OrderStorePicker, { showsOrder, useOrderStore } from './OrderStorePicker'
@@ -22,23 +23,12 @@ const STATUS_LABELS: Record<string, string> = {
   cancelled: '取消',
 }
 
-// Recover missed hints and writes from older clients.
-const POLL_INTERVAL_MS = 5_000
-
 export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
-  const [orders, setOrders] = useState<Order[]>([])
-  const [servingItem, setServingItem] = useState<string | null>(null)
   const [scope, setScope] = useState<QueueScope>('open')
-  const [error, setError] = useState<string | null>(null)
-  const [busyId, setBusyId] = useState<string | null>(null)
-  const [live, setLive] = useState(false)
-  const [loaded, setLoaded] = useState(false)
-  // The latest change seen, as Field stamped it. Null until the full read.
-  const cardVersion = useRef(0)
-  const cursor = useRef<string | null>(null)
+  const store = useCurrentStore()
+  const { orders, stages, itemGroups, loaded, live, error, loadAll, checks, busyId, advance } = useOrderBoard(store?.id, scope)
   const [counterOrder, setCounterOrder] = useState<Order | null>(null)
   const [customerOrder, setCustomerOrder] = useState<Order | null>(null)
-  const store = useCurrentStore()
   // 注文入力と同じ店舗を見る。選んだ店舗の注文と、店舗の入っていない注文だけ出す。
   const orderStore = useOrderStore(true, store?.id)
   const storeOrders = orders.filter(order => showsOrder(order, orderStore.storeId))
@@ -52,8 +42,6 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
     const timer = setInterval(() => setNow(Date.now()), 30_000)
     return () => clearInterval(timer)
   }, [])
-  // 品目のまとめ（例: ドリンク・フード）。空なら品目を分けずに出す。
-  const [itemGroups, setItemGroups] = useState<ItemGroup[]>([])
   const wantsCategories = kitchen || itemGroups.length > 0
   useEffect(() => {
     const controller = new AbortController()
@@ -72,127 +60,6 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
   const selectedCategory = categories.find(group => group.id === category)
   const productIds = selectedCategory ? new Set(selectedCategory.items.map(item => item.id)) : null
   const displayed = storeOrders.filter(order => !kitchen || ['placed', 'confirmed', 'preparing', 'ready'].includes(order.status) || hasLateItems(order)).filter(order => !productIds || order.items.some(item => productIds.has(item.productId)))
-
-  const loadAll = useCallback(
-    async (signal?: AbortSignal) => {
-      try {
-        const version = cardVersion.current
-        const next = await fetchOrders(scope, signal)
-        // The socket queued a newer read. Never erase its card with an older list.
-        if (signal?.aborted || version !== cardVersion.current) return
-        cursor.current = nextCursor(next)
-        setOrders(next)
-        setError(null)
-      } catch (caught) {
-        if (signal?.aborted) return
-        setError(caught instanceof Error ? caught.message : '注文を取得できませんでした')
-      } finally {
-        if (!signal?.aborted) setLoaded(true)
-      }
-    },
-    [scope],
-  )
-
-  const loadChanges = useCallback(
-    async (signal?: AbortSignal) => {
-      const since = cursor.current
-      if (!since) return loadAll(signal)
-      try {
-        const changes = await fetchOrderChanges(since, signal)
-        if (signal?.aborted) return
-        cursor.current = nextCursor(changes, since)
-        setOrders((current) => mergeOrderChanges(current, changes, scope))
-        setError(null)
-      } catch (caught) {
-        if (signal?.aborted) return
-        setError(caught instanceof Error ? caught.message : '注文を取得できませんでした')
-      }
-    },
-    [loadAll, scope],
-  )
-
-  // 店の段階。読めないうちは、これまでの段階で出す。
-  const [stages, setStages] = useState<BoardStage[]>(DEFAULT_BOARD_STAGES)
-  const loadStages = useCallback((signal?: AbortSignal) => {
-    fetchOrderBoard(signal).then(settings => {
-      if (signal?.aborted) return
-      setStages(settings.stages)
-      setItemGroups(settings.groups)
-    }).catch(() => {})
-  }, [])
-  useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    cursor.current = null
-    setLive(false)
-    setLoaded(false)
-    setOrders([])
-    setStages(DEFAULT_BOARD_STAGES)
-    setItemGroups([])
-    // One read at a time. If more hints arrive, do one trailing read after this response.
-    let reading = false
-    let pending = false
-    let full = false
-    const refresh = async (reset: boolean) => {
-      full ||= reset
-      pending = true
-      if (reading) return
-      reading = true
-      while (pending && !signal.aborted) {
-        const all = full
-        pending = full = false
-        const orders = all ? loadAll(signal) : loadChanges(signal)
-        if (all) loadStages(signal)
-        await orders
-      }
-      reading = false
-    }
-    void refresh(true)
-    const timer = setInterval(() => void refresh(false), POLL_INTERVAL_MS)
-    if (store) watchBoard(store.id, signal, refresh, setLive, order => {
-      // Only authoritative reads advance the cursor. A card can arrive out of order.
-      cardVersion.current++
-      setOrders(current => current.some(item => item.orderId === order.orderId)
-        ? current : mergeOrderChanges(current, [order], scope))
-    })
-    return () => {
-      controller.abort()
-      clearInterval(timer)
-    }
-  }, [loadAll, loadChanges, loadStages, store?.id, scope])
-
-  const advance = async (order: Order, transition: OrderTransition | { fromStageId: string }) => {
-    setBusyId(order.orderId)
-    setError(null)
-    try {
-      const updated = typeof transition === 'string'
-        ? await advanceOrder(order.orderId, transition)
-        : await advanceBoardStage(order.orderId, transition.fromStageId)
-      setOrders((current) => mergeOrderChanges(current, [updated], scope))
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : '注文を更新できませんでした')
-      // 段階の設定が変わった・ほかの端末が進めたなどで断られた。読み直す。
-      if (typeof transition !== 'string') {
-        loadStages()
-        void loadAll()
-      }
-    } finally {
-      setBusyId(null)
-    }
-  }
-
-  const toggleServed = async (order: Order, itemId: string, served: boolean) => {
-    setServingItem(itemId)
-    setError(null)
-    try {
-      const result = await markItemServed(order.orderId, itemId, served)
-      setOrders((current) => current.map((o) => (o.orderId === order.orderId ? { ...o, servedItemIds: result.servedItemIds } : o)))
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : '「出した」を記録できませんでした')
-    } finally {
-      setServingItem(null)
-    }
-  }
 
   return (
     <div className={`order-queue ${kitchen ? 'kitchen-queue' : ''}`}>
@@ -232,9 +99,9 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
         </button>
       </div>
 
-      {error && (
+      {(checks.error || error) && (
         <p className="step-error" role="alert">
-          {error}
+          {checks.error || error}
         </p>
       )}
 
@@ -244,6 +111,8 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
         {displayed.map((order) => {
           const step = boardStep(stages, order)
           const next = step?.next ?? null
+          const remaining = remainingForHandover(order)
+          const waiting = next?.status === 'picked_up' && (remaining > 0 || order.servingUnavailable)
           return (
             <li key={order.orderId} className={`queue-card status-${order.status}`}>
               <header>
@@ -270,13 +139,21 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
               {customerOrder?.orderId === order.orderId && <OrderCustomerEditor key={`${store?.id ?? ''}:${order.orderId}`} orderId={order.orderId} orderNumber={order.orderNumber || order.orderId} onClose={() => setCustomerOrder(null)} onChanged={() => void loadAll()} />}
               {!kitchen && <button onClick={() => setCounterOrder(order)}>会計・数量変更</button>}
               {counterOrder?.orderId === order.orderId && <CounterOrderEditor key={order.orderId} id={order.orderId} onClose={() => setCounterOrder(null)} onChanged={() => void loadAll()} />}
+              {order.servingUnavailable && <p className="queue-meta" role="status">提供状況を読み直しています。チェックは読み込み後にできます。</p>}
               {groupOrderItems(order.items.filter(item => !productIds || productIds.has(item.productId)), itemGroups, categoryByProduct).map(section => (
               <div key={section.label ?? ''} className="queue-item-group">
               {section.label && <h3 className="queue-item-group-label">{section.label}</h3>}
               <ul className="queue-items">
                 {section.items.map((item, index) => {
                   const choices = [item.variantName, ...(item.options ?? [])].filter(Boolean).join(' / ')
-                  const served = !!item.itemId && (order.servedItemIds ?? []).includes(item.itemId)
+                  const itemId = item.itemId
+                  const served = !!itemId && (order.servedItemIds ?? []).includes(itemId)
+                  const parts = itemId ? checks.partsFor(order, itemId) : undefined
+                  if (itemId && parts?.length) {
+                    return <ServingChecklist key={itemId} item={item} parts={parts}
+                      readOnly={!!order.servingUnavailable || isClosed(order) || (order.status === 'picked_up' && (served || parts.every(part => part.served))) || busyId === order.orderId}
+                      onChange={(partId, checked) => checks.toggle(order, itemId, checked, partId)} />
+                  }
                   return (
                     <li key={`${item.productId}-${index}`} className={served ? 'is-served' : undefined}>
                       <span>
@@ -291,8 +168,8 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
                           className="queue-serve"
                           aria-pressed={served}
                           aria-label={`${item.name}を${served ? '出していないに戻す' : '出した'}`}
-                          disabled={servingItem === item.itemId}
-                          onClick={() => item.itemId && void toggleServed(order, item.itemId, !served)}
+                          disabled={order.servingUnavailable || checks.saving(order.orderId, item.itemId) || busyId === order.orderId}
+                          onClick={() => itemId && checks.toggle(order, itemId, !served)}
                         >
                           {served ? '✓ 出した' : '出した'}
                         </button>
@@ -308,10 +185,10 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
                   <button
                     type="button"
                     className="primary-button"
-                    disabled={busyId === order.orderId}
+                    disabled={busyId === order.orderId || checks.saving(order.orderId) || waiting}
                     onClick={() => step && void advance(order, { fromStageId: step.current.id })}
                   >
-                    「{next.label}」にする
+                    {waiting && order.servingUnavailable ? '提供状況を確認中' : waiting ? `未提供 あと${remaining}品` : `「${next.label}」にする`}
                   </button>
                 ) : (
                   <span className="queue-closed">{isClosed(order) ? '対応済み' : order.status === 'picked_up' ? 'お渡しのあとに追加あり' : '支払いの確認待ち'}</span>
@@ -320,7 +197,7 @@ export default function OrderQueue({ kitchen = false }: { kitchen?: boolean }) {
                   <button
                     type="button"
                     className="back-button"
-                    disabled={busyId === order.orderId}
+                    disabled={busyId === order.orderId || checks.saving(order.orderId)}
                     onClick={() => void advance(order, 'cancel')}
                   >
                     取り消す

@@ -18,6 +18,9 @@ struct OrderContent: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             Divider()
+            if order.servingUnavailable == true {
+                Notice("提供状況を読み直しています。チェックは読み込み後にできます。")
+            }
             lines
             if !order.cancelled {
                 actions
@@ -73,8 +76,17 @@ struct OrderContent: View {
         }
     }
 
-    private func line(_ item: Order.Item) -> some View {
-        let served = order.servedItemIds.contains(item.itemId)
+    @ViewBuilder private func line(_ item: Order.Item) -> some View {
+        if order.parts(for: item).isEmpty {
+            single(item)
+        } else {
+            ServingLines(order: order, item: item, showAmount: showDate)
+            if order.commonMemo == nil, let note = item.note?.nonBlank { memo(note) }
+        }
+    }
+
+    private func single(_ item: Order.Item) -> some View {
+        let served = order.isServed(item)
         return Button {
             board.toggle(item, on: order)
         } label: {
@@ -97,7 +109,7 @@ struct OrderContent: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(item.itemId.isEmpty || order.cancelled)
+        .disabled(!order.canCheck(item, completing: board.completing(order.id)))
         .accessibilityValue(served ? "提供済み" : "未提供")
         .accessibilityHint(served ? "提供済みを取り消す" : "提供済みにする")
     }
@@ -109,9 +121,17 @@ struct OrderContent: View {
     @ViewBuilder private var actions: some View {
         if let next = board.settings.step(for: order, back: false) {
             let waiting = next.status == "picked_up" && !order.allServed
-            PrimaryButton(waiting ? "全品をチェックするとお渡し完了" : "「\(next.label)」にする") {
-                board.advance(order)
-            }.disabled(waiting)
+            if waiting, let remaining = order.remainingToServe {
+                Text(remaining == 0 ? "提供状況を保存しています" : "あと\(remaining)品をチェックするとお渡し完了")
+                    .font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .accessibilityIdentifier("serving.remaining")
+            } else {
+                PrimaryButton(waiting ? "全品をチェックするとお渡し完了" : "「\(next.label)」にする") {
+                    board.advance(order)
+                }.disabled(waiting)
+            }
         }
         if let previous = board.settings.step(for: order, back: true) {
             Button { board.advance(order, back: true) } label: {

@@ -622,6 +622,17 @@ export interface OrderItem {
   note: string | null
 }
 
+export interface ServingPart {
+  id: string
+  name: string
+  served: boolean
+}
+
+export interface ServingStatus {
+  servedItemIds: string[]
+  servingParts?: Record<string, ServingPart[]>
+}
+
 export interface Order {
   orderId: string
   orderNumber?: string
@@ -649,6 +660,10 @@ export interface Order {
   boardStageId?: string | null
   /** 注文ボードで「出した」にした品目の ID。 */
   servedItemIds?: string[]
+  /** 読み直し待ちの間は、セットを単品として出さない。 */
+  servingUnavailable?: boolean
+  /** セットの明細ごとの提供チェック。本体が先頭。 */
+  servingParts?: Record<string, ServingPart[]>
 }
 
 /** A size or kind of one product. `priceDelta` is whole yen on the list price. */
@@ -869,8 +884,8 @@ export function fetchOrderBoard(signal?: AbortSignal): Promise<BoardSettings> {
   return request<unknown>('/v1/order-board', { signal }).then(boardSettingsFrom)
 }
 
-export function saveOrderBoard(stages: BoardStage[], expectedRevision: number, groups?: ItemGroup[]): Promise<BoardSettings> {
-  return request<unknown>('/v1/order-board', { method: 'PUT', body: JSON.stringify({ stages, groups, expectedRevision }) }).then(boardSettingsFrom)
+export function saveOrderBoard(stages: BoardStage[], expectedRevision: number, groups?: ItemGroup[], servingChecklists?: BoardSettings['servingChecklists']): Promise<BoardSettings> {
+  return request<unknown>('/v1/order-board', { method: 'PUT', body: JSON.stringify({ stages, groups, servingChecklists, expectedRevision }) }).then(boardSettingsFrom)
 }
 
 /**
@@ -882,8 +897,8 @@ export function advanceBoardStage(orderId: string, fromStageId: string): Promise
 }
 
 /** 注文の品目 1 つを「出した」にする、または取り消す。今の「出した」品目を返す。 */
-export function markItemServed(orderId: string, itemId: string, served: boolean): Promise<{ servedItemIds: string[] }> {
-  return request<{ servedItemIds: string[] }>(`/v1/orders/${encodeURIComponent(orderId)}/board-served`, { method: 'POST', body: JSON.stringify({ itemId, served }) })
+export function markItemServed(orderId: string, itemId: string, served: boolean, partId?: string): Promise<ServingStatus> {
+  return request<ServingStatus>(`/v1/orders/${encodeURIComponent(orderId)}/board-served`, { method: 'POST', body: JSON.stringify({ itemId, partId, served }) })
 }
 
 export function advanceOrder(orderId: string, transition: OrderTransition): Promise<Order> {
