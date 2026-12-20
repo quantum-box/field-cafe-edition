@@ -63,6 +63,13 @@ final class StaffUITests: XCTestCase {
     @MainActor
     func testRegisteredDiscountRecalculatesWithQuantity() {
         let app = launch()
+        tap(app.buttons["サイドメニュー"])
+        tap(button(app, starting: "メニュー・顧客"))
+        tap(app.buttons["メニュー管理"])
+        tap(app.buttons["割引管理"])
+        tap(app.buttons["閉じる"])
+        tap(app.buttons["サイドメニュー"])
+        tap(app.buttons["注文"])
         tap(button(app, starting: "紅茶、"))
         tap(app.buttons["割引"])
         let discount = app.buttons["discount.d"]
@@ -72,7 +79,13 @@ final class StaffUITests: XCTestCase {
         tap(button(app, starting: "紅茶、"))
         tap(app.buttons["割引"])
         tap(discount)
-        tap(app.buttons["注文を確認"])
+        let review = app.buttons["注文を確認"]
+        let tabs = app.tabBars.firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 8))
+        XCTAssertTrue(tabs.waitForExistence(timeout: 8))
+        capture(app, "割引適用後の注文入力")
+        XCTAssertLessThanOrEqual(review.frame.maxY, tabs.frame.minY)
+        tap(review)
         XCTAssertTrue(app.buttons["注文を送信　¥720"].waitForExistence(timeout: 8))
         capture(app, "登録割引")
         tap(app.buttons["紅茶を減らす"])

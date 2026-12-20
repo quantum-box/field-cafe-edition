@@ -25,6 +25,7 @@ struct DiscountManager: View {
             }
             .navigationTitle("割引管理").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { CloseButton() } }
+            .task { try? await pad.loadDiscounts(store: board.store?.id) }
             .refreshable { try? await pad.loadDiscounts(store: board.store?.id) }
             .sheet(item: $editing) { rule in
                 if let catalog = pad.discounts { DiscountEditor(rule: rule, catalog: catalog) }
@@ -85,7 +86,8 @@ private struct DiscountEditor: View {
                         ForEach(DiscountRule.Scope.allCases, id: \.self) { Text($0.label).tag($0) }
                     }.onChange(of: rule.scope) { _ in rule.targets = [] }
                     if rule.scope != .all {
-                        selection("対象の" + rule.scope.label, catalog.choices(rule.scope), $rule.targets)
+                        selection("対象の" + rule.scope.label, catalog.choices(rule.scope), $rule.targets,
+                                  scope: rule.scope)
                     }
                     selection("除外する商品", catalog.products, $rule.excludedProducts)
                     if rule.scope == .product && !Set(rule.targets).isDisjoint(with: rule.excludedProducts) {
@@ -119,9 +121,10 @@ private struct DiscountEditor: View {
         }
     }
 
-    private func selection(_ title: String, _ choices: [DiscountCatalog.Choice], _ ids: Binding<[String]>) -> some View {
+    private func selection(_ title: String, _ choices: [DiscountCatalog.Choice], _ ids: Binding<[String]>,
+                           scope: DiscountRule.Scope = .product) -> some View {
         NavigationLink {
-            DiscountTargets(title: title, choices: choices, ids: ids)
+            DiscountTargets(title: title, choices: choices, scope: scope, ids: ids)
         } label: { ValueRow(title, "\(ids.wrappedValue.count)件") }
     }
 
@@ -140,15 +143,32 @@ private struct DiscountEditor: View {
 private struct DiscountTargets: View {
     let title: String
     let choices: [DiscountCatalog.Choice]
+    let scope: DiscountRule.Scope
     @Binding var ids: [String]
     @State private var search = ""
 
+    private var emptyMessage: String {
+        switch scope {
+        case .variant:
+            return "対象にできる種類がありません。メニューの編集画面で「選択肢」の「サイズ・種類」に登録してください。選択肢セットは割引の対象にできません。"
+        case .category:
+            return "対象にできるカテゴリがありません。メニューの編集画面で商品にカテゴリを設定してください。"
+        case .product, .all:
+            return "対象にできる商品がありません。"
+        }
+    }
+
     var body: some View {
+        let filtered = choices.filter { search.isEmpty || MenuSearch($0.name).matches(search) }
         List {
-            ForEach(ids.filter { id in !choices.contains { $0.id == id } }, id: \.self) { id in
-                Button("登録解除済みの項目を外す（\(id)）") { ids.removeAll { $0 == id } }
+            if filtered.isEmpty {
+                Text(choices.isEmpty ? emptyMessage : "検索に一致する項目がありません。")
+                    .foregroundStyle(.secondary)
             }
-            ForEach(choices.filter { search.isEmpty || MenuSearch($0.name).matches(search) }) { option in
+            ForEach(ids.filter { id in !choices.contains { $0.id == id } }, id: \.self) { id in
+                Button("登録解除済みの項目を外す") { ids.removeAll { $0 == id } }
+            }
+            ForEach(filtered) { option in
                 let selected = ids.contains(option.id)
                 Button {
                     if selected { ids.removeAll { $0 == option.id } }
