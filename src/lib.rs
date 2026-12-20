@@ -250,6 +250,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             post(table_qr::maintenance),
         )
         .route("/v1/counter/orders", get(counter::orders))
+        .route(
+            "/v1/menu/discounts",
+            get(counter::discounts).put(counter::save_discount),
+        )
         .route("/v1/counter/day", get(counter::day))
         .route("/v1/counter/close", post(counter::close))
         .route("/v1/orders/{order_id}/counter", get(counter::inspect))

@@ -281,6 +281,21 @@ impl FieldClient {
         .await
     }
 
+    /// Only for a fresh cart owned by this request, before checkout or after a definite refusal.
+    pub(crate) async fn release_counter_cart(
+        &self,
+        credentials: FieldCredentials<'_>,
+        cart_id: &str,
+    ) {
+        let path = format!("{CARTS_PATH}/{cart_id}/clear");
+        if let Err(error) = self
+            .request::<Value>(Method::POST, &path, credentials, None)
+            .await
+        {
+            tracing::warn!(%error,cart_id,"failed to release a rejected staff cart");
+        }
+    }
+
     pub async fn add_cart_item(
         &self,
         credentials: FieldCredentials<'_>,
@@ -311,6 +326,9 @@ impl FieldClient {
         });
         if let Some(customer_id) = input.customer_id {
             body["customer_id"] = json!(customer_id);
+        }
+        if let Some(discount) = input.counter_discount {
+            body["counter_discount"] = json!(discount);
         }
         if let Some(coupon_code) = input.coupon_code {
             body["coupon_code"] = json!(coupon_code);
@@ -1209,6 +1227,7 @@ impl OrderTransition {
 }
 
 pub struct CheckoutInput<'a> {
+    pub counter_discount: Option<&'a crate::orders::CounterDiscountSelection>,
     pub cart_id: &'a str,
     pub customer_name: Option<&'a str>,
     pub customer_id: Option<&'a str>,
@@ -1362,9 +1381,11 @@ pub struct Order {
     #[serde(default)]
     pub store_id: Option<String>,
     pub total_nanodollar: i64,
-    /// クーポン値引き額。古い Field 応答にはない。
+    /// クーポン・登録割引などの値引き額。古い Field 応答にはない。
     #[serde(default)]
     pub discount_nanodollar: i64,
+    #[serde(default)]
+    pub counter_discount_name: Option<String>,
     pub created_at: String,
     /// 店頭で会計した払い方。Field の注文一覧だけが返す。古い Field には無い。
     #[serde(default)]

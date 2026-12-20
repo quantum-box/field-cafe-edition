@@ -221,6 +221,18 @@ pub fn trailing(feature: &Feature, item: &Value) -> String {
 pub fn detail_rows(feature: &Feature, item: &Value) -> Vec<(String, String)> {
     let title = title(feature, item);
     let mut rows: Vec<(String, String)> = Vec::new();
+    if is_order(feature)
+        && let Some(discount) = item["discountAmount"].as_i64().filter(|d| *d > 0)
+        && let Some(total) = item["totalAmount"].as_i64()
+    {
+        rows.push(("小計".into(), crate::staff::yen(total + discount)));
+        rows.push((
+            item["counterDiscountName"]
+                .as_str()
+                .map_or_else(|| "値引き".to_owned(), |name| format!("割引（{name}）")),
+            format!("−{}", crate::staff::yen(discount)),
+        ));
+    }
     for (key, label, _) in FIELDS {
         let Some(text) = format_field(key, item) else {
             continue;
@@ -570,6 +582,15 @@ pub fn menu_groups(items: &[Value]) -> Vec<(String, Vec<Value>)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn order_history_separates_adjustments_from_products() {
+        let order = serde_json::json!({"counterDiscountName":"ランチ","totalAmount":900,"discountAmount":100,"items":[{"name":"ラテ","quantity":2}]});
+        let rows = detail_rows(&ALL_ORDERS, &order);
+        assert!(rows.contains(&("割引（ランチ）".into(), "−¥100".into())));
+        assert!(rows.contains(&("小計".into(), "¥1,000".into())));
+        assert_eq!(line_rows(&order).len(), 1);
+    }
+
     use super::{
         ALL_ORDERS, MENU_ITEMS, UNCATEGORISED, address, detail_rows, id, line_rows, menu_groups,
         money, sort_by_category, subtitle,

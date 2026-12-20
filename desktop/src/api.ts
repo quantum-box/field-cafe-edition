@@ -620,8 +620,9 @@ export interface Order {
   storeId?: string | null
   customerLinkStatus?: 'confirmed' | 'unconfirmed'
   totalAmount: number
-  /** Field のクーポン値引き額（円）。 */
+  /** Field の値引き額（円）。 */
   discountAmount?: number
+  counterDiscountName?: string
   /** 飲食割引券: applied=値引き済み, used=使用済み, expired=受付日以外。 */
   mealVoucherStatus?: 'applied' | 'used' | 'expired'
   placedAt: string
@@ -977,6 +978,7 @@ export interface CounterOrder {
   change?: number
   /** 値引き前の金額・値引き（クーポン込み）・手で入れた値引き。古い Field は返さないので、無ければ値引きなし。 */
   subtotal?: number; discount?: number; manualDiscount?: number
+  registeredDiscount?: { rule: { name: string } }
 }
 export type CounterAction = 'amend' | 'counter-payment' | 'counter-refund' | 'counter-discount'
 export interface CounterCommand {

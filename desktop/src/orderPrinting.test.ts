@@ -36,3 +36,16 @@ it('does not claim an unpaid order was paid', () => {
     orderPrintDocument({ ...order, paymentStatus: 'paid' }, 'receipt', 'Cafe'),
   ).toContain('支払済み')
 })
+it('prints a named adjustment only on the receipt', () => {
+  const discounted = {
+    ...order,
+    totalAmount: 400,
+    discountAmount: 100,
+    counterDiscountName: '<ランチ割>',
+  }
+  const receipt = orderPrintDocument(discounted, 'receipt', 'Cafe')
+  expect(receipt).toContain('小計 500円')
+  expect(receipt).toContain('&lt;ランチ割&gt; −100円')
+  expect(receipt).toContain('合計 400円')
+  expect(orderPrintDocument(discounted, 'kitchen', 'Cafe')).not.toContain('ランチ割')
+})

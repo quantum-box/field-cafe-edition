@@ -68,6 +68,7 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
         )
         .route("/v1/storekit/carts", post(stub_create_cart))
         .route("/v1/storekit/carts/{cart_id}/items", post(stub_add_item))
+        .route("/v1/storekit/carts/{cart_id}/clear", post(stub_clear_cart))
         .route("/v1/storekit/checkout_sessions", post(stub_checkout))
         .route("/v1/storekit/orders", get(stub_orders))
         .route("/v1/storekit/orders/{id}/counter", get(stub_counter_get))
@@ -83,6 +84,10 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
         .route(
             "/v1/storekit/orders/{id}/counter-discount",
             post(stub_counter_post),
+        )
+        .route(
+            "/v1/storekit/counter-discounts",
+            get(stub_counter_get).put(stub_counter_post),
         )
         .route("/v1/storekit/counter-day", get(stub_counter_get))
         .route("/v1/storekit/counter-day/close", post(stub_counter_post))
@@ -356,13 +361,38 @@ async fn stub_add_item(
     Json(cart_json())
 }
 
+async fn stub_clear_cart(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(cart_id): Path<String>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/storekit/carts/{cart_id}/clear"),
+        Value::Null,
+    );
+    Json(json!({"ok":true}))
+}
+
 async fn stub_checkout(
     State(state): State<StubState>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> Json<Value> {
+) -> (StatusCode, Json<Value>) {
+    let revision = body["counter_discount"]["revision"].as_u64();
     record(&state, &headers, "/v1/storekit/checkout_sessions", body);
-    Json(order_json("placed"))
+    match revision {
+        Some(2) => (
+            StatusCode::CONFLICT,
+            Json(json!({"message":"stale discount"})),
+        ),
+        Some(3) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"message":"unknown result"})),
+        ),
+        _ => (StatusCode::OK, Json(order_json("placed"))),
+    }
 }
 
 async fn stub_orders(
@@ -1965,5 +1995,64 @@ async fn product_photo_rejects_unsupported_type_and_size_before_field() {
         .await;
         assert_eq!(status, 400);
     }
+    assert!(seen.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn registered_discount_uses_staff_identity_and_does_not_create_a_cart_item() {
+    let (field, mut seen) = start_field_stub().await;
+    for method in ["GET", "PUT"] {
+        let body = (method == "PUT").then(|| json!({"name":"ラテ割","value":10}));
+        let (status, _) = call(
+            field,
+            method,
+            "/v1/menu/discounts?store_id=sto_main",
+            body.clone(),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let call = seen.recv().await.unwrap();
+        assert_eq!(call.path, "/v1/storekit/counter-discounts");
+        assert_eq!(call.authorization.as_deref(), Some("Bearer staff-token"));
+        assert_eq!(call.operator_id.as_deref(), Some(OPERATOR_ID));
+        if let Some(body) = body {
+            assert_eq!(call.body, body);
+        }
+    }
+    let discount = json!({"id":"discount_latte","revision":1,"requestKey":"request","subtotalYen":500,"discountYen":50});
+    let mut input = json!({"sessionId":"staff-session","channel":"staff","fulfillmentMethod":"pickup",
+        "items":[{"productId":"pd_latte","quantity":1}],"counterDiscount":discount});
+    let (status, _) = call(field, "POST", "/v1/orders", Some(input.clone())).await;
+    assert_eq!(status, 201);
+    seen.recv().await.unwrap();
+    let line = seen.recv().await.unwrap();
+    assert_eq!(line.body["product_id"], "pd_latte");
+    let checkout = seen.recv().await.unwrap();
+    assert_eq!(checkout.body["counter_discount"], discount);
+    assert!(checkout.body.get("coupon_code").is_none());
+    for revision in [2, 3] {
+        input["counterDiscount"]["revision"] = json!(revision);
+        let (status, _) = call(field, "POST", "/v1/orders", Some(input.clone())).await;
+        assert!(status >= 400);
+        let cart = seen.recv().await.unwrap();
+        assert_ne!(cart.body["session_id"], "staff-session");
+        seen.recv().await.unwrap();
+        seen.recv().await.unwrap();
+        if revision == 2 {
+            let cleared = seen.recv().await.unwrap();
+            assert_eq!(cleared.path, "/v1/storekit/carts/cart_1/clear");
+        }
+        assert!(seen.try_recv().is_err());
+    }
+    input["confirmedReceptionId"] = json!(1);
+    assert_eq!(
+        call(field, "POST", "/v1/orders", Some(input.clone()))
+            .await
+            .0,
+        400
+    );
+    input["confirmedReceptionId"] = Value::Null;
+    input["channel"] = json!("kiosk");
+    assert_eq!(call(field, "POST", "/v1/orders", Some(input)).await.0, 400);
     assert!(seen.try_recv().is_err());
 }

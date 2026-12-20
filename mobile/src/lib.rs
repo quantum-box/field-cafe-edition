@@ -1212,6 +1212,7 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
                                 let feature = area_features(a)[i];
                                 render! {
                                     FeatureList(
+                                        pad: pad,
                                         token: token,
                                         tenant: tenant,
                                         feature: feature,
@@ -1229,7 +1230,12 @@ fn home(token: RwSignal<Option<String>>, tenant: RwSignal<Option<Tenant>>) -> El
                             AgentScreen(token: token, tenant: tenant, chat: chat)
                         }
                         Show(when: move || page.get() == Page::Pad) {
-                            staff::OrderPad(pad: pad)
+                            Show(when: move || !pad.manage_discounts.get()) {
+                                staff::OrderPad(pad: pad)
+                            }
+                            Show(when: move || pad.manage_discounts.get()) {
+                                staff::discounts::Manager(pad: pad, open: pad.manage_discounts, back_label: "注文入力")
+                            }
                         }
                         Show(when: move || page.get() == Page::Board && !split.get()) {
                             staff::OrderBoard(board: board)
@@ -1966,6 +1972,7 @@ fn menu_row(label: &'static str, color: u32, separator: bool, on_tap: Callback<(
 /// どの機能でも使う一覧画面。検索欄は入力するたびに絞り込む。
 #[component]
 fn feature_list(
+    pad: staff::Pad,
     token: RwSignal<Option<String>>,
     tenant: RwSignal<Option<Tenant>>,
     feature: Feature,
@@ -1980,6 +1987,7 @@ fn feature_list(
     // メニューの追加・編集の画面。`Null` は新しく足す、それ以外は直す 1 件。None なら閉じている。
     let editing = signal(None::<Value>);
     let editable = features::is_menu(&feature);
+    let manage_discounts = signal(false);
     // 注文履歴は、注文ボードと同じく選んだお店の注文（とお店の入っていない注文）だけ出す。
     let store = use_context::<order_store::OrderStore>().filter(|_| features::is_order(&feature));
 
@@ -2055,6 +2063,9 @@ fn feature_list(
                         }
                     },
                 )
+                Show(when: move || editable) {
+                    staff::discounts::MenuLink(pad: pad, open: manage_discounts)
+                }
                 // 注文履歴では、どのお店の注文か分かるように今のお店を出す（2 つ以上ある会社だけ）。
                 Show(when: move || store.is_some()) {
                     order_store::StoreChip(store: store.expect("order history has a store"))
@@ -2107,6 +2118,19 @@ fn feature_list(
                         selected: selected,
                         on_edit: move |item: Value| editing.set(Some(item)),
                     )
+                }
+            }
+            Show(when: move || manage_discounts.get()) {
+                View(
+                    style: css!(
+                        position: PositionKind::Absolute, top: px(0), bottom: px(0),
+                        left: px(0), right: px(0), display: Display::Flex,
+                        flex_direction: FlexDirection::Column,
+                        background_color: hex(SYSTEM_BACKGROUND),
+                    ).z_index(10),
+                    on_tap_catch: |_| {},
+                ) {
+                    staff::discounts::Manager(pad: pad, open: manage_discounts, back_label: "メニュー")
                 }
             }
             // 追加・編集は一覧と詳細の上に重ねる。終わったら一覧へ戻す。

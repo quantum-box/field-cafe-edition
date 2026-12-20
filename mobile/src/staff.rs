@@ -9,6 +9,7 @@
 //!   iPad では、どの画面でも左に今日の注文を新しい順に並べ、押すと右に詳細を出す。
 //!   お渡しまで終わった注文も、その日のうちは左に残す。
 
+pub(crate) mod discounts;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -833,6 +834,8 @@ fn option_picker(
 /// 端末に覚えておく、入力中の注文。
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Draft {
+    #[serde(default)]
+    discount: Option<discounts::Selection>,
     /// 入力を始めた日（日本時間）。次の日に、前の日の入力を出さないため。
     date: String,
     cart: Vec<CartLine>,
@@ -858,6 +861,14 @@ impl Draft {
 /// アプリが閉じても残るよう、変わるたびに端末にも書く。
 #[derive(Clone, Copy)]
 pub struct Pad {
+    catalog: RwSignal<Option<discounts::Catalog>>,
+    catalog_generation: RwSignal<u64>,
+    discount: RwSignal<Option<discounts::Selection>>,
+    discount_error: RwSignal<String>,
+    discount_notice: RwSignal<String>,
+    pub(crate) manage_discounts: RwSignal<bool>,
+    switch_rule: RwSignal<Option<String>>,
+
     token: RwSignal<Option<String>>,
     tenant: RwSignal<Option<Tenant>>,
     cart: RwSignal<Vec<CartLine>>,
@@ -963,6 +974,14 @@ impl Pad {
         store: OrderStore,
     ) -> Self {
         let pad = Self {
+            catalog: signal(None),
+            catalog_generation: signal(0),
+            discount: signal(None),
+            discount_error: signal(String::new()),
+            discount_notice: signal(String::new()),
+            manage_discounts: signal(false),
+            switch_rule: signal(None),
+
             store,
             token,
             tenant,
@@ -992,6 +1011,7 @@ impl Pad {
                 pad.started_on.set(today_jst());
             }
             let draft = Draft {
+                discount: pad.discount.get(),
                 date: pad.started_on.get_untracked(),
                 cart,
                 table: pad.table.get(),
@@ -1036,6 +1056,9 @@ impl Pad {
         self.query.set(String::new());
         self.category.set(None);
         self.visit.set(visit_value(draft.visit.as_deref()));
+        self.discount.set(draft.discount);
+        self.discount_notice.set(String::new());
+        self.switch_rule.set(None);
         self.cart.set(draft.cart);
         self.table.set(draft.table);
         self.memo.set(draft.memo);
@@ -1044,6 +1067,9 @@ impl Pad {
     }
 
     fn clear(self) {
+        self.discount.set(None);
+        self.discount_notice.set(String::new());
+        self.switch_rule.set(None);
         self.cart.set(Vec::new());
         self.table.set(String::new());
         self.memo.set(String::new());
@@ -1083,6 +1109,11 @@ impl Pad {
             visit.get_untracked(),
             &guests.get_untracked(),
         );
+        match self.discount_body() {
+            Ok(Some(d)) => body["counterDiscount"] = d,
+            Ok(None) => {}
+            Err(message) => return error.set(message),
+        }
         // お店を選んでいれば、そのお店の注文にする（会計・締めがお店ごとに分かれる）。
         if let Some(store) = self.store.current_untracked() {
             body["storeId"] = json!(store.id);
@@ -1107,7 +1138,12 @@ impl Pad {
                     self.clear();
                 }
                 // 失敗したらダイアログは開いたままにして、そこにエラーを出す。
-                Err(message) => error.set(message),
+                Err(message) => {
+                    error.set(message);
+                    if self.discount.with_untracked(Option::is_some) {
+                        self.load_discounts();
+                    }
+                }
             }
         });
     }
@@ -1190,6 +1226,9 @@ pub fn order_pad(pad: Pad) -> Element {
         ..
     } = pad;
     pad.open();
+    effect(move || pad.load_discounts());
+    effect(move || pad.sync_selection());
+
     // 受け付けた知らせは、次に開いたときまで残さない。
     on_cleanup(move || {
         if !busy.get_untracked() {
@@ -1316,7 +1355,7 @@ pub fn order_pad(pad: Pad) -> Element {
                 .iter()
                 .map(|line| line.unit_price * i64::from(line.quantity))
                 .sum::<i64>()
-        })
+        }) - pad.discount_amount()
     });
     let count =
         computed(move || cart.with(|lines| lines.iter().map(|line| line.quantity).sum::<u32>()));
@@ -1412,8 +1451,8 @@ pub fn order_pad(pad: Pad) -> Element {
                 title: "注文入力",
                 back_label: "",
                 on_back: |_| {},
-                action_label: "".to_owned(),
-                on_action: |_| {},
+                action_label: "割引管理".to_owned(),
+                on_action: move |_|pad.manage_discounts.set(true),
             )
             // 検索欄とカテゴリ。一覧をスクロールしても上に残す。
             View(
@@ -1438,7 +1477,7 @@ pub fn order_pad(pad: Pad) -> Element {
                     Input(
                         text: query,
                         input_ref: search_input,
-                        placeholder: "商品名・カテゴリで検索",
+                        placeholder: "商品名・カテゴリ・割引名で検索",
                         return_key: ReturnKey::Search,
                         auto_capitalize: AutoCapitalize::None,
                         style: css!(
@@ -1469,7 +1508,7 @@ pub fn order_pad(pad: Pad) -> Element {
                         }
                     }
                 }
-                Show(when: move || categories.with(|names| names.len() > 1)) {
+                Show(when: move || !loading.get()) {
                     ScrollView(
                         axis: ScrollAxis::Horizontal,
                         style: css!(height: px(32), flex_shrink: 0.0),
@@ -1490,6 +1529,12 @@ pub fn order_pad(pad: Pad) -> Element {
                                     value: "すべて",
                                     style: computed(move || chip_text_style(category.get().is_none())),
                                 )
+                            }
+                            View(
+                                style:computed(move||chip_style(category.get().as_deref()==Some(discounts::FILTER))),
+                                on_tap:move |_|category.set(Some(discounts::FILTER.to_owned())),
+                            ){
+                                Text(value:"割引",style:computed(move||chip_text_style(category.get().as_deref()==Some(discounts::FILTER))))
                             }
                             ForEach(
                                 each: move || categories.get(),
@@ -1585,8 +1630,8 @@ pub fn order_pad(pad: Pad) -> Element {
                             }
                         }
                     }
-                    Show(when: move || filtering.get() && rows.with(Vec::is_empty)) {
-                        Notice(message: "該当する商品がありません")
+                    Show(when: move || filtering.get() && rows.with(Vec::is_empty) && pad.visible_rules().is_empty() && pad.discount_error.get().is_empty()) {
+                        Notice(message: "該当する商品・割引がありません")
                         View(
                             style: css!(
                                 display: Display::Flex,
@@ -1703,6 +1748,8 @@ pub fn order_pad(pad: Pad) -> Element {
                             }
                         },
                     )
+                    discounts::DiscountRows(pad:pad)
+                    discounts::AppliedRow(pad:pad)
                     View(style: css!(height: px(TAB_BAR_SPACE + 140.0)))
                 }
             }
@@ -1735,7 +1782,7 @@ pub fn order_pad(pad: Pad) -> Element {
                         ),
                     )
                     Text(
-                        value: computed(move || format!("{}点 {}", count.get(), yen(total.get()))),
+                        value: computed(move || format!("{}点 {}{}", count.get(), yen(total.get()),if pad.discount_amount()>0{"（割引）"}else{""})),
                         style: css!(
                             flex_grow: 1.0,
                             color: hex(LABEL),
@@ -1871,7 +1918,7 @@ pub fn order_pad(pad: Pad) -> Element {
                                                 let for_minus = key.clone();
                                                 let for_plus = key.clone();
                                                 let label = computed(move || cart.with(|lines| {
-                                                    lines.iter().find(|line| cart_line_key(line) == for_label).map(cart_line_label).unwrap_or_default()
+                                                    lines.iter().find(|line| cart_line_key(line) == for_label).map(|line|pad.line_label(line)).unwrap_or_default()
                                                 }));
                                                 let qty = computed(move || cart.with(|lines| {
                                                     lines.iter().find(|line| cart_line_key(line) == for_qty).map(|line| line.quantity).unwrap_or_default()
@@ -1931,6 +1978,7 @@ pub fn order_pad(pad: Pad) -> Element {
                                             },
                                         )
                                     }
+                                    discounts::AppliedRow(pad:pad)
                                     Text(
                                         value: computed(move || format!("合計 {}点 {}", count.get(), yen(total.get()))),
                                         style: css!(
@@ -2555,6 +2603,8 @@ pub struct Board {
     editing: RwSignal<Option<(String, String)>>,
     edit_lines: RwSignal<Vec<AmendLine>>,
     edit_version: RwSignal<Option<u64>>,
+    edit_discount: RwSignal<Option<(String, i64)>>,
+    edit_review: RwSignal<Option<(Vec<AmendLine>, i64, i64)>>,
     edit_target: RwSignal<EditTarget>,
     edit_busy: RwSignal<bool>,
     edit_error: RwSignal<String>,
@@ -2634,6 +2684,8 @@ impl Board {
             editing: signal(None),
             edit_lines: signal(Vec::new()),
             edit_version: signal(None),
+            edit_discount: signal(None),
+            edit_review: signal(None),
             edit_target: signal(EditTarget::default()),
             edit_busy: signal(false),
             edit_error: signal(String::new()),
@@ -3255,6 +3307,8 @@ impl Board {
         };
         edit_lines.set(Vec::new());
         edit_version.set(None);
+        self.edit_discount.set(None);
+        self.edit_review.set(None);
         self.edit_target.set(EditTarget::default());
         edit_pending.set(None);
         edit_error.set(String::new());
@@ -3285,6 +3339,11 @@ impl Board {
             match result {
                 Ok((counter, target)) => match counter["version"].as_u64() {
                     Some(version) => {
+                        self.edit_discount.set(
+                            counter["registeredDiscount"]["rule"]["name"]
+                                .as_str()
+                                .map(|name| (name.to_owned(), counter_discount(&counter).total)),
+                        );
                         self.edit_target.set(target);
                         edit_lines.set(amend_lines(&counter));
                         edit_version.set(Some(version));
@@ -3499,7 +3558,7 @@ impl Board {
             });
             return;
         }
-        let body = match edit_pending.get_untracked() {
+        let mut body = match edit_pending.get_untracked() {
             // 結果が分からないままの訂正は、同じ本文をそのまま送り直す。
             Some(body) => body,
             None => {
@@ -3539,6 +3598,48 @@ impl Board {
                 )
             }
         };
+        if self.edit_discount.with_untracked(Option::is_some)
+            && edit_pending.with_untracked(Option::is_none)
+        {
+            let lines = edit_lines.get_untracked();
+            if let Some((_, total, discount)) = self
+                .edit_review
+                .get_untracked()
+                .filter(|(seen, _, _)| *seen == lines)
+            {
+                body["discountReview"] =
+                    json!({"preview":false,"totalYen":total,"discountYen":discount});
+            } else {
+                body["discountReview"] = json!({"preview":true,"totalYen":0,"discountYen":0});
+                edit_busy.set(true);
+                edit_error.set(String::new());
+                spawn_owned_by(owner, async move {
+                    let id = order_id.clone();
+                    let result = authed(token, move |access| {
+                        api::amend_order(access, &current, &id, &body)
+                    })
+                    .await;
+                    edit_busy.set(false);
+                    if editing.get_untracked().map(|p| p.0) != Some(order_id) {
+                        return;
+                    }
+                    match result {
+                        Ok(Ok(quote)) => match (
+                            nanodollar_yen(&quote["total"]),
+                            nanodollar_yen(&quote["discount"]),
+                        ) {
+                            (Some(total), Some(discount)) => {
+                                self.edit_review.set(Some((lines, total, discount)))
+                            }
+                            _ => edit_error.set("割引後の金額を確認できません".to_owned()),
+                        },
+                        Ok(Err(failure)) => edit_error.set(failure.message),
+                        Err(message) => edit_error.set(message),
+                    }
+                });
+                return;
+            }
+        }
         edit_pending.set(Some(body.clone()));
         edit_busy.set(true);
         edit_error.set(String::new());
@@ -4318,8 +4419,9 @@ fn discount_line(order: &Value) -> Option<String> {
     let discount = order["discountAmount"].as_i64().filter(|d| *d > 0)?;
     let total = order["totalAmount"].as_i64().unwrap_or_default();
     Some(format!(
-        "小計 {} − 値引き {}",
+        "小計 {} − {} {}",
         yen(total + discount),
+        order["counterDiscountName"].as_str().unwrap_or("値引き"),
         yen(discount)
     ))
 }
@@ -4480,12 +4582,14 @@ fn order_actions(board: Board, order: Value) -> Element {
                         Text(value: "コード", style: css!(color: hex(LABEL), font_size: px(17)))
                     }
                 }
-                // 会計の前に、注文全体を円か % で値引きする。
+                // 登録割引との併用はできない。
+                Show(when: move || live.with(|order| order.as_ref().is_some_and(|o| o["counterDiscountName"].is_null()))) {
                 View(
                     style: on_card_button_style(),
                     on_tap: move |_| board.open_discount(id.get_untracked(), heading.get_untracked()),
                 ) {
                     Text(value: "値引き", style: css!(color: hex(LABEL), font_size: px(17)))
+                }
                 }
             }
             // 押し間違えた段階を戻す。
@@ -5373,6 +5477,12 @@ fn amend_dialog(board: Board) -> Element {
         ..
     } = board;
     let paid = computed(move || edit_target.with(|target| target.paid));
+    let review = computed(move || {
+        board
+            .edit_review
+            .get()
+            .filter(|(seen, _, _)| *seen == edit_lines.get())
+    });
     let empties_handed_over = computed(move || board.edit_empties_handed_over());
     render! {
         Show(when: move || editing.get().is_some()) {
@@ -5552,6 +5662,16 @@ fn amend_dialog(board: Board) -> Element {
                         Show(when: move || empties_handed_over.get()) {
                             Notice(message: "お渡しした注文は、まるごとは取り消せません。1 品は残してください。")
                         }
+                        Show(when:move||!paid.get() && !edit_cancels.get() && board.edit_discount.with(Option::is_some)){
+                            Text(value:computed(move||{
+                                let (name, original) = board.edit_discount.get().unwrap_or_default();
+                                match review.get() {
+                                    Some((_, total, 0)) => format!("{name} は対象外のため解除されます。合計 {} → {}", yen(original), yen(total)),
+                                    Some((_, total, discount)) => format!("{name} −{}　合計 {} → {}", yen(discount), yen(original), yen(total)),
+                                    None => format!("{name} ・ 訂正前の合計 {}", yen(original)),
+                                }
+                            }),style:css!(color:hex(LABEL),font_size:px(15)))
+                        }
                         Show(when: move || !edit_error.get().is_empty()) {
                             ErrorNotice(message: computed(move || edit_error.get()))
                         }
@@ -5603,6 +5723,8 @@ fn amend_dialog(board: Board) -> Element {
                                             "同じ内容で再送"
                                         } else if edit_cancels.get() && !empties_handed_over.get() {
                                             "注文を取り消す"
+                                        } else if board.edit_discount.with(Option::is_some) && review.with(Option::is_none) {
+                                            "金額を確認"
                                         } else {
                                             "訂正を保存"
                                         }
@@ -7126,6 +7248,7 @@ mod tests {
         let mut guests = GuestTally::default();
         guests[1][3] = 2;
         let draft = Draft {
+            discount: None,
             date: "2026-12-12".into(),
             cart: vec![CartLine {
                 option_ids: vec!["opt_ICE".into()],
