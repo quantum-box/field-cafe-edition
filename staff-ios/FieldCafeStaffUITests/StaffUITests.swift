@@ -143,6 +143,24 @@ final class StaffUITests: XCTestCase {
     }
 
     @MainActor
+    func testCanCheckAndUndoBeforeServerResponds() {
+        let app = launch(["--hold-board-checks"])
+        tap(app.buttons["注文ボード"])
+        let latte = button(app, starting: "カフェラテ × 1")
+        let tea = button(app, starting: "紅茶 × 1")
+        tap(latte)
+        XCTAssertEqual(latte.value as? String, "提供済み")
+        XCTAssertTrue(tea.isEnabled)
+        XCTAssertTrue(app.staticTexts["注文 1 件を同期中"].exists)
+        capture(app, "提供の同期中")
+        tap(latte)
+        XCTAssertEqual(latte.value as? String, "未提供")
+        tap(tea)
+        XCTAssertEqual(tea.value as? String, "提供済み")
+        XCTAssertTrue(latte.isEnabled)
+    }
+
+    @MainActor
     func testClearingSearchAndAddingItemRestoresBoardTab() {
         let app = launch()
         let query = app.textFields["商品名・カテゴリで検索"]

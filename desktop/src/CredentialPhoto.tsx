@@ -8,31 +8,19 @@ import { downscalePhoto } from './photo'
 export interface CredentialEdits {
   issuedOn?: string | null
   expiresOn?: string | null
-  expiryAbsent?: boolean
   manual?: boolean
 }
 
 const receptionDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' })
 
-export function anniversary(value: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return ''
-  const next = new Date(`${value}T00:00:00Z`)
-  if (Number.isNaN(next.getTime()) || next.toISOString().slice(0, 10) !== value || next.getUTCFullYear() >= 9999) return ''
-  const month = next.getUTCMonth()
-  next.setUTCFullYear(next.getUTCFullYear() + 1)
-  if (next.getUTCMonth() !== month) next.setUTCDate(0)
-  return next.toISOString().slice(0, 10)
-}
-
-export default function CredentialPhoto({ label, dates, disabled, onChange, onBusyChange, onRead, onPhoto, initialPhoto, includeDetails = false, allowManual = true, expectedType, locale = 'ja' }: {
+export default function CredentialPhoto({ label, dates, disabled, onChange, onBusyChange, onRead, initialPhoto, includeDetails = false, allowManual = true, expectedType, locale = 'ja' }: {
   label: string
   locale?: ReceptionLocale
   dates: CredentialEdits
   disabled: boolean
   onChange: (dates: CredentialEdits) => void
   onBusyChange: (busy: boolean) => void
-  onRead?: (result: CredentialDates | null) => void
-  onPhoto?: (photo: File) => void
+  onRead?: (result: CredentialDates | null, photo: File | null) => void
   /** 先に読み取った証明書の写真。同じ証明書をもう一度撮らずに見比べられるようにする。 */
   initialPhoto?: File
   includeDetails?: boolean
@@ -46,7 +34,7 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
   const [error, setError] = useState('')
   const [typeMismatch, setTypeMismatch] = useState(false)
   const [issue, setIssue] = useState<CredentialReadingIssue | null>(null)
-  const expiryAbsent = dates.expiryAbsent ?? false
+  const changeIssued = (value: string) => onChange({ issuedOn: value || null })
   const manual = dates.manual ?? false
   const expiresOn = dates.expiresOn
   const expired = expiresOn && expiresOn < receptionDate.format(new Date())
@@ -74,14 +62,13 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
     const controller = new AbortController()
     request.current = controller
     setPhoto(file)
-    onPhoto?.(file)
     setError('')
     setTypeMismatch(false)
     setIssue(null)
     setReading(true)
     onBusyChange(true)
-    onRead?.(null)
-    onChange({ issuedOn: null, expiresOn: null, expiryAbsent: false })
+    onRead?.(null, null)
+    onChange({ issuedOn: null, expiresOn: null })
     try {
       const upload = await downscalePhoto(file)
       if (controller.signal.aborted) return
@@ -89,13 +76,13 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
       if (upload.size > 4 * 1024 * 1024) throw new Error('写真を小さくできませんでした。4MB以下の写真を選ぶか、解像度を下げて撮り直してください。')
       const result = await extractCredentialDates(upload, controller.signal, includeDetails)
       if (controller.signal.aborted) return
-      const { issue, issuedOn, expiresOn, expiryAbsent, vaccineType } = result
+      const { issue, expiresOn, vaccineType } = result
       if (expectedType && vaccineType && vaccineType !== expectedType) {
         setTypeMismatch(true)
         return
       }
-      callbacks.current.onChange({ issuedOn, expiresOn, expiryAbsent })
-      callbacks.current.onRead?.(result)
+      callbacks.current.onChange({ issuedOn: result.issuedOn, expiresOn })
+      callbacks.current.onRead?.(result, file)
       setIssue(issue ?? (expiresOn ? null : { code: 'expiryUnreadable' }))
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '写真を読み取れませんでした。')
@@ -109,8 +96,8 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
 
   const issueMessage = issue?.code === 'notCertificate'
     ? t('写真をワクチン接種証明書として確認できませんでした。', 'The photo could not be verified as a vaccination certificate.')
-    : issue?.code === 'vaccinationDateUnreadable'
-      ? t('接種日を読み取れず、有効期限を算出できませんでした。', 'The vaccination date was unreadable, so the expiry date could not be calculated.')
+    : issue?.code === 'expiryAbsent'
+      ? t('証明書に有効期限の日付が見つかりませんでした。', 'No expiry date was found on the certificate.')
       : t('有効期限を確定できませんでした。', 'The expiry date could not be confirmed.')
   const localizedReason = locale === 'en' ? issue?.reasonEn : issue?.reasonJa
   const reasonLocale = localizedReason ? locale : locale === 'en' ? 'ja' : 'en'
@@ -126,7 +113,7 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
           setError('')
           setTypeMismatch(false)
           setIssue(null)
-          onChange({ manual: false, issuedOn: null, expiresOn: null, expiryAbsent: false })
+          onChange({ manual: false, issuedOn: null, expiresOn: null })
         }}>{t('写真で読み取る', 'Scan a photo')}</button>
       <button type="button" aria-pressed={manual} disabled={disabled}
         onClick={() => {
@@ -137,7 +124,7 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
           setError('')
           setTypeMismatch(false)
           setIssue(null)
-          onRead?.(null)
+          onRead?.(null, null)
           onChange({ manual: true })
         }}>{t('手入力する', 'Enter dates manually')}</button>
     </div>}
@@ -151,13 +138,11 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
     {reading && <p role="status">{t('接種日と有効期限を確認しています。', 'Reading the vaccination and expiry dates.')}</p>}
     {error && <p className="step-error" role="alert">{locale === 'ja' ? error : 'Could not read the dates from the photo. Try another photo or enter the dates manually.'}</p>}
     {typeMismatch && <p className="step-error" role="alert">{t('読み取った接種証明書の種類が登録内容と異なります。同じ種類の証明書を選んでください。', 'The scan shows a different type of vaccination. Choose a certificate of the same type.')}</p>}
-    {issue && <div className="credential-reading-issue step-error" role="alert">
+    {issue && (!expiresOn || issue.code === 'notCertificate') && <div className="credential-reading-issue step-error" role="alert">
       <strong><Sparkles size={16} aria-hidden="true" />{t('AI の読み取り結果', 'AI scan result')}</strong>
       <p>{issueMessage}</p>
       {reason && <p lang={reasonLocale}>{reason}</p>}
-      <p>{allowManual
-        ? t('証明書全体が写るように撮り直すか、原本を見て日付を手入力してください。', 'Retake the photo with the whole certificate visible, or enter the dates from the original certificate.')
-        : t('証明書全体が写るように撮り直してください。確認事項の画面で日付を手入力することもできます。', 'Retake the photo with the entire certificate visible. You can also enter the dates at the certificate review.')}</p>
+      <p>{t('証明書全体が写るように撮り直すか、原本を見て日付を入力してください。', 'Retake the photo with the whole certificate visible, or enter the dates from the original certificate.')}</p>
     </div>}
     {!reading && expired && <div className="credential-reading-issue step-error" role="alert">
       <strong>{t('証明書の有効期限が切れています', 'The certificate has expired')}</strong>
@@ -167,16 +152,12 @@ export default function CredentialPhoto({ label, dates, disabled, onChange, onBu
       <p>{manual ? t('証明書を見ながら日付を入力してください。入力後はそのまま受付を進められます。スタッフが後から確認・修正します。', 'Enter the dates on the certificate. You can continue once the dates are entered. Staff will verify them.') : t('読み取った日付を確認してください。', 'Review the dates read from the photo.')}</p>
       <div className="credential-date-fields">
         <label>{t('接種日', 'Vaccination date')}{manual
-          ? <input className="credential-manual-date" type="date" aria-label={t(`${label}の接種日`, `${label} vaccination date`)} disabled={disabled} value={dates.issuedOn ?? ''} onChange={event => onChange({ issuedOn: event.target.value || null, ...(expiryAbsent ? { expiresOn: anniversary(event.target.value) || null } : {}) })} />
-          : <DatePicker locale={locale} label={t(`${label}の接種日`, `${label} vaccination date`)} value={dates.issuedOn ?? ''} onChange={value => onChange({ issuedOn: value || null, ...(expiryAbsent ? { expiresOn: anniversary(value) || null } : {}) })} />}</label>
+          ? <input className="credential-manual-date" type="date" aria-label={t(`${label}の接種日`, `${label} vaccination date`)} disabled={disabled} value={dates.issuedOn ?? ''} onChange={event => changeIssued(event.target.value)} />
+          : <DatePicker locale={locale} label={t(`${label}の接種日`, `${label} vaccination date`)} value={dates.issuedOn ?? ''} onChange={changeIssued} />}</label>
         <label>{t('有効期限', 'Expiry date')}{manual
-          ? <input className="credential-manual-date" type="date" aria-label={t(`${label}の有効期限`, `${label} expiry date`)} disabled={disabled} value={dates.expiresOn ?? ''} onChange={event => onChange({ expiresOn: event.target.value || null, expiryAbsent: false })} />
-          : <DatePicker locale={locale} label={t(`${label}の有効期限`, `${label} expiry date`)} value={dates.expiresOn ?? ''} onChange={value => onChange({ expiresOn: value || null, expiryAbsent: false })} />}</label>
+          ? <input className="credential-manual-date" type="date" aria-label={t(`${label}の有効期限`, `${label} expiry date`)} disabled={disabled} value={dates.expiresOn ?? ''} onChange={event => onChange({ expiresOn: event.target.value || null })} />
+          : <DatePicker locale={locale} label={t(`${label}の有効期限`, `${label} expiry date`)} value={dates.expiresOn ?? ''} onChange={value => onChange({ expiresOn: value || null })} />}</label>
       </div>
-      <label className="credential-no-expiry"><input type="checkbox" checked={expiryAbsent} disabled={disabled} onChange={event => {
-        onChange({ expiryAbsent: event.target.checked, expiresOn: event.target.checked ? anniversary(dates.issuedOn ?? '') || null : null })
-      }} />{t('証明書に有効期限の記載がない', 'The certificate has no expiry date')}</label>
-      {expiryAbsent && <p className="credential-photo-note">{t('接種日から1年間を有効期間として設定します。', 'The expiry date is set to one year from the vaccination date.')}</p>}
     </div>}
   </div>
 }

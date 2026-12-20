@@ -475,6 +475,14 @@ export function fetchCustomer(customerId: string, signal?: AbortSignal): Promise
   return request<CustomerDetail>(`/v1/customers/${encodeURIComponent(customerId)}`, { signal })
 }
 
+export interface ReceptionName { customerId: string; name: string }
+
+export function lookupReceptionNames(contact: string, signal: AbortSignal): Promise<ReceptionName[]> {
+  return request('/v1/receptions/customer-names', {
+    method: 'POST', body: JSON.stringify({ contact }), signal,
+  })
+}
+
 export function lookupReceptionCustomer(input: { contact: string; membership?: MembershipMatch } | { nameKana: string } | { dogName: string }, signal: AbortSignal): Promise<ReturningCustomer[]> {
   return request('/v1/receptions/customer-lookup', {
     method: 'POST', body: JSON.stringify(input), signal,
@@ -944,6 +952,14 @@ export function fetchReceptionMembership(customerId: string, signal?: AbortSigna
   return request(`/v1/reception-membership/customers/${encodeURIComponent(customerId)}`, { signal })
 }
 
+export async function fetchMatchingDogs(customerId: string, names: string[], signal: AbortSignal): Promise<ReceptionMembershipView> {
+  const subjects = await request<ReceptionMembershipView['subjects']>(
+    `/v1/reception-membership/customers/${encodeURIComponent(customerId)}/dog-matches`,
+    { method: 'POST', body: JSON.stringify({ names }), signal },
+  )
+  return { activePlan: null, subjects, credentials: [] }
+}
+
 export function reviewReceptionCredential(customerId: string, credentialId: string, input: {
   expectedUpdatedAt: string
   issuedOn: string | null
@@ -1009,6 +1025,7 @@ export type VaccineCertificateType = 'rabies' | 'combination_vaccination'
 
 export interface CertificateDetails {
   ownerName?: string
+  ownerNameKana?: string
   ownerBirthDate?: string
   dogName?: string
   dogBirthDate?: string
@@ -1019,18 +1036,21 @@ export interface CertificateDetails {
 }
 
 export interface CredentialReadingIssue {
-  code: 'notCertificate' | 'expiryUnreadable' | 'vaccinationDateUnreadable'
+  code: 'notCertificate' | 'expiryUnreadable' | 'expiryAbsent'
   reasonJa?: string | null
   reasonEn?: string | null
 }
 
-export function extractCredentialDates(photo: Blob, signal?: AbortSignal, includeDetails = false): Promise<CredentialDates> {
-  return request(`/v1/reception-credentials/extract${includeDetails ? '?includeDetails=true' : ''}`, {
+export async function extractCredentialDates(photo: Blob, signal?: AbortSignal, includeDetails = false): Promise<CredentialDates> {
+  const scan = await request<CredentialDates>(`/v1/reception-credentials/extract${includeDetails ? '?includeDetails=true' : ''}`, {
     method: 'POST',
     body: photo,
     headers: { 'Content-Type': photo.type || 'image/jpeg' },
     signal,
   })
+  // Older servers returned a calculated date when the certificate had no printed expiry.
+  if (scan.expiryAbsent) return { ...scan, expiresOn: null, issue: { ...scan.issue, code: 'expiryAbsent' } }
+  return scan
 }
 
 export interface OrderAppearanceSettings {

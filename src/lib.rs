@@ -120,6 +120,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             get(reception_membership::customer),
         )
         .route(
+            "/v1/reception-membership/customers/{customer_id}/dog-matches",
+            post(reception_membership::dog_matches),
+        )
+        .route(
             "/v1/reception-membership/customers/{customer_id}/credentials/{credential_id}/review",
             post(reception_membership::review_credential),
         )
@@ -136,6 +140,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
         .route(
             "/v1/receptions/field-direct",
             get(receptions::list_field_direct_receptions),
+        )
+        .route(
+            "/v1/receptions/customer-names",
+            post(customers::lookup_reception_names),
         )
         .route(
             "/v1/receptions/customer-lookup",

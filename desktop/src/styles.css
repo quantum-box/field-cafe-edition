@@ -321,6 +321,10 @@ button { border-radius: 0; }
 
 .field-grid { display: grid; gap: 20px 16px; }
 .owner-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.owner-grid > .field { align-self: start; }
+.phone-lookup { min-width: 0; max-width: 520px; margin-bottom: 20px; }
+.phone-lookup > .credential-section { margin: 12px 0 0; padding: 14px; background: #f3f8f6; }
+.phone-lookup > .credential-section p { margin: 0 0 10px; }
 .address-guidance { grid-column: 1 / -1; margin: 0; color: #596d69; font-size: 0.95rem; line-height: 1.6; }
 .dog-grid { grid-template-columns: minmax(150px, 1fr) minmax(150px, 1fr) 130px 220px; }
 
@@ -1817,7 +1821,6 @@ button { border-radius: 0; }
 .credential-photo-review p { margin: 0; }
 .credential-date-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .credential-date-fields > label { display: grid; gap: 8px; min-width: 0; }
-.credential-no-expiry { display: flex; align-items: center; gap: 8px; }
 .credential-photo-note { color: #526665; font-size: 14px; }
 .credential-reading-issue { display: grid; gap: 6px; overflow-wrap: anywhere; }
 .credential-reading-issue > strong { display: flex; align-items: center; gap: 8px; }
@@ -1900,6 +1903,13 @@ button { border-radius: 0; }
 .reception-admin .record-panel { padding: 24px; }
 .reception-admin h2 { margin: 0 0 20px; font-size: 1.2rem; }
 .reception-admin-code, .reception-admin-toolbar, .reception-admin-toolbar form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.reception-phone-row, .reception-phone-names { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
+.reception-phone-row label { flex: 0 1 360px; min-width: 0; }
+.reception-phone-row input { width: 100%; min-width: 0; }
+.reception-phone-row .back-button { min-height: 44px; }
+.reception-phone-names { margin-top: 14px; }
+.reception-phone-names button { overflow-wrap: anywhere; }
+.reception-phone-search > .record-panel { border: 0; padding: 12px 0 0; }
 .returning-customer-form { display: grid; gap: 12px; }
 .returning-customer-form .choice-select { width: fit-content; max-width: 100%; }
 .returning-customer-fields { display: grid; grid-template-columns: minmax(0, 320px) auto; align-items: end; justify-content: start; gap: 12px; }

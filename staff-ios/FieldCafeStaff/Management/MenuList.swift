@@ -27,7 +27,14 @@ struct MenuList: View {
                                     Text(yen(item.price)).foregroundStyle(.secondary).font(.subheadline)
                                 }
                                 Spacer()
-                                if !item.published {
+                                if let id = item.storefrontProductId, catalog.updatingAvailability(id) {
+                                    Image(systemName: "arrow.triangle.2.circlepath").accessibilityLabel("同期中")
+                                }
+                                if let id = item.storefrontProductId, catalog.availabilityErrors[id] != nil {
+                                    Label("保存失敗", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red)
+                                } else if let id = item.storefrontProductId, catalog.soldOut(id) == true {
+                                    Text("売り切れ").font(.caption).foregroundStyle(.secondary).fixedSize()
+                                } else if !item.published {
                                     Text("非公開").font(.caption).foregroundStyle(.secondary).fixedSize()
                                 }
                             }.padding(.vertical, 4)
@@ -62,8 +69,6 @@ struct MenuList: View {
     }
 }
 
-private struct Availability: Codable { let soldOut: Bool }
-
 private struct MenuDetail: View {
     let item: MenuItem
     @EnvironmentObject private var catalog: Catalog
@@ -72,10 +77,10 @@ private struct MenuDetail: View {
     @State private var edit = false
     @State private var busy = false
     @State private var error: String?
-    @State private var soldOut: Bool?
     @State private var photo: PhotoSource?
 
     private var current: MenuItem { catalog.items.first { $0.id == item.id } ?? item }
+    private var updating: Bool { current.storefrontProductId.map(catalog.updatingAvailability) ?? false }
 
     var body: some View {
         List {
@@ -96,29 +101,38 @@ private struct MenuDetail: View {
             }
             Section("販売状況") {
                 ValueRow("メニューに公開", current.published ? "はい" : "いいえ")
-                ValueRow("注文可能", current.orderable ? "はい" : "いいえ")
+                let available = current.orderable && current.storefrontProductId.flatMap(catalog.soldOut) != true
+                ValueRow("注文可能", available ? "はい" : "いいえ")
                 let period = SaleWindow(current)
                 if let start = period.start { ValueRow("販売開始", Japan.day(start)) }
                 if let end = period.lastDay { ValueRow("販売終了", Japan.day(end)) }
                 if let id = current.storefrontProductId?.nonBlank {
-                    if let soldOut {
-                        Toggle("売り切れ", isOn: Binding(get: { soldOut }, set: { value in
-                            Task { await saveAvailability(id, value) }
-                        }))
+                    if catalog.soldOut(id) != nil {
+                        Toggle(isOn: Binding(get: { catalog.soldOut(id) ?? false }, set: { value in
+                            catalog.setSoldOut(value, for: id)
+                        })) {
+                            HStack {
+                                Text("売り切れ")
+                                if updating { Text("同期中").font(.caption).foregroundStyle(.secondary) }
+                            }
+                        }
                     } else {
-                        Button("売り切れ状態を確認") { Task { await loadAvailability() } }
+                        Button("売り切れ状態を確認") { Task { await catalog.loadAvailability(id) } }
                     }
+                    if let notice = catalog.availabilityErrors[id] { Notice(notice) }
                 }
             }
-            Section { Button("メニューを削除", role: .destructive) { confirm = true } }
+            Section { Button("メニューを削除", role: .destructive) { confirm = true }.disabled(updating) }
         }
         .disabled(busy)
         .overlay { if busy { ProgressView() } }
         .navigationTitle("メニュー詳細")
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) { Button("編集") { edit = true }.disabled(busy) }
+            ToolbarItem(placement: .navigationBarTrailing) { Button("編集") { edit = true }.disabled(busy || updating) }
         }
-        .task(id: current.storefrontProductId) { await loadAvailability() }
+        .task(id: current.storefrontProductId) {
+            if let id = current.storefrontProductId?.nonBlank { await catalog.loadAvailability(id) }
+        }
         .sheet(isPresented: $edit) { MenuEditor(item: current) }
         .sheet(item: $photo) { source in
             PhotoPicker(source: source) { result in Task { await upload(result) } }
@@ -127,24 +141,6 @@ private struct MenuDetail: View {
             Button("削除", role: .destructive) { Task { await remove() } }
             Button("キャンセル", role: .cancel) {}
         }
-    }
-
-    private func loadAvailability() async {
-        guard let id = current.storefrontProductId?.nonBlank else { return }
-        let state: Availability? = try? await catalog.client.get("/v1/menu/products/\(id)/availability")
-        soldOut = state?.soldOut
-    }
-
-    private func saveAvailability(_ id: String, _ value: Bool) async {
-        guard !busy else { return }
-        busy = true
-        error = nil
-        defer { busy = false }
-        do {
-            let state: Availability = try await catalog.client.send("PUT", "/v1/menu/products/\(id)/availability", Availability(soldOut: value))
-            soldOut = state.soldOut
-            await catalog.reload()
-        } catch { self.error = message(for: error) }
     }
 
     private func remove() async {

@@ -20,6 +20,8 @@ final class SimulatorCafe: URLProtocol, @unchecked Sendable {
 
     private static let shop = CoffeeShop()
     override func startLoading() {
+        // Leave just this write unanswered. Normal polls must still return the old order.
+        if request.url?.path.hasSuffix("/board-served") == true && Self.holdChecks { return }
         let json = Self.shop.response(for: request)
         let response = HTTPURLResponse(url: request.url!, statusCode: json == nil ? 404 : 200,
                                        httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
@@ -27,6 +29,7 @@ final class SimulatorCafe: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didLoad: Data((json ?? "{}").utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
+    static let holdChecks = ProcessInfo.processInfo.arguments.contains("--hold-board-checks")
 }
 
 private final class CoffeeShop: @unchecked Sendable {
@@ -100,7 +103,17 @@ private final class CoffeeShop: @unchecked Sendable {
             guard !placed else { return nil }
             placed = true
             return order()
+        case "/v1/orders" where SimulatorCafe.holdChecks:
+            return #"""
+            {"orders":[{"orderId":"slow","orderNumber":"008","status":"placed","paymentStatus":"unpaid",
+            "channel":"staff","storeId":"cafe","totalAmount":950,"placedAt":"\#(Japan.day())T10:12:34+09:00",
+            "items":[{"itemId":"a","productId":"latte","name":"カフェラテ","quantity":1,"amount":550,"options":[]},
+                     {"itemId":"b","productId":"tea","name":"紅茶","quantity":1,"amount":400,"options":[]}],
+            "servedItemIds":[]}]}
+            """#
         case "/v1/orders": return #"{"orders":[\#(placed ? order() : "")]}"#
+        case "/v1/counter/day" where SimulatorCafe.holdChecks:
+            return #"{"orderCount":1,"guestCount":0,"orderTotal":950000000}"#
         case "/v1/counter/day":
             return #"{"orderCount":\#(placed ? 1 : 0),"guestCount":0,"orderTotal":\#(placed ? amount * 1_000_000 : 0)}"#
         case "/v1/orders/placed": return order()

@@ -1,0 +1,38 @@
+{
+  "fields": {
+    "document_status": "certificate",
+    "vaccine_type": "combination_vaccination",
+    "issued_on": "2026-04-03",
+    "expires_on": "2028-09-17",
+    "expiry_status": "present",
+    "owner_name": "架空 花子",
+    "owner_name_kana": "カクウ ハナコ",
+    "owner_birth_date": "1986-07-14",
+    "owner_phone": "０９０ー0000-1234",
+    "owner_postal_code": "１５０００４１",
+    "owner_state": "東京都",
+    "owner_city": "渋谷区",
+    "owner_address1": "神南1-2-3",
+    "dog_name": "モカ",
+    "dog_birth_date": "2021-03-16",
+    "dog_breed": "柴犬",
+    "dog_sex": "female"
+  },
+  "scan": {
+    "issuedOn": "2026-04-03",
+    "expiresOn": "2028-09-17",
+    "expiryAbsent": false,
+    "vaccineType": "combination_vaccination",
+    "details": {
+      "ownerName": "架空 花子",
+      "ownerNameKana": "カクウ ハナコ",
+      "ownerBirthDate": "1986-07-14",
+      "ownerPhone": "090-0000-1234",
+      "ownerAddress": { "postalCode": "150-0041", "state": "東京都", "city": "渋谷区", "address1": "神南1-2-3" },
+      "dogName": "モカ",
+      "dogBirthDate": "2021-03-16",
+      "dogBreed": "柴犬",
+      "dogSex": "female"
+    }
+  }
+}

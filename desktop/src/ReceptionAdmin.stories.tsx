@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, userEvent } from 'storybook/test'
+import { scan as sampleCombination } from '../../tests/fixtures/combination-certificate.json'
 import ReceptionAdmin from './ReceptionAdmin'
 import Reception from './Reception'
 import { selectStore } from './auth/session'
@@ -10,7 +11,7 @@ const sampleExpiry = '2025-11-28'
 const sampleRabies = {
   issuedOn: '2026-11-10', expiresOn: '2027-11-10', expiryAbsent: false, vaccineType: 'rabies',
   details: {
-    ownerName: '架空 花子', ownerBirthDate: '1986-07-14', ownerPhone: '090-0000-1234',
+    ownerName: '架空 花子', ownerNameKana: 'カクウ ハナコ', ownerBirthDate: '1986-07-14', ownerPhone: '090-0000-1234',
     ownerAddress: { postalCode: '150-0041', state: '東京都', city: '渋谷区', address1: '神南1-2-3' },
     dogName: 'モカ', dogBirthDate: '2021-03-16', dogBreed: '柴', dogSex: 'female',
   },
@@ -28,7 +29,7 @@ const meta = {
   beforeEach: ({ id }) => {
     const fetch = window.fetch
     selectStore(demoStore)
-    const scanFirst = /--(rabies-certificate-first|two-dog-certificates-first)$/.test(id)
+    const scanFirst = /--(rabies-certificate-first|two-dog-certificates-first|printed-certificate-expiry)$/.test(id)
     const pending = {
       code: '482913',
       status: 'pending',
@@ -52,11 +53,18 @@ const meta = {
         owner: demoMember.owner,
         dogs: twoDogs,
         confirmedRules: pending.confirmedRules,
-        newCredentials: [{ dogIndex: 1, kind: 'vaccination', label: 'ワクチン接種証明書', expiresOn: '2027-11-29', verified: true }],
+        newCredentials: [{ dogIndex: 1, kind: 'vaccination', label: 'ワクチン接種証明書', issuedOn: '2026-11-29', expiresOn: '2027-11-29', verified: true }],
       },
     }
     window.fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input), location.href)
+      if (url.pathname.endsWith('/customer-names')) {
+        const request = JSON.parse(String(init?.body))
+        return Response.json(request.contact === demoMember.owner.phone ? [
+          { customerId: demoMember.customerId, name: demoMember.owner.name },
+          { customerId: 'cus_household_story', name: '山田 太郎' },
+        ] : [])
+      }
       if (url.pathname.endsWith('/customer-lookup')) {
         const request = JSON.parse(String(init?.body))
         if (request.nameKana) return Response.json(request.nameKana === demoMember.owner.nameKana ? [demoMember] : [])
@@ -72,7 +80,7 @@ const meta = {
           dogs: [{ ...demoMember.dogs[0], dogId: 2, name: 'ラテ' }],
         }])
       }
-      if (url.pathname.endsWith('/reception-form')) return Response.json(scanFirst || /--(reduce-to-one-dog|certificate-scan-needs-review|expired-certificate)$/.test(id)
+      if (url.pathname.endsWith('/reception-form')) return Response.json(scanFirst || /--(manual-expiry|reduce-to-one-dog|certificate-scan-needs-review|expired-certificate)$/.test(id)
         ? { ...demoForm, receptionFields: [
           ...demoForm.receptionFields,
           { fieldKey: 'credential', label: '接種証明書', enabled: true, required: true },
@@ -84,11 +92,16 @@ const meta = {
         ] }
         : demoForm)
       if (url.pathname.endsWith('/healthz')) return Response.json({ status: 'ok' })
-      if (url.pathname.endsWith('/customers')) return Response.json({ customers: [] })
+      if (url.pathname.endsWith('/reception-membership/customers/' + demoMember.customerId)) {
+        return Response.json({ activePlan: null, subjects: [{ id: 'dog_story', subjectType: 'dog', name: 'モカ', archived: false }], credentials: [] })
+      }
       if (url.pathname.endsWith('/pre-receptions')) return Response.json({ preReceptions: [pending] })
       if (url.pathname.endsWith('/pre-receptions/482913')) return Response.json(pending)
       if (url.pathname.endsWith('/pre-receptions/642810')) return Response.json(twoDogDraft)
-      if (url.pathname.endsWith('/reception-credentials/extract')) return Response.json(url.searchParams.get('includeDetails') === 'true' ? sampleRabies : id.endsWith('--expired-certificate') ? {
+      if (url.pathname.endsWith('/reception-credentials/extract') && id.endsWith('--printed-certificate-expiry')) {
+        return Response.json(sampleCombination)
+      }
+      if (url.pathname.endsWith('/reception-credentials/extract')) return Response.json(scanFirst ? sampleRabies : id.endsWith('--expired-certificate') ? {
         issuedOn: '2024-11-28', expiresOn: sampleExpiry, expiryAbsent: false,
       } : {
         issuedOn: '2024-11-28',
@@ -116,17 +129,17 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const ReturningGuest: Story = {
-  name: '都度利用のお客さまを検索',
+  name: '電話番号の入力で再来店の候補を表示',
   play: async ({ canvas, userEvent }) => {
-    await userEvent.type(canvas.getByLabelText('電話番号またはメールアドレス'), demoMember.owner.phone)
-    await userEvent.click(canvas.getByRole('button', { name: '検索する' }))
-    await expect(await canvas.findByText(/2件見つかりました/)).toBeVisible()
+    await userEvent.type(canvas.getByLabelText('電話番号'), demoMember.owner.phone)
+    await expect(await canvas.findByRole('button', { name: '山田 花子' })).toBeVisible()
   },
 }
 
 export const MemberByDog: Story = {
   name: '愛犬の名前で会員照合',
   play: async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'ほかの方法で検索' }))
     await userEvent.click(canvas.getByRole('radio', { name: '愛犬の名前で会員照合' }))
     await userEvent.type(canvas.getByLabelText('電話番号またはメールアドレス'), demoMember.owner.phone)
     await userEvent.type(canvas.getByLabelText('愛犬の名前', { exact: true }), demoMember.dogs[0].name)
@@ -138,6 +151,7 @@ export const MemberByDog: Story = {
 export const ReturningGuestByKana: Story = {
   name: 'お名前のフリガナで再来店を検索',
   play: async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'ほかの方法で検索' }))
     await userEvent.click(canvas.getByRole('radio', { name: 'フリガナのみ' }))
     await userEvent.type(canvas.getByLabelText('お名前のフリガナ'), demoMember.owner.nameKana)
     await userEvent.click(canvas.getByRole('button', { name: '検索する' }))
@@ -148,6 +162,7 @@ export const ReturningGuestByKana: Story = {
 export const MemberByNumber: Story = {
   name: '会員番号で会員照合',
   play: async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'ほかの方法で検索' }))
     await userEvent.click(canvas.getByRole('radio', { name: '会員番号で会員照合' }))
     await userEvent.type(canvas.getByLabelText('電話番号またはメールアドレス'), demoMember.owner.phone)
     await userEvent.type(canvas.getByLabelText('会員番号', { exact: true }), demoMemberNumber)
@@ -187,6 +202,20 @@ export const KioskEnglish: Story = {
   },
 }
 
+export const ManualExpiry: Story = {
+  name: '証明書の期限日の手入力と既存会員の確認',
+  render: () => <div className="reception-admin"><Reception staff initialCode="642810" /></div>,
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole('button', { name: '手入力する' }))
+    const expiry = canvas.getByLabelText('証明書 1 の有効期限')
+    await userEvent.clear(expiry)
+    await userEvent.type(expiry, '2028-09-17')
+    await expect(expiry).toHaveValue('2028-09-17')
+    await expect(await canvas.findByRole('radio', { name: '山田 花子' })).not.toBeChecked()
+    expiry.scrollIntoView({ block: 'center' })
+  },
+}
+
 export const CertificateScanNeedsReview: Story = {
   name: 'AIで証明書を確認できなかった理由',
   render: () => <div className="reception-admin"><Reception staff initialCode="642810" /></div>,
@@ -220,7 +249,7 @@ export const RabiesCertificateFirst: Story = {
     await expect(await canvas.findByText('狂犬病予防接種証明書')).toBeVisible()
     await expect(canvas.getByText(sampleRabies.details.ownerBirthDate)).toBeVisible()
     await expect(canvas.getByText(sampleRabies.details.dogBirthDate)).toBeVisible()
-    canvas.getByRole('button', { name: '読み取った内容を使う' }).scrollIntoView({ block: 'center' })
+    await expect(canvas.getByLabelText(/お名前 必須/)).toHaveValue(sampleRabies.details.ownerName)
   },
 }
 
@@ -232,20 +261,32 @@ export const TwoDogCertificatesFirst: Story = {
     await userEvent.click(canvas.getByRole('button', { name: /次へ進む/ }))
     await userEvent.click(canvas.getByRole('button', { name: '接種証明書を先に読み取る' }))
     await uploadSampleCertificate(canvas.getByLabelText('1頭目の接種証明書の写真'), 'rabies')
-    await expect(await canvas.findByRole('button', { name: '読み取った内容を1頭目に使う' })).toBeVisible()
+    await expect(await canvas.findByRole('button', { name: '証明書 1 の有効期限' })).toBeVisible()
     await uploadSampleCertificate(canvas.getByLabelText('2頭目の接種証明書の写真'), 'rabies')
-    await expect(await canvas.findByRole('button', { name: '読み取った内容を2頭目に使う' })).toBeVisible()
-    await expect(canvas.getByRole('button', { name: '読み取った内容を1頭目に使う' })).toBeVisible()
-    await userEvent.click(canvas.getByRole('button', { name: '読み取った内容を1頭目に使う' }))
+    await expect(await canvas.findByRole('button', { name: '証明書 2 の有効期限' })).toBeVisible()
     await expect(canvas.getByLabelText('番地')).toHaveValue('神南1-2-3')
-    canvas.getByRole('button', { name: '読み取った内容を2頭目に使う' }).scrollIntoView({ block: 'center' })
   },
 }
 
-async function uploadSampleCertificate(input: HTMLElement, scenario: 'cropped' | 'expired' | 'rabies') {
+export const PrintedCertificateExpiry: Story = {
+  name: '混合ワクチンの証明書から有効期限と飼い主の住所を自動入力',
+  render: () => <Reception />,
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByText('愛犬 1頭', { exact: true }))
+    await userEvent.click(canvas.getByRole('button', { name: /次へ進む/ }))
+    await userEvent.click(canvas.getByRole('button', { name: '接種証明書を先に読み取る' }))
+    await uploadSampleCertificate(canvas.getByLabelText('接種証明書の写真'), 'combination')
+    await expect(await canvas.findByRole('button', { name: '証明書 1 の有効期限' })).toHaveTextContent('2028/09/17')
+    await expect(canvas.getByLabelText(/お名前 必須/)).toHaveValue(sampleCombination.details.ownerName)
+    await expect(canvas.getByLabelText('番地')).toHaveValue('神南1-2-3')
+    canvas.getByRole('button', { name: '証明書 1 の有効期限' }).scrollIntoView({ block: 'center' })
+  },
+}
+
+async function uploadSampleCertificate(input: HTMLElement, scenario: 'cropped' | 'expired' | 'rabies' | 'combination') {
   const photo = document.createElement('canvas')
   photo.width = 480
-  photo.height = scenario === 'rabies' ? 280 : scenario === 'cropped' ? 144 : 216
+  photo.height = scenario === 'rabies' || scenario === 'combination' ? 340 : scenario === 'cropped' ? 144 : 216
   const image = photo.getContext('2d')
   if (!image) throw new Error('Could not render the sample certificate')
   image.fillStyle = '#f7f5ed'
@@ -255,12 +296,14 @@ async function uploadSampleCertificate(input: HTMLElement, scenario: 'cropped' |
   image.fillText(scenario === 'rabies' ? '狂犬病予防接種証明書' : 'ワクチン接種証明書', 24, 47)
   image.font = '16px sans-serif'
   image.fillText('見本', 24, 78)
-  if (scenario === 'rabies') {
-    const { details, issuedOn, expiresOn } = sampleRabies
+  if (scenario === 'rabies' || scenario === 'combination') {
+    const { details, issuedOn, expiresOn } = scenario === 'rabies' ? sampleRabies : sampleCombination
     image.fillText(`飼い主 ${details.ownerName}　生年月日 ${details.ownerBirthDate}`, 24, 124)
     image.fillText(`犬名 ${details.dogName}　犬の生年月日 ${details.dogBirthDate}`, 24, 163)
     image.fillText(`接種日 ${issuedOn}`, 24, 202)
-    image.fillText(`有効期限 ${expiresOn}`, 24, 241)
+    image.fillText('有効期限 ' + expiresOn, 24, 241)
+    image.fillText('飼い主住所　東京都渋谷区神南1-2-3　〒150-0041', 24, 280)
+    image.fillText(details.ownerNameKana + '　電話 ' + details.ownerPhone, 24, 319)
   } else {
     image.fillText('接種日  2024/11/28', 24, 124)
     image.fillText(`有効期限  ${sampleExpiry.replaceAll('-', '/')}`, 24, 172)

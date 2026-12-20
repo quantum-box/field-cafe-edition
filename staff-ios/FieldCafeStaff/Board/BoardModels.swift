@@ -20,7 +20,7 @@ struct Order: Codable, Identifiable, Equatable {
         let amount: Int
         let variantName: String?
         let options: [String]
-        let note: String?
+        var note: String?
 
         var title: String {
             let kind = variantName?.nonBlank.map { "（\($0)）" } ?? ""
@@ -39,7 +39,7 @@ struct Order: Codable, Identifiable, Equatable {
     let totalAmount: Int
     let discountAmount: Int?
     let placedAt: String
-    let items: [Item]
+    var items: [Item]
     var boardStageId: String?
     var servedItemIds: [String]
     var guestCount: Int?
@@ -99,8 +99,10 @@ struct Order: Codable, Identifiable, Equatable {
         struct Table: Hashable { let store: String?; let number: String }
         var tables: [Table: Int] = [:]
         var tickets: [[Order]] = []
-        let newest = orders.filter { !$0.cancelled }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-        for order in newest {
+        // Parse each timestamp once, even when a check redraws a full day's tickets.
+        let newest = orders.filter { !$0.cancelled }.map { ($0, $0.date ?? .distantPast) }
+            .sorted { $0.1 > $1.1 }
+        for (order, _) in newest {
             if order.channel == "self", !order.paid, let number = order.tableNumber?.nonBlank {
                 let key = Table(store: order.storeId, number: number)
                 if let index = tables[key] {

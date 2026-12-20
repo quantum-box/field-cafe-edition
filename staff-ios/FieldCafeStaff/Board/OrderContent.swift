@@ -11,7 +11,8 @@ struct OrderContent: View {
     @State private var paying = false
     @State private var voiding = false
 
-    private var pending: Bool { board.pending.contains(order.id) }
+    private var recordingPayment: Bool { board.paying.contains(order.id) }
+    private var syncing: Bool { board.syncing(order.id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -25,7 +26,7 @@ struct OrderContent: View {
                 adjustments
             }
         }
-        .disabled(pending)
+        .disabled(recordingPayment)
         .sheet(item: $editing) { editor in
             switch editor {
             case .guest: OrderDetailsView(order: order)
@@ -41,7 +42,6 @@ struct OrderContent: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(order.destination).font(.title3.bold())
                 Spacer()
-                if pending { ProgressView() }
                 StageLabel(order: order)
             }
             HStack {
@@ -49,6 +49,10 @@ struct OrderContent: View {
                 if let date = order.date { Text(showDate ? Japan.timestamp(date) : Japan.clock(date)) }
                 if let count = order.guestCount, count > 0 { Text("\(count) 名") }
             }.font(.footnote).foregroundStyle(.secondary)
+            if recordingPayment {
+                Label(order.paid ? "会計の取消を確認中" : "会計を確認中", systemImage: "clock")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -111,6 +115,7 @@ struct OrderContent: View {
                 Label("「\(previous.label)」に戻す", systemImage: "arrow.uturn.backward")
                     .font(.subheadline).frame(maxWidth: .infinity, minHeight: 36)
             }
+            .disabled(board.completing(order.id))
         }
     }
 
@@ -125,7 +130,7 @@ struct OrderContent: View {
                 Spacer()
                 if order.canPay {
                     if order.counterDiscountName == nil {
-                        Button("値引き") { editing = .discount }.buttonStyle(.bordered)
+                        Button("値引き") { editing = .discount }.buttonStyle(.bordered).disabled(syncing)
                     }
                     Button("会計") { paying = true }.buttonStyle(.borderedProminent)
                         .confirmationDialog("\(order.destination)　\(yen(order.totalAmount)) の会計",
@@ -158,12 +163,12 @@ struct OrderContent: View {
                 Button { editing = .amend } label: {
                     Label("注文の修正・追加", systemImage: "square.and.pencil")
                         .frame(maxWidth: .infinity, minHeight: 30)
-                }
+                }.disabled(syncing)
             }
             Button { editing = .guest } label: {
                 Label("テーブル番号・客層・メモ", systemImage: "person.2")
                     .frame(maxWidth: .infinity, minHeight: 30)
-            }
+            }.disabled(board.savingDetails(order.id))
         }
         .font(.subheadline.weight(.medium))
         .buttonStyle(.bordered)
@@ -187,6 +192,7 @@ struct HistoryView: View {
         VStack(spacing: 0) {
             StorePicker()
             List {
+                let sections = self.sections
                 if let error = board.historyError { Notice(error) { Task { await board.loadHistory() } } }
                 if board.loadingHistory && board.history.isEmpty { ProgressView().frame(maxWidth: .infinity) }
                 else if sections.isEmpty && board.historyError == nil {
@@ -234,6 +240,6 @@ private struct HistoryDetail: View {
             OrderContent(order: board.find(order.id) ?? order, showDate: true).padding()
         }
         .navigationTitle("注文の詳細")
-        .task { await board.refreshAfterEdit(order.id) }
+        .task { await board.refreshOrder(order.id) }
     }
 }
