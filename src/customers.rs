@@ -287,6 +287,47 @@ async fn customers_by_dog_name(
     Ok(customers)
 }
 
+/// 店頭の電話番号候補。連絡先や住所、愛犬、来店履歴は端末に返さない。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhoneLookup {
+    contact: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceptionName {
+    customer_id: String,
+    name: String,
+}
+
+pub(crate) async fn reception_names(
+    state: &AppState,
+    credentials: FieldCredentials<'_>,
+    phone: &str,
+) -> Result<Vec<ReceptionName>, ApiError> {
+    let contact = ExactContact::phone(phone.trim()).map_err(ApiError::bad_request)?;
+    Ok(exact_contact_candidates(state, credentials, contact)
+        .await?
+        .into_iter()
+        .map(|profile| ReceptionName {
+            customer_id: profile.customer.id,
+            name: profile.customer.name,
+        })
+        .collect())
+}
+
+pub async fn lookup_reception_names(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<PhoneLookup>,
+) -> Result<Json<Vec<ReceptionName>>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    reception_names(&state, credentials.as_field(), &input.contact)
+        .await
+        .map(Json)
+}
+
 pub async fn lookup_reception_customer(
     State(state): State<AppState>,
     headers: HeaderMap,

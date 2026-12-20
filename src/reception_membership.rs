@@ -95,6 +95,55 @@ pub async fn customer(
     Ok(Json(view))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DogMatchesRequest {
+    names: Vec<String>,
+}
+
+/// セルフ受付には、本人が入力した愛犬の照合結果だけを返す。
+pub async fn dog_matches(
+    state: State<AppState>,
+    headers: HeaderMap,
+    id: Path<String>,
+    Json(input): Json<DogMatchesRequest>,
+) -> Result<Json<Vec<MembershipSubject>>, ApiError> {
+    let Json(view) = customer(state, headers, id).await?;
+    Ok(Json(matching_dogs(view.subjects, &input.names)))
+}
+
+fn matching_dogs(subjects: Vec<MembershipSubject>, names: &[String]) -> Vec<MembershipSubject> {
+    use crate::receptions::name_key;
+    subjects
+        .into_iter()
+        .filter(|dog| {
+            !dog.archived
+                && dog.subject_type == "dog"
+                && names
+                    .iter()
+                    .any(|name| !name.trim().is_empty() && name_key(name) == name_key(&dog.name))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn only_entered_active_dogs_are_returned() {
+    let dogs = ["こむぎ", "モカ", "こむぎ", "こむぎ"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| MembershipSubject {
+            id: i.to_string(),
+            name: name.to_owned(),
+            subject_type: if i == 3 { "cat" } else { "dog" }.to_owned(),
+            archived: i == 2,
+        })
+        .collect();
+    let matched = matching_dogs(dogs, &["こむぎ ".to_owned()]);
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].id, "0");
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewCredentialRequest {
