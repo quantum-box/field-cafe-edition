@@ -66,7 +66,16 @@ final class StaffUITests: XCTestCase {
         tap(app.buttons["値引き"])
         let amount = app.textFields["値引き額"]
         tap(amount)
-        amount.typeText("50")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            // XCUI switches keyboards while typing. Finish editing before tapping a button on the moving sheet.
+            amount.typeText("50\n")
+            let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                   object: app.keyboards.firstMatch)
+            XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 8), .completed)
+        } else {
+            amount.typeText("50")
+        }
+        XCTAssertEqual(amount.value as? String, "50")
         tap(app.buttons["適用"])
         XCTAssertTrue(app.staticTexts["小計 ¥550 − 値引き ¥50"].waitForExistence(timeout: 10))
         tap(app.buttons["会計"])
