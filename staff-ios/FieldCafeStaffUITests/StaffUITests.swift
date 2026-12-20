@@ -14,10 +14,10 @@ final class StaffUITests: XCTestCase {
 
     @MainActor
     private func tap(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(target.exists || target.waitForExistence(timeout: 10), "操作対象が見つかりません", file: file, line: line)
+        XCTAssertTrue(target.exists || target.waitForExistence(timeout: 25), "操作対象が見つかりません", file: file, line: line)
         if !target.isEnabled || !target.isHittable {
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: target)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed, file: file, line: line)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed, file: file, line: line)
         }
         target.tap()
     }

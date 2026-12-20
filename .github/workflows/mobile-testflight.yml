@@ -35,7 +35,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
@@ -44,9 +44,13 @@ jobs:
           xcodebuild -version
           device=$(xcrun simctl list devices available -j | jq -er '
             [.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[]
-             | select(.name | startswith("iPhone"))] | first.udid')
-          xcodebuild -quiet test -project FieldCafeStaff.xcodeproj -scheme FieldCafeStaff \
-            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO
+             | select(.name | startswith("iPhone"))]
+            | (map(select(.name == "iPhone 17e"))[0] // map(select(.name == "iPhone 17"))[0] // .[0]).udid')
+          xcrun simctl bootstatus "$device" -b
+          # 失敗した操作とアサーションを残すため、テストは通常のログ出力で実行する。
+          xcodebuild test -project FieldCafeStaff.xcodeproj -scheme FieldCafeStaff \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/StaffTests.xcresult"
 
       - name: Archive SwiftUI app
         if: github.event_name != 'pull_request'
