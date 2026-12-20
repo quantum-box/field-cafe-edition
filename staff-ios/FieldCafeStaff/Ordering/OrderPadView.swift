@@ -16,8 +16,13 @@ struct OrderPadView: View {
                 Label(receipt, systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green).font(.subheadline).padding(.bottom, 8)
             }
+            if let notice = pad.discountNotice {
+                Button { pad.discountNotice = nil } label: {
+                    Label(notice, systemImage: "xmark.circle").font(.subheadline)
+                }.padding(.horizontal)
+            }
             ProductPicker(draft: $pad.draft, loading: $fetching, searchFocused: $searchFocused,
-                          recommendations: recommended) {
+                          recommendations: recommended, showsDiscounts: true) {
                 pad.receipt = nil
             }
             .disabled(pad.sending || pad.draft.awaitingConfirmation)
@@ -42,7 +47,10 @@ struct OrderPadView: View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(pad.draft.quantity) 点").font(.subheadline).foregroundStyle(.secondary)
-                Text(yen(pad.draft.total)).font(.title3.bold()).monospacedDigit()
+                if let quote = pad.applied {
+                    Text("\(quote.rule.name) \(yen(-quote.amount))").font(.caption).lineLimit(1)
+                }
+                Text(yen(pad.payable)).font(.title3.bold()).monospacedDigit()
             }.layoutPriority(1)
             Spacer()
             Button {
@@ -68,11 +76,15 @@ struct ProductPicker: View {
     }
 
     @EnvironmentObject private var catalog: Catalog
+    @EnvironmentObject private var pad: OrderPad
+    @EnvironmentObject private var board: LiveBoard
+    private let discountFilter = "\0discount"
     @Binding var draft: OrderDraft
     @Binding var loading: Bool
     @FocusState.Binding var searchFocused: Bool
     var recommendations: [String] = []
     var onlyOrderable = false
+    var showsDiscounts = false
     var onAdd: () -> Void
 
     @State private var search = ""
@@ -100,6 +112,7 @@ struct ProductPicker: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     filter(nil)
+                    if showsDiscounts { filter(discountFilter) }
                     ForEach(all) { section in filter(section.id) }
                 }.padding(.horizontal)
             }.padding(.bottom, 6)
@@ -120,7 +133,10 @@ struct ProductPicker: View {
                     ForEach(groupedMenu(filtered, key: \.category)) { section in
                         Section(section.id) { ForEach(section.items) { row($0) } }
                     }
-                    if filtered.isEmpty && catalog.menuError == nil {
+                    if showsDiscounts && (category == nil || category == discountFilter) {
+                        DiscountRows(search: search, showEmpty: category == discountFilter)
+                    }
+                    if filtered.isEmpty && catalog.menuError == nil && category != discountFilter && !hasDiscountMatches {
                         VStack {
                             EmptyState(icon: items.isEmpty ? "menucard" : "magnifyingglass",
                                        title: items.isEmpty ? "注文できる商品がありません" : "該当する商品がありません")
@@ -135,7 +151,10 @@ struct ProductPicker: View {
                     }
                 }
                 .listStyle(.plain)
-                .refreshable { await catalog.reload() }
+                .refreshable {
+                    await catalog.reload()
+                    if showsDiscounts { try? await pad.loadDiscounts(store: board.store?.id) }
+                }
                 .id(category)
             }
         }
@@ -144,12 +163,17 @@ struct ProductPicker: View {
         }
     }
 
+    private var hasDiscountMatches: Bool {
+        guard showsDiscounts, category == nil, let catalog = pad.discounts else { return false }
+        return !catalog.visibleRules(matching: search).isEmpty
+    }
+
     private func filter(_ value: String?) -> some View {
         Button {
             searchFocused = false
             category = value
         } label: {
-            Text(value ?? "すべて").font(.subheadline.weight(.medium))
+            Text(value == discountFilter ? "割引" : value ?? "すべて").font(.subheadline.weight(.medium))
                 .padding(.horizontal, 14).frame(minHeight: 36)
                 .foregroundStyle(category == value ? Color.white : Color.primary)
                 .background(category == value ? Color.accentColor : Color(uiColor: .tertiarySystemFill), in: Capsule())

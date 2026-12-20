@@ -140,6 +140,10 @@ struct AmendView: View {
     @State private var working = false
     @State private var uncertainFollowUp = false
     @State private var retry: Amendment?
+    @State private var preview: Counter?
+    private var needsPreview: Bool {
+        counter?.registeredDiscount != nil && counter?.paid == false && !cancelling && preview == nil
+    }
     @State private var error: String?
     @State private var confirmCancel = false
 
@@ -163,19 +167,28 @@ struct AmendView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 if let counter, !uncertainFollowUp {
-                    let label = retry != nil ? "同じ内容で再送" : counter.paid ? "追加注文を送る" : cancelling ? "注文を取り消す" : "訂正を保存"
-                    PrimaryButton(label, working: working, role: cancelling ? .destructive : nil) {
-                        if cancelling && retry == nil { confirmCancel = true }
-                        else { Task { await save() } }
-                    }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!valid).padding().background(.regularMaterial)
-                    .confirmationDialog("\(order.reference) の注文を取り消しますか？", isPresented: $confirmCancel, titleVisibility: .visible) {
-                        Button("注文を取り消す", role: .destructive) { Task { await save() } }
-                        Button("キャンセル", role: .cancel) {}
-                    }
+                    let label = retry != nil ? "同じ内容で再送" : counter.paid ? "追加注文を送る" : cancelling ? "注文を取り消す" : needsPreview ? "割引後の金額を確認" : "訂正を保存"
+                    VStack {
+                        if let preview, let name = counter.registeredDiscount?.rule.name {
+                            let amount = (preview.discount ?? 0) / 1_000_000
+                            Text("\(name)　\(yen((counter.discount ?? 0) / 1_000_000)) → \(amount == 0 ? "適用解除" : yen(amount))")
+                            Text("合計 \(yen(counter.total / 1_000_000)) → \(yen(preview.total / 1_000_000))").bold()
+                        }
+                        PrimaryButton(label, working: working, role: cancelling ? .destructive : nil) {
+                            if cancelling && retry == nil { confirmCancel = true }
+                            else { Task { await save() } }
+                        }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!valid)
+                        .confirmationDialog("\(order.reference) の注文を取り消しますか？", isPresented: $confirmCancel, titleVisibility: .visible) {
+                            Button("注文を取り消す", role: .destructive) { Task { await save() } }
+                            Button("キャンセル", role: .cancel) {}
+                        }
+                    }.padding().background(.regularMaterial)
                 }
             }
+            .onChange(of: lines) { _ in preview = nil }
+            .onChange(of: additions.lines) { _ in preview = nil }
             .navigationTitle("注文の修正・追加")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { CloseButton().disabled(working) } }
@@ -247,20 +260,31 @@ struct AmendView: View {
                 let next: Order = try await board.client.send("POST", "/v1/orders", body)
                 board.accept(next)
             } else {
-                let body = try retry ?? Amendment(counter: counter, edited: lines, added: additions.lines)
+                var body = try retry ?? Amendment(counter: counter, edited: lines, added: additions.lines)
+                if counter.registeredDiscount != nil && !cancelling && retry == nil {
+                    error = nil
+                    body.discountReview = try Amendment.Review(confirmed: preview)
+                    if preview == nil {
+                        let result: Counter = try await board.client.send("POST", "/v1/orders/\(order.id)/amend", body)
+                        _ = try Amendment.Review(confirmed: result)
+                        preview = result
+                        return
+                    }
+                }
                 retry = body
                 let _: Empty = try await board.client.send("POST", "/v1/orders/\(order.id)/amend", body)
             }
             dismiss()
             await board.refreshAfterEdit(order.id)
         } catch {
-            if CafeError.uncertain(error) {
+            if (counter.paid || retry != nil) && CafeError.uncertain(error) {
                 uncertainFollowUp = counter.paid
                 self.error = counter.paid
                     ? "送信結果を確認できません。閉じて注文ボードで追加分を確認してください。"
                     : "保存結果を確認できません。同じ内容で再送できます。"
             } else {
                 retry = nil
+                preview = nil
                 self.error = message(for: error)
             }
         }

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct MenuList: View {
-    enum Sheet: String, Identifiable { case add, categories, presets, photo; var id: String { rawValue } }
+    enum Sheet: String, Identifiable { case add, categories, presets, photo, discounts; var id: String { rawValue } }
     @EnvironmentObject private var catalog: Catalog
     @State private var query = ""
     @State private var sheet: Sheet?
@@ -42,6 +42,7 @@ struct MenuList: View {
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Menu {
+                    Button { sheet = .discounts } label: { Label("割引管理", systemImage: "tag") }
                     Button { sheet = .photo } label: { Label("写真から取り込む", systemImage: "doc.viewfinder") }
                     Button { sheet = .categories } label: { Label("カテゴリを整理", systemImage: "list.bullet") }
                     Button { sheet = .presets } label: { Label("選択肢セット", systemImage: "checklist") }
@@ -55,6 +56,7 @@ struct MenuList: View {
             case .categories: CategoryEditor()
             case .presets: PresetList()
             case .photo: MenuImport()
+            case .discounts: DiscountManager()
             }
         }
     }

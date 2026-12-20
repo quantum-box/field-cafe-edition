@@ -44,6 +44,7 @@ struct Order: Codable, Identifiable, Equatable {
     var servedItemIds: [String]
     var guestCount: Int?
     var counterPaymentMethod: String?
+    var counterDiscountName: String?
 
     var id: String { orderId }
     var date: Date? { Japan.date(placedAt) }

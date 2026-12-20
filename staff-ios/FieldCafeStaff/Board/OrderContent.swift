@@ -117,14 +117,16 @@ struct OrderContent: View {
     private var payments: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let discount = order.discountAmount, discount > 0 {
-                Text("小計 \(yen(order.totalAmount + discount)) − 値引き \(yen(discount))")
+                Text("小計 \(yen(order.totalAmount + discount)) − \(order.counterDiscountName ?? "値引き") \(yen(discount))")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             HStack {
                 Text(yen(order.totalAmount)).font(.title3.bold()).monospacedDigit()
                 Spacer()
                 if order.canPay {
-                    Button("値引き") { editing = .discount }.buttonStyle(.bordered)
+                    if order.counterDiscountName == nil {
+                        Button("値引き") { editing = .discount }.buttonStyle(.bordered)
+                    }
                     Button("会計") { paying = true }.buttonStyle(.borderedProminent)
                         .confirmationDialog("\(order.destination)　\(yen(order.totalAmount)) の会計",
                                             isPresented: $paying, titleVisibility: .visible) {

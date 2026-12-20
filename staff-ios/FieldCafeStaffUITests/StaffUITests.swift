@@ -61,6 +61,26 @@ final class StaffUITests: XCTestCase {
     }
 
     @MainActor
+    func testRegisteredDiscountRecalculatesWithQuantity() {
+        let app = launch()
+        tap(button(app, starting: "紅茶、"))
+        tap(app.buttons["割引"])
+        let discount = app.buttons["discount.d"]
+        XCTAssertTrue(discount.waitForExistence(timeout: 8))
+        XCTAssertFalse(discount.isEnabled)
+        tap(app.buttons["すべて"])
+        tap(button(app, starting: "紅茶、"))
+        tap(app.buttons["割引"])
+        tap(discount)
+        tap(app.buttons["注文を確認"])
+        XCTAssertTrue(app.buttons["注文を送信　¥720"].waitForExistence(timeout: 8))
+        capture(app, "登録割引")
+        tap(app.buttons["紅茶を減らす"])
+        XCTAssertTrue(app.buttons["注文を送信　¥400"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["割引を外す"].exists)
+    }
+
+    @MainActor
     func testCheckoutDiscountPaymentAndHistory() {
         let app = submitOrder()
         tap(app.buttons["値引き"])

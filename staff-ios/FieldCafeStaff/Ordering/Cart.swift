@@ -46,6 +46,7 @@ struct OrderDraft: Codable, Equatable {
     var lines: [CartLine] = []
     var details = GuestDetails()
     var awaitingConfirmation = false
+    var discount: DiscountSelection?
 
     var quantity: Int { lines.reduce(0) { $0 + $1.quantity } }
     var total: Int { lines.reduce(0) { $0 + $1.total } }
@@ -91,7 +92,13 @@ struct PlaceOrder: Encodable {
     let guestCounts: [GuestCount]?
     let visitType: String?
 
-    init(_ draft: OrderDraft, store: String?) {
+    let counterDiscount: DiscountClaim?
+
+    init(_ draft: OrderDraft, store: String?, discount: DiscountCatalog.Quote? = nil) {
+        if let selected = draft.discount, let discount {
+            counterDiscount = DiscountClaim(id: selected.id, revision: selected.revision, requestKey: selected.requestKey,
+                                            subtotalYen: draft.total, discountYen: discount.amount)
+        } else { counterDiscount = nil }
         tableNumber = draft.details.table.nonBlank
         fulfillmentMethod = tableNumber == nil ? "pickup" : "dine_in"
         storeId = store?.nonBlank

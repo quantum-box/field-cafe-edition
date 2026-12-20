@@ -59,6 +59,8 @@ struct StaffHome: View {
         .environmentObject(catalog)
         .environmentObject(chat)
         .task { await board.loadStores() }
+        .task(id: board.store?.id) { try? await pad.loadDiscounts(store: board.store?.id) }
+        .onChange(of: pad.draft.lines) { _ in pad.validateDiscount() }
         .task { await catalog.reload() }
         .task { await board.loadSettings() }
     }

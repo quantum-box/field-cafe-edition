@@ -99,6 +99,10 @@ final class OrderPad: ObservableObject {
         }
     }
     @Published private(set) var sending = false
+    @Published var discounts: DiscountCatalog?
+    @Published var discountError: String?
+    @Published var discountNotice: String?
+    var discountRequest = UUID()
     @Published var receipt: String?
     @Published var error: String?
 
@@ -114,13 +118,18 @@ final class OrderPad: ObservableObject {
         sending = true
         error = nil
         defer { sending = false }
-        let body = PlaceOrder(draft, store: store?.id)
+        if let selected = draft.discount, selected.store != (store?.id ?? "") || applied == nil {
+            error = "割引を読み直すか、外してください。"
+            return nil
+        }
+        let body = PlaceOrder(draft, store: store?.id, discount: applied)
         // Persist uncertainty before sending. An interrupted checkout must never auto-replay.
         draft.awaitingConfirmation = true
         do {
             let order: Order = try await client.send("POST", "/v1/orders", body)
             receipt = "注文 \(order.reference) を受け付けました。"
             draft = OrderDraft()
+            discountNotice = nil
             return order
         } catch {
             draft.awaitingConfirmation = CafeError.uncertain(error)
