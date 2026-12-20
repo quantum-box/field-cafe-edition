@@ -58,6 +58,7 @@ private final class Fixture {
     let client: CafeClient
     let board: LiveBoard
     private(set) var requests: [BoardTransport] = []
+    private(set) var boardChanges = 0
 
     init() async throws {
         let config = URLSessionConfiguration.ephemeral
@@ -70,7 +71,20 @@ private final class Fixture {
         session.select(shop)
         client = CafeClient(session: session, tenant: shop)
         board = LiveBoard(client)
-        BoardTransport.receive = { [weak self] in self?.requests.append($0) }
+        BoardTransport.receive = { [weak self] transport in
+            // Board hints are independent of the order writes paused by these tests.
+            if transport.path == "/api/order-staff/board/changed" {
+                let request = transport.request
+                XCTAssertEqual(request.url?.absoluteString, "https://fieldcafe.txcloud.app/api/order-staff/board/changed")
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer unit")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "x-operator-id"), shop.id)
+                self?.boardChanges += 1
+                transport.json("", status: 204)
+            } else {
+                self?.requests.append(transport)
+            }
+        }
     }
 
     func close() {
@@ -392,6 +406,7 @@ final class OptimisticBoardTests: XCTestCase {
         XCTAssertTrue(b.paying.contains(order.id))
         let move = try await f.take("/v1/orders/one/board-advance")
         XCTAssertTrue(f.requests.isEmpty)
+        XCTAssertEqual(f.boardChanges, 0)
         move.reply(ticket(status: "confirmed"))
         let inspect = try await f.take("/v1/orders/one/counter")
         inspect.json(#"{"version":2,"total":500000000,"status":"confirmed","paymentStatus":"unpaid","items":[]}"#)
@@ -401,13 +416,14 @@ final class OptimisticBoardTests: XCTestCase {
         XCTAssertEqual(body["method"] as? String, "cash")
         XCTAssertEqual(b.find(order.id)?.paid, false)
         XCTAssertEqual(b.history.first?.paid, false)
+        try await f.wait { f.boardChanges == 1 }
         payment.json("{}")
         let poll = try await f.take("/v1/orders")
         XCTAssertEqual(b.today.first?.counterPaymentMethod, "cash")
         XCTAssertEqual(b.history.first?.paid, true)
         XCTAssertFalse(b.paying.contains(order.id))
         poll.reply(["orders": [ticket(status: "confirmed", paid: true)]])
-        try await f.wait { b.updated != nil }
+        try await f.wait { b.updated != nil && f.boardChanges == 2 }
         XCTAssertTrue(f.requests.isEmpty)
     }
 
