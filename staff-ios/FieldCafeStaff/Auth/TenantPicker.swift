@@ -37,6 +37,7 @@ struct TenantPicker: View {
 
     private func rows(_ tenants: [Tenant]) -> some View {
         ForEach(tenants) { tenant in
+            let isPinned = session.pinned.contains(tenant.id)
             HStack {
                 Button {
                     if tenant.id != session.tenant?.id { session.select(tenant) }
@@ -44,16 +45,25 @@ struct TenantPicker: View {
                 } label: {
                     HStack {
                         Text(tenant.name)
-                        if tenant.isDemo { Text("デモ").font(.caption).foregroundStyle(.secondary) }
+                        Text(tenant.environmentLabel).font(.caption).foregroundStyle(.secondary)
                         Spacer()
                         if tenant.id == session.tenant?.id { Image(systemName: "checkmark").foregroundStyle(.tint) }
                     }.frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                let isPinned = session.pinned.contains(tenant.id)
+                .accessibilityLabel(tenant.name)
+                .accessibilityValue(tenant.environmentLabel)
                 Button { session.togglePin(tenant) } label: {
                     Image(systemName: isPinned ? "pin.fill" : "pin").frame(width: 44, height: 44)
                 }.buttonStyle(.borderless).accessibilityLabel(isPinned ? "ピン留めを外す" : "ピン留め")
             }
+            .swipeActions(edge: .leading) { pin(tenant, pinned: isPinned).tint(.accentColor) }
+            .contextMenu { pin(tenant, pinned: isPinned) }
+        }
+    }
+
+    private func pin(_ tenant: Tenant, pinned: Bool) -> some View {
+        Button { session.togglePin(tenant) } label: {
+            Label(pinned ? "ピン留めを外す" : "ピン留め", systemImage: pinned ? "pin.slash" : "pin")
         }
     }
 

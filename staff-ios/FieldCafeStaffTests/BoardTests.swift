@@ -33,6 +33,28 @@ final class BoardTests: XCTestCase {
         XCTAssertNil(Store.current(in: [shop, .init(id: "b", name: "分店")], selection: "missing"))
     }
 
+    func testRailDetailFollowsSelectedTicketEvenWhenPayingSplitsIt() {
+        let first = ticket("qr1", channel: "self")
+        var extra = ticket("qr2", channel: "self", minute: 15)
+        let staff = ticket("separate")
+        XCTAssertEqual(Order.ticket(containing: extra.id, in: [extra, first, staff]), [first, extra])
+        extra.paymentStatus = "paid"
+        extra.counterPaymentMethod = "card"
+        XCTAssertEqual(Order.ticket(containing: first.id, in: [first, extra, staff]), [first])
+        XCTAssertEqual(Order.ticket(containing: extra.id, in: [first, extra, staff]), [extra])
+        XCTAssertNil(Order.ticket(containing: extra.id, in: [first, staff]))
+        XCTAssertEqual(extra.paymentLabel, "会計済み（クレジット）")
+    }
+
+    func testHistorySearchAndDayHeadingInJapan() throws {
+        let order = ticket(amount: 1250)
+        XCTAssertEqual(Japan.dayLabel(try XCTUnwrap(Japan.date("2026-12-19T15:01:00Z"))), "2026年12月20日（日）")
+        for term in ["¥1,250", "1250", "2026/12/18", "20:10", "受付済み", "未会計", "紅茶", "#007"] {
+            XCTAssertTrue(order.matchesHistory(term, settings: .defaults), term)
+        }
+        XCTAssertFalse(order.matchesHistory("one-line", settings: .defaults))
+    }
+
     func testRailMemoIncludesNotesOutsideThePreviewWithoutChangingTheSharedMemo() {
         func order(_ notes: [String?]) -> Order {
             ticket(items: notes.enumerated().map { index, note in

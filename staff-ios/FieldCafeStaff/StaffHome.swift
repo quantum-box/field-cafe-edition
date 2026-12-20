@@ -113,7 +113,7 @@ private struct WorkspaceMenu: View {
                     NavigationLink { TenantPicker() } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(board.client.tenant.name).font(.headline)
-                            Text(board.client.tenant.isDemo ? "デモ・会社を切り替え" : "本番・会社を切り替え")
+                            Text(board.client.tenant.environmentLabel + "・会社を切り替え")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -157,25 +157,30 @@ private struct WorkspaceMenu: View {
 
 struct StorePicker: View {
     @EnvironmentObject private var board: LiveBoard
+    @State private var choosing = false
 
     var body: some View {
         if board.stores.count > 1 {
-            Menu {
-                ForEach(board.stores) { store in
-                    Button {
-                        board.select(store)
-                        Task { await board.reload(forceTotals: true) }
-                    } label: {
-                        if board.store == store { Label(store.name, systemImage: "checkmark") }
-                        else { Text(store.name) }
-                    }
-                }
-            } label: {
+            Button { choosing = true } label: {
                 HStack {
                     Image(systemName: "building.2")
-                    Text(board.store?.name ?? "お店を選ぶ").lineLimit(1)
+                    Text(board.store?.displayName ?? "お店を選ぶ").lineLimit(1)
                     Image(systemName: "chevron.down").font(.caption)
-                }.font(.subheadline.weight(.medium)).frame(minHeight: 40)
+                }.font(.subheadline.weight(.medium)).frame(minHeight: 44)
+            }
+            .sheet(isPresented: $choosing) {
+                StaffNavigation {
+                    SearchPicker(items: board.stores, prompt: "お店を検索", name: \.displayName,
+                                 selected: board.store?.id) { store in
+                        choosing = false
+                        guard board.store != store else { return }
+                        board.select(store)
+                        Task { await board.reload(forceTotals: true) }
+                    }
+                    .navigationTitle("注文を受けるお店")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { CancelButton() } }
+                }
             }
         }
     }

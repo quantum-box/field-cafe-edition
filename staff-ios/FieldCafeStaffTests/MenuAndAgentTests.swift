@@ -1,4 +1,5 @@
 import XCTest
+import UniformTypeIdentifiers
 @testable import FieldCafeStaff
 
 final class MenuAndAgentTests: XCTestCase {
@@ -21,6 +22,42 @@ final class MenuAndAgentTests: XCTestCase {
         XCTAssertEqual(Japan.day(try XCTUnwrap(Japan.date("2026-12-31T15:00:00Z"))), "2027-01-01")
         XCTAssertEqual(Japan.clock(try XCTUnwrap(Japan.date("2026-12-31T23:59:00"))), "23:59")
         XCTAssertNil(Japan.date("invalid"))
+    }
+
+    func testSalePeriodShortcutsAndYearlessDatesUseJapanTime() throws {
+        let now = try XCTUnwrap(Japan.date("2026-11-30T15:01:00Z"))
+        var sale = SaleWindow()
+        sale.startToday(now)
+        sale.throughMonthEnd(now)
+        XCTAssertEqual(sale.startsAt, "2026-12-01T00:00:00+09:00")
+        XCTAssertEqual(sale.endsAt, "2027-01-01T00:00:00+09:00")
+        let winter = try SaleWindow(from: "１２／２０", through: "1月10日", today: now)
+        XCTAssertEqual(winter.startsAt, "2026-12-20T00:00:00+09:00")
+        XCTAssertEqual(winter.endsAt, "2027-01-11T00:00:00+09:00")
+        let leap = try SaleWindow(from: "2027-12-20", through: "2/29", today: now)
+        XCTAssertEqual(leap.endsAt, "2028-03-01T00:00:00+09:00")
+        XCTAssertThrowsError(try SaleWindow(from: "12/20", through: "2026/01/10", today: now))
+        XCTAssertThrowsError(try SaleWindow(from: "2/30", through: "", today: now))
+        XCTAssertThrowsError(try SaleWindow(from: "12/20", through: "2/29", today: now))
+        XCTAssertEqual(try SaleWindow(from: "", through: ""), SaleWindow())
+    }
+
+    func testCopySourcesAndSetPricePreview() {
+        XCTAssertTrue(MenuItem.copySources([item], excluding: item.id).isEmpty)
+        XCTAssertEqual(MenuItem.copySources([item, item], excluding: nil), [item])
+        let preset = OptionPreset(id: "set", name: "容器", optionGroups: [options], productCount: 2)
+        XCTAssertEqual(preset.summary, "カップ　持参 -50円")
+    }
+
+    func testMenuPhotoRejectsEmptyAndOversizeData() throws {
+        XCTAssertThrowsError(try MenuPhoto(Data(), use: .product))
+        XCTAssertThrowsError(try MenuPhoto(Data(count: MenuPhoto.limit + 1), use: .extraction))
+        XCTAssertEqual(try MenuPhoto(Data(count: MenuPhoto.limit), use: .product).contentType, "image/jpeg")
+        let image = Data([1])
+        XCTAssertEqual(try MenuPhoto(image, type: .webP, use: .product).contentType, "image/webp")
+        XCTAssertEqual(try MenuPhoto(image, type: .heic, use: .extraction).contentType, "image/heic")
+        XCTAssertThrowsError(try MenuPhoto(image, type: .gif, use: .extraction))
+        XCTAssertThrowsError(try MenuPhoto(image, type: .heic, use: .product))
     }
 
     func testEditingNamePreservesRawDatesAndUnloadedSelections() throws {

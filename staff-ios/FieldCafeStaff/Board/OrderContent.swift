@@ -49,6 +49,9 @@ struct OrderContent: View {
                 if let date = order.date { Text(showDate ? Japan.timestamp(date) : Japan.clock(date)) }
                 if let count = order.guestCount, count > 0 { Text("\(count) 名") }
             }.font(.footnote).foregroundStyle(.secondary)
+            if showDate, order.tableNumber?.nonBlank != nil, let name = order.customerName?.nonBlank {
+                Text("\(name) 様").font(.subheadline)
+            }
             if recordingPayment {
                 Label(order.paid ? "会計の取消を確認中" : "会計を確認中", systemImage: "clock")
                     .font(.caption).foregroundStyle(.secondary)
@@ -141,8 +144,7 @@ struct OrderContent: View {
                             Button("キャンセル", role: .cancel) {}
                         }
                 } else if order.paid {
-                    let method = order.counterPaymentMethod.map { "（\(paymentName($0))）" } ?? ""
-                    Label("会計済み\(method)", systemImage: "checkmark.circle.fill")
+                    Label(order.paymentLabel, systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green).font(.subheadline.bold())
                 }
             }
@@ -181,8 +183,7 @@ struct HistoryView: View {
 
     private var sections: [MenuSection<Order>] {
         let list = board.visibleHistory.filter { order in
-            query.isEmpty || ([order.reference, order.destination, board.settings.label(for: order)] + order.items.map(\.name))
-                .contains { $0.localizedCaseInsensitiveContains(query) }
+            order.matchesHistory(query, settings: board.settings)
         }
         let groups = Dictionary(grouping: list) { $0.date.map { Japan.day($0) } ?? "日付未設定" }
         return groups.keys.sorted(by: >).map { MenuSection(id: $0, items: groups[$0] ?? []) }
@@ -199,7 +200,7 @@ struct HistoryView: View {
                     EmptyState(icon: "clock", title: "該当する注文がありません").listRowSeparator(.hidden)
                 }
                 ForEach(sections) { section in
-                    Section(section.id.replacingOccurrences(of: "-", with: "/")) {
+                    Section(section.items.first?.date.map(Japan.dayLabel) ?? section.id) {
                         ForEach(section.items) { order in
                             NavigationLink {
                                 HistoryDetail(order: order)
@@ -226,8 +227,12 @@ struct HistoryView: View {
             }.listStyle(.plain)
             .refreshable { await board.loadHistory() }
         }
-        .searchable(text: $query, prompt: "テーブル・注文番号・商品名を検索")
-        .task { await board.loadHistory() }
+        .searchable(text: $query, prompt: "テーブル・注文番号・商品・金額で検索")
+        .task {
+            async let settings: Void = board.loadSettings()
+            await board.loadHistory()
+            await settings
+        }
     }
 }
 
@@ -237,7 +242,15 @@ private struct HistoryDetail: View {
 
     var body: some View {
         ScrollView {
-            OrderContent(order: board.find(order.id) ?? order, showDate: true).padding()
+            let current = board.find(order.id) ?? order
+            VStack(alignment: .leading, spacing: 12) {
+                OrderContent(order: current, showDate: true)
+                Divider()
+                ValueRow("支払い", current.paymentLabel)
+                if let updated = current.updatedAt.flatMap(Japan.date) {
+                    ValueRow("更新", Japan.timestamp(updated))
+                }
+            }.padding()
         }
         .navigationTitle("注文の詳細")
         .task { await board.refreshOrder(order.id) }

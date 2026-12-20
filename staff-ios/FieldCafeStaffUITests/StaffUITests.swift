@@ -177,6 +177,114 @@ final class StaffUITests: XCTestCase {
     }
 
     @MainActor
+    func testQRDetailIncludesAdditionsAndSeparatesStaffOrders() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = launch(["--table-orders"])
+        let extra = app.buttons.matching(NSPredicate(format: "label CONTAINS '#011'")).firstMatch
+        tap(extra)
+        XCTAssertTrue(app.staticTexts["#010"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["#011"].exists)
+        XCTAssertFalse(app.staticTexts["#012"].exists)
+        let paid = app.buttons.matching(NSPredicate(format: "label CONTAINS '#012'")).firstMatch
+        XCTAssertTrue(paid.label.contains("クレジット"))
+        capture(app, "卓上QRの追加注文")
+        tap(paid)
+        XCTAssertTrue(app.staticTexts["#012"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["#010"].exists)
+    }
+
+    @MainActor
+    func testSearchStoreAndRecommendBeforeFirstItem() {
+        let app = launch(["--several-stores", "--suggestions"])
+        XCTAssertTrue(app.staticTexts["AI のおすすめ"].firstMatch.waitForExistence(timeout: 10))
+        capture(app, "最初のおすすめ")
+        tap(app.buttons["お店を選ぶ"].firstMatch)
+        let query = app.textFields["お店を検索"]
+        tap(query)
+        query.typeText("西")
+        XCTAssertFalse(app.buttons["本店"].exists)
+        capture(app, "お店の検索")
+        tap(app.buttons["西口店"])
+        XCTAssertTrue(app.buttons["西口店"].firstMatch.waitForExistence(timeout: 8))
+        tap(button(app, starting: "紅茶"))
+        XCTAssertTrue(app.buttons["注文を確認"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["AI のおすすめ"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testCopyMenuChoicesAndEnterSaleWindow() {
+        let app = launch()
+        tap(app.buttons["サイドメニュー"])
+        tap(button(app, starting: "メニュー・顧客"))
+        tap(app.buttons["メニューを追加"])
+        XCTAssertTrue(app.buttons["メニュー表の写真からまとめて追加"].waitForExistence(timeout: 8))
+        tap(app.buttons["選択肢"])
+        tap(app.buttons["ほかのメニューから写す"])
+        let query = app.textFields["メニューを検索"]
+        tap(query)
+        query.typeText("400")
+        tap(button(app, starting: "紅茶"))
+        XCTAssertTrue(app.textFields["種類名"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.textFields["種類名"].value as? String, "大きめ")
+        capture(app, "種類と選択肢のコピー")
+        tap(app.buttons["公開・期間"])
+        tap(app.buttons["今日から"])
+        tap(app.buttons["今月末まで"])
+        XCTAssertEqual(app.switches["販売開始日"].value as? String, "1")
+        XCTAssertEqual(app.switches["販売終了日"].value as? String, "1")
+        capture(app, "販売期間")
+        tap(app.buttons["期間なし"])
+        tap(app.buttons["日付を入力"])
+        let start = app.textFields["販売開始日（例　12/20）"]
+        tap(start)
+        start.typeText("12/20")
+        let end = app.textFields["販売終了日（例　1/10）"]
+        tap(end)
+        end.typeText("1/10")
+        tap(app.buttons["反映"])
+        XCTAssertTrue(app.switches["販売終了日"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.switches["販売終了日"].value as? String, "1")
+    }
+
+    @MainActor
+    func testRetryingMenuLoadPreservesOtherEdits() {
+        let app = launch(["--partial-menu"])
+        tap(app.buttons["サイドメニュー"])
+        tap(button(app, starting: "メニュー・顧客"))
+        tap(button(app, starting: "紅茶"))
+        tap(app.buttons["編集"])
+        XCTAssertTrue(app.switches["売り切れ"].firstMatch.waitForExistence(timeout: 8))
+        capture(app, "今日の販売")
+        tap(app.buttons["選択肢"])
+        let retry = app.buttons["もう一度試す"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["ほかのメニューから写す"].exists)
+        let required = app.switches["必須"]
+        XCTAssertEqual(required.value as? String, "1")
+        required.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(required.value as? String, "0")
+        tap(retry)
+        XCTAssertTrue(app.buttons["ほかのメニューから写す"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.textFields["種類名"].value as? String, "大きめ")
+        XCTAssertEqual(required.value as? String, "0")
+    }
+
+    @MainActor
+    func testAgentShowsTableAndFoldedOperations() {
+        let app = launch()
+        tap(app.buttons["Agent"])
+        tap(app.buttons["今日の注文状況を教えて"])
+        XCTAssertTrue(app.staticTexts["今日の注文"].waitForExistence(timeout: 12))
+        let operations = app.buttons.matching(NSPredicate(format: "label CONTAINS '2 件の操作'")).firstMatch
+        XCTAssertFalse(app.staticTexts["今日の注文を取得"].exists)
+        tap(operations)
+        XCTAssertTrue(app.staticTexts["今日の注文を取得"].waitForExistence(timeout: 8))
+        capture(app, "Agentの表と操作履歴")
+        tap(operations)
+        XCTAssertFalse(app.staticTexts["今日の注文を取得"].exists)
+    }
+
+    @MainActor
     func testSwitchWorkspaceAndReadCustomer() {
         let app = launch()
         tap(app.buttons["サイドメニュー"])

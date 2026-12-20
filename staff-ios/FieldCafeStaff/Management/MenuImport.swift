@@ -27,11 +27,11 @@ struct MenuImport: View {
 
     @EnvironmentObject private var catalog: Catalog
     @Environment(\.dismiss) private var dismiss
-    @State private var source: PhotoSource?
     @State private var rows: [Row] = []
     @State private var error: String?
     @State private var processing = false
     @State private var saving = false
+    @State private var registered = 0
 
     private var count: Int { rows.filter { $0.selected && !$0.saved }.count }
 
@@ -39,9 +39,14 @@ struct MenuImport: View {
         StaffNavigation {
             Form {
                 Section {
-                    PhotoMenu(title: "メニュー表の写真を選ぶ", source: $source)
+                    PhotoMenu(title: "メニュー表の写真を選ぶ", use: .extraction) { result in
+                        Task { await extract(result) }
+                    }
                     if processing { ProgressView("写真を読み取り中…") }
                 } footer: { Text("読み取った候補を確認し、選択した商品だけを非公開で登録します。") }
+                if registered > 0 {
+                    Label("\(registered) 品を非公開で登録しました。内容を確認してから公開してください。", systemImage: "checkmark.circle")
+                }
                 if let error { Notice(error) }
                 ForEach($rows) { $row in
                     Section {
@@ -62,7 +67,7 @@ struct MenuImport: View {
             }
             .disabled(processing || saving)
             .safeAreaInset(edge: .bottom) {
-                if !rows.isEmpty {
+                if rows.contains(where: { !$0.saved }) {
                     PrimaryButton("\(count) 品を非公開で登録", working: saving) { Task { await save() } }
                         .disabled(processing || count == 0)
                         .keyboardShortcut(.return, modifiers: .command).padding().background(.regularMaterial)
@@ -71,39 +76,53 @@ struct MenuImport: View {
             .navigationTitle("写真から取り込む").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { CloseButton().disabled(saving) } }
             .interactiveDismissDisabled(saving)
-            .sheet(item: $source) { pick in
-                PhotoPicker(source: pick) { result in Task { await extract(result) } }
-            }
         }
     }
 
-    private func extract(_ result: Result<Data, Error>) async {
+    private func extract(_ result: Result<MenuPhoto, Error>) async {
         processing = true
         error = nil
         defer { processing = false }
         do {
             var request = try URLRequest(Service.cafe, "/v1/menu/extract", method: "POST")
             request.timeoutInterval = 120
-            request.httpBody = try result.get()
-            request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+            let photo = try result.get()
+            request.httpBody = photo.data
+            request.setValue(photo.contentType, forHTTPHeaderField: "Content-Type")
             let response: ResultList = try await decode(catalog.client.data(request))
+            registered = 0
             rows = response.candidates.map(Row.init)
             if rows.isEmpty { error = "商品が見つかりませんでした。別の写真をお試しください。" }
         } catch { self.error = message(for: error) }
     }
 
     private func save() async {
-        guard !saving else { return }
+        guard !saving, count > 0 else { return }
         saving = true
         defer { saving = false }
+        error = nil
+        // Validate the entire selection before creating the first item.
+        var pending: [(Int, MenuChange)] = []
         for index in rows.indices where rows[index].selected && !rows[index].saved {
             do {
-                let input = try rows[index].draft.change()
+                pending.append((index, try rows[index].draft.change()))
+                rows[index].error = nil
+            } catch {
+                rows[index].error = message(for: error)
+                self.error = "\(index + 1) 行目を確認してください。今回はまだ登録していません。"
+                return
+            }
+        }
+        var failed = 0
+        for (index, input) in pending {
+            do {
                 let item: MenuItem = try await catalog.client.send("POST", "/v1/menu/items", input)
                 rows[index].saved = true
+                registered += 1
                 catalog.replace(item)
             } catch is CancellationError { return }
             catch {
+                failed += 1
                 rows[index].error = message(for: error)
                 if CafeError.uncertain(error) {
                     rows[index].selected = false
@@ -111,7 +130,7 @@ struct MenuImport: View {
                 }
             }
         }
-        if count == 0 && !rows.contains(where: { $0.error != nil && !$0.saved }) { dismiss() }
+        if failed > 0 { error = "\(failed) 品の登録を確認できませんでした。各商品の説明を確認してください。" }
         await catalog.reload()
     }
 }

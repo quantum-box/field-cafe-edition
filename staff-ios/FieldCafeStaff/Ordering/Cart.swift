@@ -52,6 +52,7 @@ struct OrderDraft: Codable, Equatable {
     var total: Int { lines.reduce(0) { $0 + $1.total } }
 
     mutating func add(_ line: CartLine) {
+        if lines.isEmpty { date = Japan.day() }
         if let index = lines.firstIndex(where: { $0.id == line.id }) {
             let count = lines[index].quantity + line.quantity
             lines[index] = line

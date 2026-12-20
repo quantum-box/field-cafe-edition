@@ -10,11 +10,25 @@ struct BoardView: View {
         VStack(spacing: 0) {
             StorePicker()
             if split {
-                if let id = board.selectedID, let order = board.find(id) {
-                    ScrollView {
-                        OrderContent(order: order, showDate: true).padding()
+                if let id = board.selectedID, let ticket = Order.ticket(containing: id, in: board.visible) {
+                    ScrollViewReader { scroll in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 20) {
+                                ForEach(ticket) { order in
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        if order.id != ticket.first?.id {
+                                            Divider()
+                                            Text("追加注文").font(.headline).foregroundStyle(.secondary)
+                                        }
+                                        OrderContent(order: order, showDate: true)
+                                    }
+                                    .id(order.id)
+                                }
+                            }.padding()
+                        }
+                        .onAppear { scroll.scrollTo(id, anchor: .top) }
+                        .onChange(of: id) { scroll.scrollTo($0, anchor: .top) }
                     }
-                    .id(order.id)
                     .frame(maxWidth: 720)
                 } else {
                     EmptyState(icon: "list.bullet.rectangle", title: "注文を選択",
@@ -31,16 +45,13 @@ struct BoardView: View {
                     .accessibilityLabel("注文ボードの設定")
             }
         }
-        .sheet(isPresented: $settings) {
-            StaffNavigation {
-                StageEditor().toolbar { ToolbarItem(placement: .cancellationAction) { CancelButton() } }
-            }
-        }
+        .sheet(isPresented: $settings) { BoardSettingsSheet() }
         .onAppear {
             if split, board.selectedID == nil { board.selectedID = Order.tickets(board.visible).first?.first?.id }
         }
-        .onChange(of: board.visible.map(\.id)) { ids in
-            if split && !ids.contains(board.selectedID ?? "") { board.selectedID = Order.tickets(board.visible).first?.first?.id }
+        .onChange(of: board.visible.map(\.id)) { _ in
+            // If the selected ticket disappears, never put another order's controls under a staff member's finger.
+            if split && board.selectedID == nil { board.selectedID = Order.tickets(board.visible).first?.first?.id }
         }
     }
 
@@ -84,6 +95,14 @@ struct BoardView: View {
     }
 }
 
+private struct BoardSettingsSheet: View {
+    var body: some View {
+        StaffNavigation {
+            StageEditor().toolbar { ToolbarItem(placement: .cancellationAction) { CancelButton() } }
+        }
+    }
+}
+
 private struct SyncStatus: View {
     @EnvironmentObject private var board: LiveBoard
     var body: some View {
@@ -101,13 +120,21 @@ private struct SyncStatus: View {
 
 struct OrderRail: View {
     let open: (String) -> Void
+    @State private var settings = false
     @EnvironmentObject private var board: LiveBoard
 
     var body: some View {
         let orders = board.visible
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                StorePicker()
+                HStack {
+                    StorePicker()
+                    Spacer()
+                    Button { settings = true } label: {
+                        Label("設定", systemImage: "slider.horizontal.3").font(.subheadline)
+                            .frame(minHeight: 40)
+                    }.accessibilityLabel("左の注文一覧の設定")
+                }
                 HStack(alignment: .firstTextBaseline) {
                     Text("今日 \(orders.count) 件").font(.headline)
                     Spacer()
@@ -147,6 +174,7 @@ struct OrderRail: View {
                 TodayTotals(totals: totals, keys: board.settings.visibleSummaries).padding(14)
             }
         }.background(Color(uiColor: .systemGroupedBackground))
+        .sheet(isPresented: $settings) { BoardSettingsSheet() }
     }
 
     private func railButton(_ order: Order, added: Bool) -> some View {
@@ -158,8 +186,10 @@ struct OrderRail: View {
                     Spacer(minLength: 0)
                     StageLabel(order: order)
                 }
-                Text("\(order.reference) · \(order.date.map(Japan.clock) ?? "") · \(yen(order.totalAmount))")
-                    .font(.caption).foregroundStyle(.secondary)
+                let guests = order.guestCount.flatMap { $0 > 0 ? "\($0) 名" : nil }
+                Text([order.reference, order.date.map(Japan.clock), guests, yen(order.totalAmount)]
+                    .compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 ForEach(Array(order.items.prefix(4).enumerated()), id: \.offset) { _, item in
                     let served = order.servedItemIds.contains(item.itemId)
                     Label(item.title, systemImage: served ? "checkmark.square.fill" : "square")
@@ -169,7 +199,7 @@ struct OrderRail: View {
                 if order.items.count > 4 { Text("ほか \(order.items.count - 4) 品").font(.caption) }
                 if let memo = order.railMemo { Label(memo, systemImage: "note.text").font(.caption).lineLimit(2) }
                 if order.paid {
-                    Label("会計済み", systemImage: "checkmark.circle.fill").font(.caption)
+                    Label(order.paymentLabel, systemImage: "checkmark.circle.fill").font(.caption)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)

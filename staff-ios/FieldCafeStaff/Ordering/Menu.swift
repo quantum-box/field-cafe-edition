@@ -146,6 +146,17 @@ struct Recommendations: Decodable {
     let items: [Suggestion]
 }
 
+// Reordering the cart, changing quantities or selecting another size does not need another AI request.
+struct RecommendationKey: Equatable {
+    let products: Set<String>
+    let guests: Int
+
+    init(_ draft: OrderDraft) {
+        products = Set(draft.lines.map(\.productId))
+        guests = draft.details.count
+    }
+}
+
 struct RecommendationRequest: Encodable, Equatable {
     struct Line: Encodable, Equatable { let name: String; let category: String?; var quantity: Int }
     struct Candidate: Encodable, Equatable { let id: String; let name: String; let category: String; let price: Int }

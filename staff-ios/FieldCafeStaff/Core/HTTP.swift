@@ -21,6 +21,9 @@ enum CafeError: LocalizedError, Equatable {
             if status == 403 { return "この操作を行う権限がありません。" }
             if status == 429 { return "混み合っています。少し待ってからもう一度お試しください。" }
             let translations = [
+                "Give either discountYen or discountPercent": "円か % のどちらか一方で入力してください。",
+                "Discount must be a positive whole-yen amount": "値引きは 1 円単位で入力してください。",
+                "Discount percent must be between 1 and 100": "割合は 1〜100% で入力してください。",
                 "Discount cannot exceed the order total": "値引きが合計より大きくなっています。",
                 "Discount rounds to zero yen": "この割合だと値引きが 0 円になります。",
                 "Only an unpaid counter order": "会計前の注文だけ値引きできます。",

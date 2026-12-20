@@ -7,7 +7,7 @@ struct MenuList: View {
     @State private var sheet: Sheet?
 
     var body: some View {
-        let items = catalog.items.filter { query.isEmpty || MenuSearch($0.name + $0.section).matches(query) }
+        let items = catalog.items.filter { query.isEmpty || MenuSearch($0.name + " " + $0.section + " " + yen($0.price) + " " + String($0.price)).matches(query) }
         List {
             if let error = catalog.adminError { Notice(error) { Task { await catalog.reload() } } }
             if catalog.loading && items.isEmpty { ProgressView().frame(maxWidth: .infinity) }
@@ -44,7 +44,7 @@ struct MenuList: View {
             }
         }
         .listStyle(.plain)
-        .searchable(text: $query, prompt: "メニュー名・カテゴリで検索")
+        .searchable(text: $query, prompt: "メニュー名・カテゴリ・価格で検索")
         .refreshable { await catalog.reload() }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -77,7 +77,6 @@ private struct MenuDetail: View {
     @State private var edit = false
     @State private var busy = false
     @State private var error: String?
-    @State private var photo: PhotoSource?
 
     private var current: MenuItem { catalog.items.first { $0.id == item.id } ?? item }
     private var updating: Bool { current.storefrontProductId.map(catalog.updatingAvailability) ?? false }
@@ -85,14 +84,7 @@ private struct MenuDetail: View {
     var body: some View {
         List {
             if let error { Notice(error) }
-            Section {
-                if let url = current.imageUrls?.first.flatMap(URL.init(string:)), url.scheme == "https" {
-                    AsyncImage(url: url) { image in image.resizable().scaledToFit() }
-                        placeholder: { ProgressView() }
-                        .frame(maxWidth: .infinity).frame(maxHeight: 300)
-                }
-                PhotoMenu(title: current.imageUrls?.isEmpty == false ? "写真を変更" : "写真を追加", source: $photo)
-            }
+            MenuPhotoSection(current: current, busy: $busy, error: $error)
             Section {
                 ValueRow("名前", current.name)
                 ValueRow("価格", yen(current.price))
@@ -107,19 +99,7 @@ private struct MenuDetail: View {
                 if let start = period.start { ValueRow("販売開始", Japan.day(start)) }
                 if let end = period.lastDay { ValueRow("販売終了", Japan.day(end)) }
                 if let id = current.storefrontProductId?.nonBlank {
-                    if catalog.soldOut(id) != nil {
-                        Toggle(isOn: Binding(get: { catalog.soldOut(id) ?? false }, set: { value in
-                            catalog.setSoldOut(value, for: id)
-                        })) {
-                            HStack {
-                                Text("売り切れ")
-                                if updating { Text("同期中").font(.caption).foregroundStyle(.secondary) }
-                            }
-                        }
-                    } else {
-                        Button("売り切れ状態を確認") { Task { await catalog.loadAvailability(id) } }
-                    }
-                    if let notice = catalog.availabilityErrors[id] { Notice(notice) }
+                    AvailabilityToggle(id: id)
                 }
             }
             Section { Button("メニューを削除", role: .destructive) { confirm = true }.disabled(updating) }
@@ -134,9 +114,6 @@ private struct MenuDetail: View {
             if let id = current.storefrontProductId?.nonBlank { await catalog.loadAvailability(id) }
         }
         .sheet(isPresented: $edit) { MenuEditor(item: current) }
-        .sheet(item: $photo) { source in
-            PhotoPicker(source: source) { result in Task { await upload(result) } }
-        }
         .confirmationDialog("「\(current.name)」を削除しますか？", isPresented: $confirm, titleVisibility: .visible) {
             Button("削除", role: .destructive) { Task { await remove() } }
             Button("キャンセル", role: .cancel) {}
@@ -150,8 +127,51 @@ private struct MenuDetail: View {
         do { try await catalog.remove(current); dismiss() }
         catch { self.error = message(for: error) }
     }
+}
 
-    private func upload(_ result: Result<Data, Error>) async {
+struct AvailabilityToggle: View {
+    let id: String
+    @EnvironmentObject private var catalog: Catalog
+
+    var body: some View {
+        if catalog.soldOut(id) != nil {
+            Toggle(isOn: Binding(get: { catalog.soldOut(id) ?? false }, set: { value in
+                catalog.setSoldOut(value, for: id)
+            })) {
+                HStack {
+                    Text("売り切れ")
+                    if catalog.updatingAvailability(id) { Text("同期中").font(.caption).foregroundStyle(.secondary) }
+                }
+            }
+        } else {
+            Button("売り切れ状態を確認") { Task { await catalog.loadAvailability(id) } }
+        }
+        if let notice = catalog.availabilityErrors[id] { Notice(notice) }
+    }
+}
+
+struct MenuPhotoSection: View {
+    let current: MenuItem
+    @Binding var busy: Bool
+    @Binding var error: String?
+    @EnvironmentObject private var catalog: Catalog
+
+    var body: some View {
+        Section {
+            if let url = current.imageUrls?.first.flatMap(URL.init(string:)), url.scheme == "https" {
+                AsyncImage(url: url) { image in image.resizable().scaledToFit() }
+                    placeholder: { ProgressView() }
+                    .frame(maxWidth: .infinity).frame(maxHeight: 300)
+            }
+            PhotoMenu(title: current.imageUrls?.isEmpty == false ? "写真を変更" : "写真を追加", use: .product) { result in
+                Task { await upload(result) }
+            }
+        } footer: {
+            Text("写真は選ぶとすぐに反映されます。")
+        }
+    }
+
+    private func upload(_ result: Result<MenuPhoto, Error>) async {
         struct Upload: Encodable { let contentType: String; let size: Int }
         struct Pending: Decodable { let uploadUrl: URL; let storageKey: String }
         guard !busy else { return }
@@ -159,11 +179,11 @@ private struct MenuDetail: View {
         error = nil
         defer { busy = false }
         do {
-            let bytes = try result.get()
+            let photo = try result.get()
             let path = "/v1/menu/items/\(current.id)/images"
-            let body = Upload(contentType: "image/jpeg", size: bytes.count)
+            let body = Upload(contentType: photo.contentType, size: photo.data.count)
             let pending: Pending = try await catalog.client.send("POST", path + "/upload-url", body)
-            try await catalog.client.session.http.upload(bytes, to: pending.uploadUrl, as: body.contentType)
+            try await catalog.client.session.http.upload(photo.data, to: pending.uploadUrl, as: body.contentType)
             let saved: MenuItem = try await catalog.client.send("POST", path + "/confirm", ["storageKey": pending.storageKey])
             catalog.replace(saved)
             await catalog.reload()

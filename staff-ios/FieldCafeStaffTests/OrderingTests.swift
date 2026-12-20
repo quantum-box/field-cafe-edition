@@ -73,6 +73,22 @@ final class OrderingTests: XCTestCase {
         XCTAssertEqual(cart.lines.count, 1)
     }
 
+    func testRecommendationKeyIncludesEmptyCartAndIgnoresCountsAndVariants() {
+        var cart = OrderDraft()
+        let start = RecommendationKey(cart)
+        let line = CartLine(productId: "p", name: "紅茶", unitPrice: 480)
+        cart.add(line)
+        let tea = RecommendationKey(cart)
+        XCTAssertNotEqual(start, tea)
+        cart.add(line)
+        var other = line
+        other.variantId = "large"
+        cart.add(other)
+        XCTAssertEqual(tea, RecommendationKey(cart))
+        cart.details.change(gender: "male", age: "20s", by: 1)
+        XCTAssertNotEqual(tea, RecommendationKey(cart))
+    }
+
     func testPayloadUsesServerPricingAndGuestLimits() throws {
         var draft = OrderDraft()
         draft.add(CartLine(productId: "p", name: "紅茶", unitPrice: 480))

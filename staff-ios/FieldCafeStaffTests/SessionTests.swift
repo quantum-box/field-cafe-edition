@@ -178,6 +178,25 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor
+    func testMidnightDoesNotDiscardUnconfirmedCheckout() async throws {
+        let session = isolatedSession(Keychain(service: "tests." + UUID().uuidString))
+        defer { session.signOut() }
+        await session.login(Tokens(access: "offline", refresh: nil))
+        let tenant = try XCTUnwrap(session.tenants.first)
+        session.select(tenant)
+        let client = CafeClient(session: session, tenant: tenant)
+        let pad = OrderPad(client)
+        pad.draft.add(CartLine(productId: "tea", name: "紅茶", unitPrice: 480))
+        pad.draft.date = "2024-01-01"
+        pad.draft.awaitingConfirmation = true
+        XCTAssertFalse(pad.startNewDayIfNeeded())
+        XCTAssertTrue(OrderPad(client).draft.awaitingConfirmation)
+        pad.draft.awaitingConfirmation = false
+        XCTAssertTrue(pad.startNewDayIfNeeded())
+        XCTAssertTrue(pad.draft.lines.isEmpty)
+    }
+
+    @MainActor
     func testUncertainOrderIsNotRetriedAfterReopening() async throws {
         for token in ["offline", "rejected"] {
             let session = isolatedSession(Keychain(service: "tests." + UUID().uuidString))
