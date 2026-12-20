@@ -209,7 +209,7 @@ export default function ReceptionAdmin() {
           <p>{selected.customer.nameKana} · {selected.customer.phone || '電話番号未登録'}</p>
           <p>{selected.dogCount}頭 · {formatYen(selected.totalAmount)}</p>
           <h3>愛犬</h3>
-          <ul>{selected.dogs.map(dog => <li key={dog.dogId}>{dog.name} · {dog.breed} · {dog.ageYears}歳 · {formatSex(dog.sex)}</li>)}</ul>
+          <ul>{selected.dogs.map(dog => <li key={dog.dogId}>{dog.name} · {dog.breed || '犬種未入力'} · {dog.ageYears == null ? '年齢未入力' : dog.ageYears + '歳'} · {formatSex(dog.sex)}</li>)}</ul>
           <MembershipSummary key={`${selected.customer.customerId}:${refresh}`} customerId={selected.customer.customerId} initiallyOpen onChange={view => {
             const review = credentialReview(view)
             setRows(current => current.map(row => row.customer.customerId === selected.customer.customerId ? { ...row, credentialReview: review } : row))

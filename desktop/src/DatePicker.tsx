@@ -1,5 +1,27 @@
 import { receptionTranslator, type ReceptionLocale } from '../../shared/reception-language'
 import { useId, useRef, useState } from 'react'
+import { birthDateInput, validBirthDate } from '../../shared/reception-prefill'
+
+export function BirthDateField({ label, value, onChange, locale, required }: {
+  label: string; value: string; onChange: (value: string) => void; locale: ReceptionLocale; required: boolean
+}) {
+  const t = receptionTranslator(locale)
+  const id = useId()
+  const invalid = Boolean(value && !validBirthDate(value))
+  return <div className="field">
+    <label htmlFor={id}>{label} {required && <b>{t('必須', 'Required')}</b>}</label>
+    <div className="birth-date-row">
+      <input id={id} type="text" inputMode="numeric" autoComplete="off" placeholder={t('例 20210403', 'YYYYMMDD')}
+        aria-invalid={invalid} aria-describedby={id + '-hint'} value={value.replaceAll('-', '/')}
+        onChange={e => onChange(birthDateInput(e.target.value))} />
+      <DatePicker label={label} locale={locale} value={value} onChange={onChange} />
+    </div>
+    <small id={id + '-hint'} className={invalid && value.length >= 8 ? 'birth-date-invalid' : undefined}>
+      {invalid && value.length >= 8 ? t('今日までの正しい日付を入力してください。', 'Enter a valid date no later than today.')
+        : t('西暦8桁またはカレンダーで入力', 'Enter YYYYMMDD or use the calendar')}
+    </small>
+  </div>
+}
 
 const weekdays = ['日', '月', '火', '水', '木', '金', '土']
 const formatDate = (year: number, month: number, day: number) => `${String(year).padStart(4, '0')}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`

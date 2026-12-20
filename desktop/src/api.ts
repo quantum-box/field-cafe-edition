@@ -118,7 +118,7 @@ export interface ReceptionDogInput {
   customFields?: CustomValues
   name: string
   breed: string
-  ageYears: number
+  ageYears: number | null
   sex: DogSex | ''
 }
 
@@ -141,6 +141,7 @@ export interface ReceptionCredentialUpdate {
 }
 
 export interface CreateReceptionInput {
+  acknowledgedMissingFields?: string[]
   fieldConsents?: FieldConsentAnswer[]
   planId?: string
   confirmedCustomerId?: string
@@ -157,7 +158,7 @@ export interface DogRecord {
   dogId: number
   name: string
   breed: string
-  ageYears: number
+  ageYears: number | null
   sex: DogSex | ''
 }
 
@@ -232,7 +233,7 @@ export interface PreReceptionDog {
   name: string
   birthDate?: string
   breed: string
-  ageYears: number
+  ageYears: number | null
   sex: DogSex
 }
 
@@ -510,6 +511,10 @@ export function fetchDashboard(signal?: AbortSignal): Promise<DashboardResponse>
 }
 
 /** Staff-only: persist a recoverable pending reception before a Field write. */
+export async function validateReception(reception: CreateReceptionInput): Promise<void> {
+  await request('/v1/receptions/validate', { method: 'POST', body: JSON.stringify(reception) })
+}
+
 export function stageStaffReception(reception: CreateReceptionInput): Promise<{ code: string }> {
   return request('/v1/pre-receptions', { method: 'POST', body: JSON.stringify(reception) })
 }

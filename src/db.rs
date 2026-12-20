@@ -47,7 +47,7 @@ const SCHEMA_STATEMENTS: [&str; 6] = [
         field_customer_id VARCHAR(64) NOT NULL,
         name VARCHAR(60) NOT NULL,
         breed VARCHAR(60) NOT NULL,
-        age_years TINYINT UNSIGNED NOT NULL,
+        age_years TINYINT UNSIGNED NULL,
         sex VARCHAR(6) NOT NULL,
         created_at DATETIME(3) NOT NULL,
         updated_at DATETIME(3) NOT NULL,
@@ -144,6 +144,16 @@ pub async fn migrate(pool: &Db) -> Result<()> {
             .execute(pool)
             .await
             .with_context(|| format!("スキーマ作成に失敗しました: {statement}"))?;
+    }
+
+    // Missing age must not be recorded as a puppy aged zero.
+    let age_nullable: String = sqlx::query_scalar(
+        "SELECT IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'dogs' AND COLUMN_NAME = 'age_years'",
+    ).fetch_one(pool).await?;
+    if age_nullable == "NO" {
+        sqlx::query("ALTER TABLE dogs MODIFY COLUMN age_years TINYINT UNSIGNED NULL")
+            .execute(pool)
+            .await?;
     }
 
     // Existing installations need the column too; concurrent startups may race.

@@ -12,7 +12,7 @@ pub struct DogRecord {
     pub dog_id: u64,
     pub name: String,
     pub breed: String,
-    pub age_years: u8,
+    pub age_years: Option<u8>,
     pub sex: String,
 }
 
@@ -123,7 +123,7 @@ pub async fn attach_dogs(
     }
     builder.push(") ORDER BY rd.reception_id, rd.position");
 
-    let dog_rows: Vec<(u64, u64, String, String, u8, String)> =
+    let dog_rows: Vec<(u64, u64, String, String, Option<u8>, String)> =
         builder.build_query_as().fetch_all(pool).await?;
 
     Ok(rows
@@ -167,7 +167,7 @@ pub async fn dogs_for_customers(
     }
     builder.push(") ORDER BY field_customer_id, id");
 
-    let rows: Vec<(String, u64, String, String, u8, String)> =
+    let rows: Vec<(String, u64, String, String, Option<u8>, String)> =
         builder.build_query_as().fetch_all(pool).await?;
 
     Ok(rows

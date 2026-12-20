@@ -1,6 +1,6 @@
 import { ChoiceSelect } from './ChoiceSelect'
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { ageFromBirthDate, todayInJapan } from '../../../../../shared/reception-prefill'
+import { ageFromBirthDate, birthDateInput, todayInJapan, validBirthDate } from '../../../../../shared/reception-prefill'
 import {
   keepDogLabel, receptionAmount, receptionCourse, receptionDogCount, receptionFieldLabel, receptionRule, receptionTranslator,
   type ReceptionLocale,
@@ -25,6 +25,7 @@ import {
   toDogInput,
   toOwnerInput,
   toReturningOwnerInput,
+  guestGaps,
   validateDog,
   validateDogs,
   validateOwner,
@@ -92,6 +93,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
   const { owner, dogs } = draft
   const [confirmedRules, setConfirmedRules] = useState<string[]>([])
   const [acceptedConsents, setAcceptedConsents] = useState<string[]>([])
+  const [warningKey, setWarningKey] = useState('')
   const [stepError, setStepError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -173,7 +175,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
   ] as const
   const validateGuest = () => returningVisit
     ? validateReturningLookup(returnLookupBy, returnLookupValue, limits, locale)
-    : validateOwner(owner, limits, boxes, locale)
+    : validateOwner(owner, limits, boxes, locale, true)
   const course = form.courses.find((entry) => entry.dogCount === dogCount) ?? null
   // 店が Field に確認事項を登録していれば、固定の確認事項の代わりにそちらへ同意してもらう。
   // 店頭のスタッフ画面は、ここで同意した項目を同意済みとして扱う。
@@ -188,6 +190,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
 
   const focusStep = () => window.requestAnimationFrame(() => stepHeadingRef.current?.focus())
   const moveToStep = (step: number) => {
+    setWarningKey('')
     setCurrentStep(step)
     setReducingDogs(false)
     setStepError(null)
@@ -291,6 +294,11 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
     )
   }
 
+  const gaps = guestGaps(boxes, owner, dogs, returningVisit, locale)
+  const missing = new Map([...gaps.customer, ...gaps.subjects])
+  const currentGaps = currentStep === 1 ? gaps.customer : currentStep === 2 ? gaps.subjects : null
+  const warningId = JSON.stringify([currentStep, owner, dogs, returningVisit, [...missing]])
+  const warned = currentGaps && currentGaps.size > 0 && warningId === warningKey
   const continueToNextStep = () => {
     if (currentStep === 0 && dogCount === null) {
       setStepError(t('利用する愛犬の頭数を選んでください。', 'Choose how many dogs are visiting.'))
@@ -304,19 +312,24 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
       }
     }
     if (currentStep === 2) {
-      const error = validateDogs(dogs, limits, locale, boxes.dogBirthDate)
+      const error = validateDogs(dogs, limits, locale, boxes.dogBirthDate, true)
       if (error) {
         setStepError(error)
         return
       }
+    }
+    if (currentGaps?.size && !warned) {
+      setStepError(null)
+      setWarningKey(warningId)
+      return
     }
     moveToStep(Math.min(currentStep + 1, STEPS.length - 1))
   }
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (dogCount === null || reducingDogs) return
-    const error = validateGuest() ?? validateDogs(dogs, limits, locale, boxes.dogBirthDate)
+    if (dogCount === null || reducingDogs || submitting || currentStep !== STEPS.length - 1) return
+    const error = validateGuest() ?? validateDogs(dogs, limits, locale, boxes.dogBirthDate, true)
     if (error || !allRulesConfirmed) {
       setStepError(error ?? t('未入力の項目があります。入力内容をご確認ください。', 'Complete the required fields and confirm each item.'))
       return
@@ -326,6 +339,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
     setSubmitError(null)
     try {
       const created = await onSubmitReception({
+        ...(missing.size ? {acknowledgedMissingFields: [...missing.keys()]} : {}),
         owner: returningVisit ? toReturningOwnerInput(returnLookupBy, returnLookupValue) : toOwnerInput(owner, boxes),
         dogs: dogs.map(dog => toDogInput(dog, boxes.dogBirthDate)),
         confirmedRules: storeChecklist ? [] : confirmedRules,
@@ -350,6 +364,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
   const startOver = () => {
     forgetPreReception(tenantId)
     setResult(null)
+    setWarningKey('')
     setCurrentStep(0)
     setReturningVisit(false)
     setReturnLookupBy('phone')
@@ -423,7 +438,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
           <p className="reception-help">{currentStep === 1 && returningVisit ? t('前回登録した情報を1つ入力してください。店頭で登録情報を検索します。', 'Enter one of your registered details. Staff will look up your record at check-in.') : steps[currentStep].help}</p>
         </header>
 
-        <div className="reception-step-body">
+        <div className="reception-step-body" onChangeCapture={() => { setWarningKey(''); setStepError(null) }}>
           {currentStep === 0 && (
             <div className="rc-course-options">
               {form.courses.map((option) => (
@@ -478,10 +493,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
                 <input autoComplete="name" value={owner.name} onChange={(event) => updateOwner('name', event.target.value)} placeholder={t('山田 花子', 'Jane Smith')} />
               </label>
               {boxes.ownerBirthDate.shown && (
-                <label className="rc-field">
-                  <span>{receptionFieldLabel(boxes.ownerBirthDate.label, locale)} <RequiredMark box={boxes.ownerBirthDate} locale={locale} /></span>
-                  <input type="date" max={todayInJapan()} autoComplete="bday" value={owner.birthDate ?? ''} onChange={event => updateOwner('birthDate', event.target.value)} />
-                </label>
+                <Birthday box={boxes.ownerBirthDate} locale={locale} value={owner.birthDate ?? ''} onChange={value => updateOwner('birthDate', value)} />
               )}
               {boxes.nameKana.shown && (
                 <label className="rc-field">
@@ -553,10 +565,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
                       <input value={dog.name} onChange={(event) => updateDog(index, 'name', event.target.value)} placeholder={t('モカ', 'Mocha')} />
                     </label>
                     {boxes.dogBirthDate.shown && (
-                      <label className="rc-field">
-                        <span>{receptionFieldLabel(boxes.dogBirthDate.label, locale)} <RequiredMark box={boxes.dogBirthDate} locale={locale} /></span>
-                        <input type="date" max={todayInJapan()} value={dog.birthDate ?? ''} onChange={event => updateDogBirthDate(index, event.target.value)} />
-                      </label>
+                      <Birthday box={boxes.dogBirthDate} locale={locale} value={dog.birthDate ?? ''} onChange={value => updateDogBirthDate(index, value)} />
                     )}
                     <label className="rc-field">
                       <span>{t('犬種', 'Breed')} <b>{t('必須', 'Required')}</b></span>
@@ -613,6 +622,8 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
           {renderDogReduction()}
         </div>
 
+        {warned && <p className="form-error rc-warning" role="alert">{t('未入力の項目', 'Missing details')}　{[...currentGaps.values()].join(locale === 'ja' ? '、' : ', ')}<br />
+          {t('店頭で入力する場合は、もう一度ボタンを押してください。', 'Press again to complete these details at the counter.')}</p>}
         {stepError && <p className="form-error" role="alert">{stepError}</p>}
         {submitError && <p className="form-error" role="alert">{submitError}</p>}
 
@@ -627,7 +638,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
           {/* key を分けないと React が同じ要素を送信ボタンに作り替え、「次へ進む」のクリックがそのまま送信になる。 */}
           {currentStep < STEPS.length - 1 ? (
             <button key="next" type="button" className="button button-primary button-large" onClick={continueToNextStep} disabled={reducingDogs}>
-              {t('次へ進む', 'Continue')}
+              {warned ? t('このまま進む', 'Continue anyway') : t('次へ進む', 'Continue')}
             </button>
           ) : (
             <button key="submit" type="submit" className="button button-primary button-large" disabled={submitting || reducingDogs || !allRulesConfirmed}>
@@ -651,7 +662,7 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
             <dd>{(returningVisit ? returnLookupValue.trim() && t('検索情報を入力済み', 'Search details entered') : owner.name.trim()) || t('入力待ち', 'Awaiting details')}</dd>
             {currentStep > 1 && <button type="button" onClick={() => moveToStep(1)}>{t('変更', 'Edit')}</button>}
           </div>
-          <div className={dogCount !== null && validateDogs(dogs, limits, locale, boxes.dogBirthDate) === null ? 'is-filled' : ''}>
+          <div className={dogCount !== null && validateDogs(dogs, limits, locale, boxes.dogBirthDate, true) === null ? 'is-filled' : ''}>
             <dt>{t('愛犬', 'Dogs')}</dt>
             <dd>{dogs.some((dog) => dog.name.trim()) ? dogs.map((dog) => dog.name.trim() || t('未入力', 'Unnamed')).join('・') : t('入力待ち', 'Awaiting details')}</dd>
             {currentStep > 2 && <button type="button" onClick={() => moveToStep(2)}>{t('変更', 'Edit')}</button>}
@@ -669,6 +680,28 @@ export function ReceptionFlow({ tenantId, form, onScanCertificate, onSubmitRecep
 /** 必須の欄だけに「必須」と書く。店がお客さま入力で必須にした欄だけが必須になる。 */
 function RequiredMark({ box, locale }: { box: GuestBox; locale: ReceptionLocale }) {
   return box.required ? <b>{locale === 'en' ? 'Required' : '必須'}</b> : null
+}
+
+function Birthday({ box, locale, value, onChange }: {
+  box: GuestBox; locale: ReceptionLocale; value: string; onChange: (date: string) => void
+}) {
+  const label = receptionFieldLabel(box.label, locale)
+  const t = receptionTranslator(locale)
+  const invalid = Boolean(value && !validBirthDate(value))
+  return <div className="rc-field">
+    <span>{label} <RequiredMark box={box} locale={locale} /></span>
+    <div className="rc-birthday">
+      <input aria-label={label} type="text" inputMode="numeric" placeholder={t('例 20210403', 'YYYYMMDD')}
+        value={value} onChange={event => onChange(birthDateInput(event.target.value))} aria-invalid={invalid} />
+      <label className="rc-birthday-calendar">
+        <span aria-hidden="true">▦</span>
+        <input type="date" max={todayInJapan()} aria-label={t(`${label}のカレンダー`, `Calendar for ${label}`)}
+          value={validBirthDate(value) ? value : ''} onChange={event => onChange(event.target.value)} />
+      </label>
+    </div>
+    <small>{invalid && value.length >= 8 ? t('今日までの正しい日付を入力してください。', 'Enter a valid date no later than today.')
+      : t('西暦8桁またはカレンダーで入力', 'Enter YYYYMMDD or use the calendar')}</small>
+  </div>
 }
 
 function ReceptionHeader({ storeName, locale, onLanguageChange }: {

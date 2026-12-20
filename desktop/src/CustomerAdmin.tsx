@@ -34,7 +34,7 @@ const LIST_LIMIT = 100
 const SEARCH_DEBOUNCE_MS = 250
 
 const describeDogs = (dogs: (DogRecord | PreReceptionDog)[]) =>
-  dogs.length === 0 ? '未登録' : dogs.map((dog) => `${dog.name}（${dog.breed}）`).join('・')
+  dogs.length === 0 ? '未登録' : dogs.map((dog) => dog.breed ? dog.name + '（' + dog.breed + '）' : dog.name).join('・')
 
 /**
  * スタッフ向けの顧客管理。
@@ -361,8 +361,8 @@ export default function CustomerAdmin() {
                   {detail.dogs.map((dog) => (
                     <li key={dog.dogId}>
                       <strong>{dog.name}</strong>
-                      <span>{dog.breed}</span>
-                      <em>{dog.ageYears}歳 / {formatSex(dog.sex)}</em>
+                      <span>{dog.breed || '犬種未入力'}</span>
+                      <em>{dog.ageYears == null ? '年齢未入力' : dog.ageYears + '歳'} / {formatSex(dog.sex)}</em>
                     </li>
                   ))}
                   {detail.dogs.length === 0 && (

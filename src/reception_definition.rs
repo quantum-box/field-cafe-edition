@@ -261,6 +261,22 @@ pub(crate) async fn read_values(
         .map_err(|_| ApiError::bad_request("Fieldの登録済み回答を読み取れませんでした。"))
 }
 
+fn existing_answer_body(entity: &str, values: Values, acknowledged: &[String]) -> Value {
+    let missing: Vec<_> = acknowledged
+        .iter()
+        .filter(|key| {
+            key.strip_prefix(entity)
+                .and_then(|suffix| suffix.strip_prefix('.'))
+                .is_some_and(|field_key| !values.contains_key(field_key))
+        })
+        .collect();
+    let mut body = json!({"values": values});
+    if !missing.is_empty() {
+        body["acknowledgedMissingFields"] = json!(missing);
+    }
+    body
+}
+
 async fn merge_values(
     field: &FieldClient,
     credentials: FieldCredentials<'_>,
@@ -268,6 +284,7 @@ async fn merge_values(
     id: &str,
     answers: &Values,
     definitions: &[CustomField],
+    acknowledged: &[String],
 ) -> Result<(), ApiError> {
     if answers.is_empty() {
         return Ok(());
@@ -284,13 +301,9 @@ async fn merge_values(
             values.insert(key.clone(), value.clone());
         }
     }
+    let body = existing_answer_body(entity, values, acknowledged);
     let _: Value = field
-        .request(
-            Method::PUT,
-            &path,
-            credentials,
-            Some(json!({"values": values})),
-        )
+        .request(Method::PUT, &path, credentials, Some(body))
         .await?;
     Ok(())
 }
@@ -311,6 +324,7 @@ pub async fn save_existing_answers(
             &customer.id,
             &reception.owner.custom_fields,
             definitions,
+            &reception.acknowledged_missing_fields,
         )
         .await?;
         // ERP PUT replaces demographics: preserve all other values from its current snapshot.
@@ -370,6 +384,7 @@ pub async fn save_existing_answers(
                 &subject.id,
                 &dog.custom_fields,
                 definitions,
+                &reception.acknowledged_missing_fields,
             )
             .await?;
             let mut update = serde_json::Map::new();
@@ -457,6 +472,24 @@ mod tests {
             &BTreeMap::from([("answer".into(), json!("value"))])
         )
         .is_err());
+    }
+
+    #[test]
+    fn returning_answers_forward_only_omitted_fields_of_this_entity() {
+        let body = existing_answer_body(
+            "customer_subject",
+            BTreeMap::from([("age".into(), json!(0))]),
+            &[
+                "customer_subject.age".into(),
+                "customer_subject.breed".into(),
+                "consumer.address".into(),
+            ],
+        );
+        assert_eq!(body["values"]["age"], 0);
+        assert_eq!(
+            body["acknowledgedMissingFields"],
+            json!(["customer_subject.breed"])
+        );
     }
 
     #[test]

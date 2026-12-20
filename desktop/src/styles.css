@@ -405,6 +405,8 @@ button { border-radius: 0; }
   line-height: 1.5;
 }
 
+.step-error.registration-warning { background: #fff6df; color: #704709; border-left: 4px solid #cd912d; }
+
 .step-actions {
   min-height: 84px;
   display: flex;
@@ -1746,6 +1748,11 @@ button { border-radius: 0; }
 .choice-select > button[aria-checked="true"] { border-color: #2a6f97; background: #e4edf0; box-shadow: inset 0 0 0 1px #2a6f97; font-weight: 700; }
 .choice-select > button:focus-visible { outline: 3px solid #efa55c; outline-offset: 2px; }
 
+.birth-date-row { display: grid; grid-template-columns: minmax(0, 1fr) 52px; align-items: center; gap: 8px; }
+.birth-date-row .date-picker-trigger { justify-content: center; font-size: 24px; border-radius: 10px; }
+.birth-date-row .date-picker-trigger > span:first-child { display: none; }
+.birth-date-row .date-picker-panel { left: auto; right: 0; }
+.birth-date-invalid { color: #b42318; }
 .date-picker { position: relative; width: 100%; }
 .date-picker-trigger { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 52px; padding: 0 14px; border: 1px solid #aeb9b7; background: white; color: #172b34; font: inherit; cursor: pointer; }
 .date-picker-panel { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: min(320px, 85vw); padding: 14px; border: 1px solid #aeb9b7; border-radius: 12px; background: white; box-shadow: 0 8px 28px #172b3426; }

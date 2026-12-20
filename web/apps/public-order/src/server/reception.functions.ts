@@ -140,10 +140,10 @@ function validateDogs(value: unknown): DogInput[] {
   return value.map((entry, index) => {
     const dog = entry !== null && typeof entry === 'object' ? (entry as Record<string, unknown>) : {}
     const position = index + 1
-    const ageYears = typeof dog.ageYears === 'number' ? Math.trunc(dog.ageYears) : Number.NaN
-    if (!Number.isSafeInteger(ageYears)) throw new Error(`${position}頭目の年齢をご確認ください。`)
-    const sex = dog.sex === 'male' || dog.sex === 'female' ? dog.sex : null
-    if (!sex) throw new Error(`${position}頭目の性別を選択してください。`)
+    const ageYears = dog.ageYears === null ? null : typeof dog.ageYears === 'number' ? dog.ageYears : Number.NaN
+    if (ageYears !== null && !Number.isSafeInteger(ageYears)) throw new Error(`${position}頭目の年齢をご確認ください。`)
+    const sex = dog.sex === 'male' || dog.sex === 'female' || dog.sex === '' ? dog.sex : null
+    if (sex === null) throw new Error(`${position}頭目の性別を選択してください。`)
     return {
       name: text(dog.name, `${position}頭目の愛犬のお名前`),
       breed: text(dog.breed, `${position}頭目の犬種`),
@@ -167,6 +167,7 @@ function validateSubmission(data: PreReceptionInput & { tenantId: string }): Pre
     tenantId,
     owner: validateOwner(data.owner),
     dogs: validateDogs(data.dogs),
+    ...(Array.isArray(data.acknowledgedMissingFields) ? {acknowledgedMissingFields: data.acknowledgedMissingFields} : {}),
     confirmedRules,
     ...(fieldConsents.length ? { fieldConsents } : {}),
     ...(data.returningVisit === true ? { returningVisit: true } : {}),

@@ -9,7 +9,7 @@
  * here knows a number the API did not send.
  */
 import { LEGACY_BOXES, type DogInput, type DogSex, type GuestBox, type GuestBoxes, type Limits, type OwnerInput } from './contract'
-import { receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../../../../shared/reception-language'
+import { dogGapLabels, receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../../../../shared/reception-language'
 import { checkPhone, compactDomesticPhone, hasAddressInput, HOME_COUNTRY, toAddressInput, validateAddress } from '../../../../../shared/international-contact'
 import { ageFromBirthDate, matchesCertificateName, validBirthDate } from '../../../../../shared/reception-prefill'
 import type { CertificateDetails } from './certificate-details'
@@ -143,14 +143,17 @@ export function validateOwner(
   limits: Limits,
   boxes: GuestBoxes = LEGACY_BOXES,
   locale: ReceptionLocale = 'ja',
+  allowMissing = false,
 ): string | null {
   const t = receptionTranslator(locale)
   if (!owner.name.trim()) return t('お名前を入力してください。', 'Enter your name.')
-  if (boxes.ownerBirthDate.shown && (boxes.ownerBirthDate.required || owner.birthDate) &&
+  if (boxes.nameKana.shown && Array.from(owner.nameKana.trim()).length > 100) return t('ふりがなは100文字以内で入力してください。', 'Limit the phonetic name to 100 characters.')
+  if (Array.from(owner.name.trim()).length > 100) return t('お名前は100文字以内で入力してください。', 'Limit your name to 100 characters.')
+  if (boxes.ownerBirthDate.shown && ((!allowMissing && boxes.ownerBirthDate.required) || owner.birthDate) &&
       !validBirthDate(owner.birthDate ?? '')) {
     return t('生年月日をご確認ください。', 'Check your date of birth.')
   }
-  if (boxes.nameKana.shown && boxes.nameKana.required && !owner.nameKana.trim()) {
+  if (boxes.nameKana.shown && (!allowMissing && boxes.nameKana.required) && !owner.nameKana.trim()) {
     return t(`${boxes.nameKana.label}を入力してください。`, `Complete “${receptionFieldLabel(boxes.nameKana.label, locale)}”.`)
   }
   if (!owner.phone.trim()) return t('電話番号を入力してください。', 'Enter your phone number.')
@@ -159,13 +162,14 @@ export function validateOwner(
   if (!phone.ok) return phone.error
 
   const email = boxes.email.shown ? owner.email?.trim() : ''
-  if (boxes.email.shown && boxes.email.required && !email) {
+  if (email && Array.from(email).length > 254) return t('メールアドレスは254文字以内で入力してください。', 'Limit the email address to 254 characters.')
+  if (boxes.email.shown && (!allowMissing && boxes.email.required) && !email) {
     return t(`${boxes.email.label}を入力してください。`, `Complete “${receptionFieldLabel(boxes.email.label, locale)}”.`)
   }
   if (email && !isEmailLike(email)) return t('メールアドレスの形式をご確認ください。', 'Enter a valid email address.')
 
   // The API takes an address only as a whole. A building name alone is not an address.
-  if (boxes.address.shown && (boxes.address.required || hasAddress(owner))) {
+  if (boxes.address.shown && ((!allowMissing && boxes.address.required) || hasAddress(owner))) {
     const error = validateAddress(addressOf(owner), locale)
     if (error) return error
   }
@@ -173,15 +177,18 @@ export function validateOwner(
   return null
 }
 
-export function validateDog(index: number, dog: DogForm, limits: Limits, locale: ReceptionLocale = 'ja', birthDateBox = LEGACY_BOXES.dogBirthDate): string | null {
+export function validateDog(index: number, dog: DogForm, limits: Limits, locale: ReceptionLocale = 'ja', birthDateBox = LEGACY_BOXES.dogBirthDate, allowMissing = false): string | null {
   const t = receptionTranslator(locale)
   const position = index + 1
   if (!dog.name.trim()) return t(`${position}頭目の愛犬のお名前を入力してください。`, `Enter the name of dog ${position}.`)
-  if (birthDateBox.shown && (birthDateBox.required || dog.birthDate) &&
+  if (birthDateBox.shown && ((!allowMissing && birthDateBox.required) || dog.birthDate) &&
       !validBirthDate(dog.birthDate ?? '')) {
     return t(`${position}頭目の愛犬の誕生日をご確認ください。`, `Check the birth date of dog ${position}.`)
   }
-  if (!dog.breed.trim()) return t(`${position}頭目の犬種を入力してください。`, `Enter the breed of dog ${position}.`)
+  if (!allowMissing && !dog.breed.trim()) return t(`${position}頭目の犬種を入力してください。`, `Enter the breed of dog ${position}.`)
+  if (Array.from(dog.name.trim()).length > 60 || Array.from(dog.breed.trim()).length > 60) {
+    return t(`${position}頭目のお名前と犬種はそれぞれ60文字以内で入力してください。`, `Limit the name and breed of dog ${position} to 60 characters each.`)
+  }
 
   const age = Number(dog.ageYears)
   const ageIsValid =
@@ -189,19 +196,19 @@ export function validateDog(index: number, dog: DogForm, limits: Limits, locale:
     Number.isInteger(age) &&
     age >= limits.dogAgeYears.min &&
     age <= limits.dogAgeYears.max
-  if (!ageIsValid) {
+  if (!ageIsValid && (!allowMissing || dog.ageYears.trim())) {
     return t(`${position}頭目の年齢は${limits.dogAgeYears.min}〜${limits.dogAgeYears.max}歳の範囲で入力してください。`,
       `Enter an age between ${limits.dogAgeYears.min} and ${limits.dogAgeYears.max} for dog ${position}.`)
   }
 
-  if (!dog.sex) return t(`${position}頭目の性別を選択してください。`, `Select the sex of dog ${position}.`)
+  if (!allowMissing && !dog.sex) return t(`${position}頭目の性別を選択してください。`, `Select the sex of dog ${position}.`)
 
   return null
 }
 
-export function validateDogs(dogs: DogForm[], limits: Limits, locale: ReceptionLocale = 'ja', birthDateBox = LEGACY_BOXES.dogBirthDate): string | null {
+export function validateDogs(dogs: DogForm[], limits: Limits, locale: ReceptionLocale = 'ja', birthDateBox = LEGACY_BOXES.dogBirthDate, allowMissing = false): string | null {
   for (const [index, dog] of dogs.entries()) {
-    const error = validateDog(index, dog, limits, locale, birthDateBox)
+    const error = validateDog(index, dog, limits, locale, birthDateBox, allowMissing)
     if (error) return error
   }
   return null
@@ -212,9 +219,8 @@ export function toDogInput(dog: DogForm, birthDateBox: GuestBox = LEGACY_BOXES.d
     name: dog.name.trim(),
     ...(birthDateBox.shown && dog.birthDate ? { birthDate: dog.birthDate } : {}),
     breed: dog.breed.trim(),
-    ageYears: Number(dog.ageYears),
-    // `validateDogs` has run by the time this is called, so the sex is chosen.
-    sex: dog.sex as DogSex,
+    ageYears: dog.ageYears.trim() ? Number(dog.ageYears) : null,
+    sex: dog.sex,
   }
 }
 
@@ -240,4 +246,30 @@ export function toOwnerInput(owner: OwnerForm, boxes: GuestBoxes = LEGACY_BOXES)
  */
 export function isTenantId(value: string): boolean {
   return value.length > 3 && value.length <= 64 && /^tn_[A-Za-z0-9]+$/.test(value)
+}
+
+
+export function guestGaps(boxes: GuestBoxes, owner: OwnerForm, dogs: DogForm[], returning: boolean, locale: ReceptionLocale) {
+  const t = receptionTranslator(locale)
+  const customer = new Map<string, string>()
+  if (!returning) {
+    for (const [key, box, value] of [
+      ['customer_name_kana', boxes.nameKana, owner.nameKana.trim()],
+      ['customer_email', boxes.email, owner.email?.trim()],
+      ['customer_address', boxes.address, hasAddress(owner)],
+      ['customer_birth_date', boxes.ownerBirthDate, owner.birthDate],
+    ] as const) {
+      if (box.shown && box.required && !value) customer.set(key, receptionFieldLabel(box.label, locale))
+    }
+  }
+  const perDog = dogs.map(dog => {
+    const subjects = new Map<string, string>()
+    if (!dog.breed.trim()) subjects.set('customer_subject.breed', t('犬種', 'Breed'))
+    if (!dog.ageYears.trim()) subjects.set('customer_subject.age', t('年齢', 'Age'))
+    if (!dog.sex) subjects.set('subject_sex', t('性別', 'Sex'))
+    if (boxes.dogBirthDate.shown && boxes.dogBirthDate.required && !dog.birthDate) subjects.set('subject_birth_date', t('誕生日', 'Birth date'))
+    return subjects
+  })
+  const subjects = dogGapLabels(perDog, locale)
+  return { customer, subjects }
 }

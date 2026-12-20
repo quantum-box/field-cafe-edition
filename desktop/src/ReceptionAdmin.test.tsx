@@ -50,7 +50,7 @@ test('suggests a returning guest as soon as the phone is entered and uses only t
   next()
   screen.getAllByRole('checkbox').forEach(checkbox => fireEvent.click(checkbox))
   next()
-  fireEvent.click(screen.getByRole('button', { name: /この内容で受付する/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /この内容で受付する/ }))
   await screen.findByRole('heading', { name: '受付票' })
   expect(staged).toMatchObject({ owner: { name: CUSTOMER.name, phone: owner.phone }, confirmedCustomerId: customer.customerId })
   expect(staged).not.toHaveProperty('planId')

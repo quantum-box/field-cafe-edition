@@ -43,6 +43,8 @@ const MAX_LIST_LIMIT: u32 = 200;
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceptionRequest {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acknowledged_missing_fields: Vec<String>,
     pub owner: OwnerInput,
     pub dogs: Vec<DogInput>,
     pub confirmed_rules: Vec<String>,
@@ -207,7 +209,7 @@ pub struct DogInput {
     pub custom_fields: crate::reception_definition::Values,
     pub name: String,
     pub breed: String,
-    pub age_years: i64,
+    pub age_years: Option<i64>,
     #[serde(default)]
     pub sex: String,
 }
@@ -231,12 +233,13 @@ pub struct ValidDog {
     pub custom_fields: crate::reception_definition::Values,
     pub name: String,
     pub breed: String,
-    pub age_years: u8,
+    pub age_years: Option<u8>,
     pub sex: String,
 }
 
 #[derive(Debug)]
 pub struct ValidReception {
+    pub acknowledged_missing_fields: Vec<String>,
     pub owner: ValidOwner,
     pub dogs: Vec<ValidDog>,
     pub confirmed_rules: Vec<&'static str>,
@@ -580,12 +583,38 @@ fn validate_inner(
         ));
     };
 
+    let missing = request.acknowledged_missing_fields;
+    if missing.iter().any(|key| {
+        matches!(
+            key.as_str(),
+            "customer_phone" | "customer_name" | "subject_name"
+        )
+    }) || (legacy
+        && missing.iter().any(|key| {
+            !rules_replaceable
+                || !matches!(
+                    key.as_str(),
+                    "customer_name_kana"
+                        | "customer_email"
+                        | "customer_address"
+                        | "customer_birth_date"
+                        | "subject_birth_date"
+                        | "customer_subject.breed"
+                        | "customer_subject.age"
+                        | "subject_sex"
+                )
+        }))
+        || missing.len() > 256
+        || missing.iter().any(|key| key.is_empty() || key.len() > 160)
+    {
+        return Err("未入力の項目を確認してください。".into());
+    }
     let owner = validate_owner_input(request.owner)?;
     let dogs = request
         .dogs
         .into_iter()
         .enumerate()
-        .map(|(index, dog)| validate_dog(index, dog, legacy))
+        .map(|(index, dog)| validate_dog(index, dog, legacy, &missing))
         .collect::<Result<Vec<_>, _>>()?;
     let confirmed_rules = if !rules_replaceable {
         rules::validate(&request.confirmed_rules)?
@@ -594,6 +623,7 @@ fn validate_inner(
     };
 
     Ok(ValidReception {
+        acknowledged_missing_fields: missing,
         owner,
         dogs,
         confirmed_rules,
@@ -656,30 +686,45 @@ fn validate_owner(
     })
 }
 
-fn validate_dog(index: usize, dog: DogInput, legacy: bool) -> Result<ValidDog, String> {
+fn validate_dog(
+    index: usize,
+    dog: DogInput,
+    legacy: bool,
+    missing: &[String],
+) -> Result<ValidDog, String> {
     let position = index + 1;
     let name = required(
         &dog.name,
         &format!("{position}頭目の愛犬のお名前"),
         MAX_DOG_TEXT_LEN,
     )?;
-    let breed = required(
-        &dog.breed,
-        &format!("{position}頭目の犬種"),
-        MAX_DOG_TEXT_LEN,
-    )?;
-
-    if !LIMITS.dog_age_years.contains(dog.age_years) {
-        return Err(format!(
-            "{position}頭目の年齢は{}〜{}歳の範囲で入力してください。",
-            LIMITS.dog_age_years.min, LIMITS.dog_age_years.max
-        ));
-    }
-    let age_years = u8::try_from(dog.age_years)
-        .map_err(|_| format!("{position}頭目の年齢をご確認ください。"))?;
+    let breed =
+        if dog.breed.trim().is_empty() && missing.iter().any(|k| k == "customer_subject.breed") {
+            String::new()
+        } else {
+            required(
+                &dog.breed,
+                &format!("{position}頭目の犬種"),
+                MAX_DOG_TEXT_LEN,
+            )?
+        };
+    let age_years = match dog.age_years {
+        None if missing.iter().any(|k| k == "customer_subject.age") => None,
+        Some(age) if LIMITS.dog_age_years.contains(age) => {
+            Some(u8::try_from(age).map_err(|_| format!("{position}頭目の年齢をご確認ください。"))?)
+        }
+        _ => {
+            return Err(format!(
+                "{position}頭目の年齢は{}〜{}歳の範囲で入力してください。",
+                LIMITS.dog_age_years.min, LIMITS.dog_age_years.max
+            ))
+        }
+    };
 
     let sex = dog.sex.trim().to_owned();
-    if (legacy || !sex.is_empty()) && !SEXES.contains(&sex.as_str()) {
+    if ((legacy && !missing.iter().any(|k| k == "subject_sex")) || !sex.is_empty())
+        && !SEXES.contains(&sex.as_str())
+    {
         return Err(format!("{position}頭目の性別を選択してください。"));
     }
 
@@ -798,13 +843,35 @@ pub(crate) struct RegisteredReception {
     subject_ids: Vec<String>,
 }
 
-pub(crate) async fn register_field_reception_for_pre_reception(
+struct PreparedRegistration {
+    input: serde_json::Value,
+    existing_customer: Option<Customer>,
+    existing_subjects: Vec<crate::field::MembershipSubject>,
+    definitions: Vec<crate::reception_definition::CustomField>,
+}
+
+/// 最終確認へ進む前に、確定時と同じ照合を行う。受付票・下書き・会員を作らない。
+pub async fn validate_before_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    payload: Result<Json<ReceptionRequest>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let Json(request) =
+        payload.map_err(|_| ApiError::invalid_reception("受付内容を読み取れませんでした。"))?;
+    let reception =
+        validate_dynamic(request, state.config.now()).map_err(ApiError::invalid_reception)?;
+    prepare_registration(&state, credentials.as_field(), &reception, true, None).await?;
+    Ok(Json(serde_json::json!({"valid": true})))
+}
+
+async fn prepare_registration(
     state: &AppState,
     credentials: FieldCredentials<'_>,
     reception: &ValidReception,
-    pre_reception: Option<(u64, &str, serde_json::Value)>,
+    staged: bool,
     matched_customer: Option<Customer>,
-) -> Result<RegisteredReception, ApiError> {
+) -> Result<PreparedRegistration, ApiError> {
     let items = state.field.membership_consent_items(credentials).await?;
     if items.is_empty() && reception.confirmed_rules.is_empty() {
         return Err(ApiError::invalid_reception(
@@ -813,7 +880,24 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     }
     validate_field_consents(&items, &reception.field_consents)
         .map_err(ApiError::invalid_reception)?;
-    let definition = crate::reception_definition::load(&state.field, credentials).await?;
+    let mut definition = crate::reception_definition::load(&state.field, credentials).await?;
+    // Apply the acknowledged omissions only to this copy of the live sheet.
+    for field in &mut definition.reception_fields {
+        if reception
+            .acknowledged_missing_fields
+            .contains(&field.field_key)
+        {
+            field.required = false;
+        }
+    }
+    for field in &mut definition.custom_field_definitions {
+        if reception
+            .acknowledged_missing_fields
+            .contains(&format!("{}.{}", field.entity_type, field.field_key))
+        {
+            field.required = false;
+        }
+    }
     definition
         .validate(reception)
         .map_err(ApiError::invalid_reception)?;
@@ -908,7 +992,7 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     } else {
         None
     };
-    if new_plan.is_some() && pre_reception.is_none() {
+    if new_plan.is_some() && !staged {
         return Err(ApiError::invalid_reception("この受付では会員プランを安全に登録できません。Field でプランを登録してから受付してください。"));
     }
     if new_plan.is_some() && !state.config.field_plan_guard_verified {
@@ -974,7 +1058,7 @@ pub(crate) async fn register_field_reception_for_pre_reception(
         }
     }
     if !reception.credential_updates.is_empty() {
-        if pre_reception.is_none() || !state.config.field_credential_update_verified {
+        if !staged || !state.config.field_credential_update_verified {
             return Err(ApiError::invalid_reception(
                 "Field の証明書更新を確認できません。Field で更新してください。",
             ));
@@ -1047,7 +1131,7 @@ pub(crate) async fn register_field_reception_for_pre_reception(
         ));
     }
     if !reception.new_credentials.is_empty() {
-        if pre_reception.is_none() {
+        if !staged {
             return Err(ApiError::invalid_reception(
                 "証明書の新規登録は事前受付の確定時に行うか、Field で登録してください。",
             ));
@@ -1089,6 +1173,10 @@ pub(crate) async fn register_field_reception_for_pre_reception(
             "consentKey": answer.consent_key, "accepted": answer.accepted,
         })).collect::<Vec<_>>(),
     });
+    if !reception.acknowledged_missing_fields.is_empty() {
+        input["acknowledgedMissingFields"] =
+            serde_json::json!(reception.acknowledged_missing_fields);
+    }
     if !reception.new_credentials.is_empty() {
         let mut drafts = Vec::new();
         for credential in &reception.new_credentials {
@@ -1176,6 +1264,34 @@ pub(crate) async fn register_field_reception_for_pre_reception(
     if existing_customer.is_none() {
         input["customerCustomFields"] = serde_json::json!(reception.owner.custom_fields);
     }
+    Ok(PreparedRegistration {
+        input,
+        existing_customer,
+        existing_subjects,
+        definitions: definition.custom_field_definitions,
+    })
+}
+
+pub(crate) async fn register_field_reception_for_pre_reception(
+    state: &AppState,
+    credentials: FieldCredentials<'_>,
+    reception: &ValidReception,
+    pre_reception: Option<(u64, &str, serde_json::Value)>,
+    matched_customer: Option<Customer>,
+) -> Result<RegisteredReception, ApiError> {
+    let PreparedRegistration {
+        mut input,
+        existing_customer,
+        existing_subjects,
+        definitions,
+    } = prepare_registration(
+        state,
+        credentials,
+        reception,
+        pre_reception.is_some(),
+        matched_customer,
+    )
+    .await?;
     // After this durable transition a network failure cannot safely make the
     // code reusable: Field may have committed despite a missing response.
     if let Some((id, tenant_id, request)) = pre_reception {
@@ -1192,7 +1308,7 @@ pub(crate) async fn register_field_reception_for_pre_reception(
             "replaySafe": state.config.field_membership_replay_verified,
             "existingCustomer": existing_customer,
             "existingSubjects": existing_subjects,
-            "customFieldDefinitions": definition.custom_field_definitions,
+            "customFieldDefinitions": definitions,
         });
         let updated = sqlx::query("UPDATE pre_receptions SET status = 'uncertain', confirmation_snapshot = ? WHERE id = ? AND tenant_id = ? AND status = 'confirming'")
             .bind(sqlx::types::Json(&snapshot)).bind(id).bind(tenant_id).execute(&state.pool).await?;
@@ -1209,7 +1325,7 @@ pub(crate) async fn register_field_reception_for_pre_reception(
         input,
         existing_customer,
         existing_subjects,
-        definition.custom_field_definitions,
+        definitions,
     )
     .await
 }
@@ -1335,7 +1451,7 @@ fn membership_subjects(
         Some(serde_json::json!({
             "subjectType": "dog", "name": dog.name, "sex": if dog.sex.is_empty() { None } else { Some(&dog.sex) },
             "birthDate": dog.birth_date, "customFields": dog.custom_fields,
-            "note": format!("{}\n犬種: {} / 受付時年齢: {}歳（{}）", dog.note.as_deref().unwrap_or_default(), dog.breed, dog.age_years, clock::business_date()),
+            "note": format!("{}\n犬種: {} / 受付時年齢: {}（{}）", dog.note.as_deref().unwrap_or_default(), dog.breed, dog.age_years.map(|age|format!("{age}歳")).unwrap_or_else(||"未入力".to_owned()), clock::business_date()),
         }))
     }).collect()
 }
@@ -1442,7 +1558,7 @@ async fn persist(
         let dog_id = match existing {
             Some((id,)) => {
                 sqlx::query(
-                    r"UPDATE dogs SET breed = ?, age_years = ?, sex = ?, updated_at = ?
+                    r"UPDATE dogs SET breed = COALESCE(NULLIF(?, ''), breed), age_years = COALESCE(?, age_years), sex = COALESCE(NULLIF(?, ''), sex), updated_at = ?
                       WHERE id = ?",
                 )
                 .bind(&dog.breed)

@@ -473,6 +473,19 @@ async fn match_membership(
     Ok(matched.then_some(plan.name))
 }
 
+// The first staff app decodes the whole directory with a non-optional Int.
+// Restrict its response only. Never turn a missing age into a false zero.
+fn adapt_dogs_for_legacy_ios(headers: &HeaderMap, dogs: &mut Vec<DogRecord>) {
+    if headers.get("x-field-cafe-nullable-dog-age").is_none()
+        && headers
+            .get(axum::http::header::USER_AGENT)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|agent| agent.contains("CFNetwork/"))
+    {
+        dogs.retain(|dog| dog.age_years.is_some());
+    }
+}
+
 pub async fn list_customers(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -509,6 +522,9 @@ pub async fn list_customers(
         .await?;
     let mut records = enrich(&state, credentials.tenant_id(), customers).await?;
 
+    for record in &mut records {
+        adapt_dogs_for_legacy_ios(&headers, &mut record.dogs);
+    }
     // Cafe の受付票を発行した最終日時で並べる。
     records.sort_by(|left, right| {
         right
@@ -538,7 +554,7 @@ pub async fn get_customer(
             other => other.into(),
         })?;
 
-    let customer = enrich(&state, credentials.tenant_id(), vec![customer])
+    let mut customer = enrich(&state, credentials.tenant_id(), vec![customer])
         .await?
         .pop()
         .expect("enrich preserves the single customer it was given");
@@ -555,6 +571,7 @@ pub async fn get_customer(
     let reception_rows: Vec<ReceptionRow> = builder.build_query_as().fetch_all(&state.pool).await?;
     let receptions = records::attach_dogs(&state.pool, reception_rows).await?;
 
+    adapt_dogs_for_legacy_ios(&headers, &mut customer.dogs);
     Ok(Json(CustomerDetailResponse {
         customer,
         receptions,
@@ -606,4 +623,36 @@ async fn dogs_by_customer(
         dogs.entry(customer_id).or_default().push(dog);
     }
     Ok(dogs)
+}
+
+#[test]
+fn old_staff_directory_can_decode_known_ages_while_new_clients_receive_all_dogs() {
+    let mut headers = HeaderMap::new();
+    let dogs = || {
+        [None, Some(0), Some(4)]
+            .into_iter()
+            .map(|age_years| DogRecord {
+                dog_id: 1,
+                name: "モカ".into(),
+                breed: String::new(),
+                age_years,
+                sex: String::new(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut all = dogs();
+    adapt_dogs_for_legacy_ios(&headers, &mut all);
+    assert_eq!(all.len(), 3);
+    headers.insert(
+        axum::http::header::USER_AGENT,
+        "FieldCafeStaff/1 CFNetwork/123 Darwin/23".parse().unwrap(),
+    );
+    let mut legacy = dogs();
+    adapt_dogs_for_legacy_ios(&headers, &mut legacy);
+    assert_eq!(legacy.len(), 2);
+    assert_eq!(legacy[0].age_years, Some(0));
+    headers.insert("x-field-cafe-nullable-dog-age", "1".parse().unwrap());
+    adapt_dogs_for_legacy_ios(&headers, &mut all);
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].age_years, None);
 }

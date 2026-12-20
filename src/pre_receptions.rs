@@ -150,7 +150,11 @@ fn validate_guest_requirements<'a>(
             "subject_birth_date" => reception.dogs.iter().all(|dog| dog.birth_date.is_some()),
             _ => true,
         };
-        if !answered {
+        if !answered
+            && !reception
+                .acknowledged_missing_fields
+                .contains(&field.field_key)
+        {
             return Err(format!("{}を入力してください。", field.label));
         }
     }
@@ -227,7 +231,7 @@ pub struct PreReceptionDog {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub birth_date: Option<String>,
     pub breed: String,
-    pub age_years: u8,
+    pub age_years: Option<u8>,
     pub sex: String,
 }
 
@@ -342,11 +346,12 @@ impl PreReceptionRow {
                 custom_fields: Default::default(),
                 name: dog.name,
                 breed: dog.breed,
-                age_years: i64::from(dog.age_years),
+                age_years: dog.age_years.map(i64::from),
                 sex: dog.sex,
             })
             .collect();
         ReceptionRequest {
+            acknowledged_missing_fields: Vec::new(),
             owner: OwnerInput {
                 birth_date: self.owner_birth_date,
                 sex: None,

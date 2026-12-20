@@ -10,6 +10,14 @@ export function validBirthDate(value: string): boolean {
   return validDate(value) && !value.startsWith('0000') && value <= todayInJapan()
 }
 
+// 途中の桁も保持し、任意の欄でも入力途中のまま送信しない。
+export function birthDateInput(raw: string): string {
+  const text = raw.normalize('NFKC').trim()
+  const digits = text.replace(/[-/]/g, '')
+  if (!/^\d{1,8}$/.test(digits)) return text
+  return digits.length === 8 ? digits.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3') : digits
+}
+
 export function ageFromBirthDate(birthDate: string, limits: { min: number; max: number }): string {
   if (!validDate(birthDate) || birthDate.startsWith('0000')) return ''
   const today = todayInJapan()

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { mergeCertificateAddress, emptyDog, receptionFormFor, validateDog, validateOwner, toDogInput, toOwnerInput, type DogForm } from './receptionForm'
+import { mergeCertificateAddress, registrationGaps, emptyDog, receptionFormFor, validateDog, validateOwner, toDogInput, toOwnerInput, type DogForm } from './receptionForm'
 import type { Limits, ReceptionForm, ReceptionOwnerInput } from './api'
 
 const limits: Limits = { dogAgeYears: { min: 0, max: 30 }, phoneDigits: { min: 10, max: 11 } }
@@ -41,6 +41,12 @@ test('checks the optional email only when it is filled in', () => {
   expect(validateOwner(owner({ email: 'not-an-email' }), limits)).toBe(
     'メールアドレスの形式をご確認ください。',
   )
+})
+
+test('identifies both dogs for one missing field without duplicating the API key', () => {
+  const dogs = [dog({ ageYears: '' }), dog({ ageYears: '', name: 'ポチ' })]
+  const { subjects } = registrationGaps({} as ReceptionForm, owner(), dogs, 'ja')
+  expect([...subjects]).toEqual([['customer_subject.age', '1頭目の年齢、2頭目の年齢']])
 })
 
 test('accepts a complete dog', () => {

@@ -132,6 +132,10 @@ pub fn router_with_origins(state: AppState, allowed_origins: Vec<HeaderValue>) -
             "/v1/receptions",
             post(receptions::create_reception).get(receptions::list_receptions),
         )
+        .route(
+            "/v1/receptions/validate",
+            post(receptions::validate_before_review),
+        )
         // 名簿を取り込む前の店が、紙の受付表と同じく会員ナンバーだけで受付する。
         .route(
             "/v1/receptions/member-number",

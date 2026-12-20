@@ -1,5 +1,5 @@
-import { receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../shared/reception-language'
-import { validDate } from '../../shared/reception-prefill'
+import { dogGapLabels, receptionFieldLabel, receptionTranslator, type ReceptionLocale } from '../../shared/reception-language'
+import { validBirthDate, validDate } from '../../shared/reception-prefill'
 import { HOME_COUNTRY, checkPhone, hasAddressInput, toAddressInput, validateAddress } from '../../shared/international-contact'
 export { ageFromBirthDate, matchesCertificateName } from '../../shared/reception-prefill'
 /**
@@ -78,6 +78,7 @@ export function duplicatesBuiltInField(field: CustomFieldDefinition) {
 function builtInCustomValues(dog: DogForm, form?: ReceptionForm): CustomValues {
   const values: CustomValues = {}
   for (const field of form?.customFieldDefinitions?.filter((field) => field.active && duplicatesBuiltInField(field)) ?? []) {
+    if (!(field.fieldKey === 'breed' ? dog.breed : dog.ageYears).trim()) continue
     values[field.fieldKey] = field.fieldKey === 'breed' ? dog.breed.trim() : Number(dog.ageYears)
   }
   return values
@@ -93,6 +94,8 @@ export function validateOwner(owner: ReceptionOwnerInput, limits: Limits, form?:
   const t = receptionTranslator(locale)
   if (form?.receptionFields) owner = toOwnerInput(owner, form)
   if (!owner.name.trim()) return t('お名前を入力してください。', 'Enter your name.')
+  if (Array.from(owner.nameKana.trim()).length > 100) return t('ふりがなは100文字以内で入力してください。', 'Limit the phonetic name to 100 characters.')
+  if (Array.from(owner.name.trim()).length > 100) return t('お名前は100文字以内で入力してください。', 'Limit your name to 100 characters.')
   if (requiredField(form, 'customer_name_kana', true) && !owner.nameKana.trim()) return t(`${fieldSetting(form, 'customer_name_kana', 'ふりがな').label}を入力してください。`, 'Enter your name in kana.')
   if (requiredField(form, 'customer_phone', true) && !owner.phone.trim()) return t(`${fieldSetting(form, 'customer_phone', '電話番号').label}を入力してください。`, 'Enter your phone number.')
 
@@ -102,23 +105,32 @@ export function validateOwner(owner: ReceptionOwnerInput, limits: Limits, form?:
   }
 
   const email = owner.email?.trim()
+  if (email && Array.from(email).length > 254) return t('メールアドレスは254文字以内で入力してください。', 'Limit the email address to 254 characters.')
   if (email && !isEmailLike(email)) return t('メールアドレスの形式をご確認ください。', 'Enter a valid email address.')
 
   for (const [key, value] of [['customer_email', owner.email], ['customer_birth_date', owner.birthDate], ['customer_sex', owner.sex], ['customer_address', owner.address?.address1]] as const) {
     if (requiredField(form, key, false) && !value?.trim()) return t(`${fieldSetting(form, key).label}を入力してください。`, `Complete “${receptionFieldLabel(fieldSetting(form, key).label, locale)}”.`)
   }
-  if (owner.birthDate && !validDate(owner.birthDate)) return t('生年月日をご確認ください。', 'Check your date of birth.')
+  if (owner.birthDate && !validBirthDate(owner.birthDate)) return t('生年月日をご確認ください。', 'Check your date of birth.')
   const customError = validateCustom(form, 'consumer', owner.customFields, locale)
   if (customError) return customError
   if (hasAddressInput(owner.address)) return validateAddress(owner.address!, locale)
   return null
 }
 
-export function validateDog(index: number, dog: DogForm, limits: Limits, form?: ReceptionForm, locale: ReceptionLocale = 'ja'): string | null {
+export function validateDog(index: number, dog: DogForm, limits: Limits, form?: ReceptionForm, locale: ReceptionLocale = 'ja', allowMissing = false): string | null {
   const t = receptionTranslator(locale)
   const position = index + 1
   if (!dog.name.trim()) return t(`${position}頭目の${fieldSetting(form, 'subject_name', '愛犬のお名前').label}を入力してください。`, `Enter the name of dog ${position}.`)
-  if (!dog.breed.trim()) return t(`${position}頭目の犬種を入力してください。`, `Enter the breed of dog ${position}.`)
+  if (!allowMissing && !dog.breed.trim()) return t(`${position}頭目の犬種を入力してください。`, `Enter the breed of dog ${position}.`)
+  if (Array.from(dog.name.trim()).length > 60 || Array.from(dog.breed.trim()).length > 60) {
+    return t(`${position}頭目のお名前と犬種はそれぞれ60文字以内で入力してください。`, `Limit the name and breed of dog ${position} to 60 characters each.`)
+  }
+
+  for (const [key, value] of [['subject_birth_date', dog.birthDate], ['subject_note', dog.note]] as const) {
+    if (requiredField(form, key, false) && !value?.trim()) return t(`${position}頭目の${fieldSetting(form, key).label}を入力してください。`, `Complete “${receptionFieldLabel(fieldSetting(form, key).label, locale)}” for dog ${position}.`)
+  }
+  if (fieldSetting(form, 'subject_birth_date').enabled && dog.birthDate && !validBirthDate(dog.birthDate)) return t(`${position}頭目の誕生日を西暦8桁で正しく入力してください。`, `Check the birth date of dog ${position} (YYYYMMDD).`)
 
   const age = Number(dog.ageYears)
   const ageIsValid =
@@ -126,23 +138,19 @@ export function validateDog(index: number, dog: DogForm, limits: Limits, form?: 
     Number.isInteger(age) &&
     age >= limits.dogAgeYears.min &&
     age <= limits.dogAgeYears.max
-  if (!ageIsValid) {
+  if (!ageIsValid && (!allowMissing || dog.ageYears.trim())) {
     return t(`${position}頭目の年齢は${limits.dogAgeYears.min}〜${limits.dogAgeYears.max}歳の範囲で入力してください。`,
       `Enter an age between ${limits.dogAgeYears.min} and ${limits.dogAgeYears.max} for dog ${position}.`)
   }
 
   if (requiredField(form, 'subject_sex', true) && !dog.sex) return t(`${position}頭目の${fieldSetting(form, 'subject_sex', '性別').label}を選択してください。`, `Select the sex of dog ${position}.`)
 
-  for (const [key, value] of [['subject_birth_date', dog.birthDate], ['subject_note', dog.note]] as const) {
-    if (requiredField(form, key, false) && !value?.trim()) return t(`${position}頭目の${fieldSetting(form, key).label}を入力してください。`, `Complete “${receptionFieldLabel(fieldSetting(form, key).label, locale)}” for dog ${position}.`)
-  }
-  if (fieldSetting(form, 'subject_birth_date').enabled && dog.birthDate && !validDate(dog.birthDate)) return t('愛犬の誕生日をご確認ください。', 'Check your dog’s date of birth.')
   return validateCustom(form, 'customer_subject', dog.customFields, locale)
 }
 
-export function validateDogs(dogs: DogForm[], limits: Limits, form?: ReceptionForm, locale: ReceptionLocale = 'ja'): string | null {
+export function validateDogs(dogs: DogForm[], limits: Limits, form?: ReceptionForm, locale: ReceptionLocale = 'ja', allowMissing = false): string | null {
   for (const [index, dog] of dogs.entries()) {
-    const error = validateDog(index, dog, limits, form, locale)
+    const error = validateDog(index, dog, limits, form, locale, allowMissing)
     if (error) return error
   }
   return null
@@ -162,7 +170,7 @@ export function toDogInput(dog: DogForm, form?: ReceptionForm): ReceptionDogInpu
     ...(dog.customFields || Object.keys(mirrored).length ? { customFields: { ...cleanCustomValues(dog.customFields ?? {}, form, 'customer_subject'), ...mirrored } } : {}),
     name: dog.name.trim(),
     breed: dog.breed.trim(),
-    ageYears: Number(dog.ageYears),
+    ageYears: dog.ageYears.trim() ? Number(dog.ageYears) : null,
     sex: dog.sex,
   }
 }
@@ -236,4 +244,41 @@ function cleanCustomValues(values: CustomValues, form: ReceptionForm | undefined
     value !== null && !(typeof value === 'string' && !value.trim()) &&
     (!form?.customFieldDefinitions || form.customFieldDefinitions.some((field) => field.active && field.entityType === entity && field.fieldKey === key)),
   ))
+}
+
+
+// Compare the current answers with the live form. Only blank values may be
+// acknowledged. A supplied value still runs through the usual type checks.
+export function registrationGaps(form: ReceptionForm, owner: ReceptionOwnerInput, dogs: DogForm[], locale: ReceptionLocale) {
+  const t = receptionTranslator(locale)
+  const customer = new Map<string, string>()
+  const collect = (target: Map<string, string>, key: string, value: string | undefined) => {
+    const setting = fieldSetting(form, key, key)
+    if (setting.enabled && setting.required && !value?.trim()) target.set(key, receptionFieldLabel(setting.label, locale))
+  }
+  const custom = (target: Map<string, string>, entity: string, values: CustomValues = {}) => {
+    for (const field of form.customFieldDefinitions ?? []) {
+      if (!field.active || !field.required || field.entityType !== entity || duplicatesBuiltInField(field)) continue
+      const value = values[field.fieldKey]
+      if (value == null || (typeof value === 'string' && !value.trim())) target.set(entity + '.' + field.fieldKey, field.label)
+    }
+  }
+  collect(customer, 'customer_name_kana', owner.nameKana)
+  collect(customer, 'customer_email', owner.email)
+  collect(customer, 'customer_address', owner.address?.address1)
+  collect(customer, 'customer_birth_date', owner.birthDate)
+  collect(customer, 'customer_sex', owner.sex)
+  custom(customer, 'consumer', owner.customFields)
+  const perDog = dogs.map(dog => {
+    const subjects = new Map<string, string>()
+    if (!dog.breed.trim()) subjects.set('customer_subject.breed', t('犬種', 'Breed'))
+    if (!dog.ageYears.trim()) subjects.set('customer_subject.age', t('年齢', 'Age'))
+    collect(subjects, 'subject_birth_date', dog.birthDate)
+    collect(subjects, 'subject_sex', dog.sex)
+    collect(subjects, 'subject_note', dog.note)
+    custom(subjects, 'customer_subject', dog.customFields)
+    return subjects
+  })
+  const subjects = dogGapLabels(perDog, locale)
+  return { customer, subjects }
 }
