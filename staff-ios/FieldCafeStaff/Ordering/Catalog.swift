@@ -206,8 +206,18 @@ final class OrderPad: ObservableObject {
     init(_ client: CafeClient) {
         self.client = client
         let saved: OrderDraft? = client.session.cache.read("draft", for: client.tenant)
-        if let saved, saved.date == Japan.day() { draft = saved }
+        if let saved, saved.date == Japan.day() || saved.awaitingConfirmation { draft = saved }
         else { draft = OrderDraft() }
+    }
+
+    @discardableResult
+    func startNewDayIfNeeded(today: String = Japan.day()) -> Bool {
+        guard draft.date != today, !sending, !draft.awaitingConfirmation else { return false }
+        draft = OrderDraft(date: today)
+        discountNotice = nil
+        receipt = nil
+        error = nil
+        return true
     }
 
     func submit(store: Store?, started: () -> Void = {}) async -> Order? {

@@ -21,6 +21,9 @@ enum CafeError: LocalizedError, Equatable {
             if status == 403 { return "この操作を行う権限がありません。" }
             if status == 429 { return "混み合っています。少し待ってからもう一度お試しください。" }
             let translations = [
+                "Give either discountYen or discountPercent": "円か % のどちらか一方で入力してください。",
+                "Discount must be a positive whole-yen amount": "値引きは 1 円単位で入力してください。",
+                "Discount percent must be between 1 and 100": "割合は 1〜100% で入力してください。",
                 "Discount cannot exceed the order total": "値引きが合計より大きくなっています。",
                 "Discount rounds to zero yen": "この割合だと値引きが 0 円になります。",
                 "Only an unpaid counter order": "会計前の注文だけ値引きできます。",
@@ -32,15 +35,19 @@ enum CafeError: LocalizedError, Equatable {
             case 404: return "対象が見つかりません。最新の一覧を確認してください。"
             case 409: return "ほかの端末で内容が変わりました。最新の状態を確認してください。"
             case 400, 422:
-                // Only surface short Japanese validation messages. Upstream diagnostics can contain IDs.
-                if reason.count < 160, reason.range(of: "[ぁ-んァ-ヶ一-龯]", options: .regularExpression) != nil,
-                   reason.range(of: #"[a-zA-Z0-9_]{3,}|[{}<>]"#, options: .regularExpression) == nil {
-                    return reason
-                }
+                if let reason = Self.userFacingReason(reason) { return reason }
                 return "入力内容を確認して、もう一度お試しください。"
             default: return "サーバーに接続できませんでした。しばらくしてからお試しください。"
             }
         }
+    }
+
+    // Upstream diagnostics can contain IDs. Only show short Japanese messages.
+    static func userFacingReason(_ reason: String?) -> String? {
+        guard let reason = reason?.nonBlank, reason.count < 160,
+              reason.range(of: "[ぁ-んァ-ヶ一-龯]", options: .regularExpression) != nil,
+              reason.range(of: #"[a-zA-Z0-9_]{3,}|[{}<>]"#, options: .regularExpression) == nil else { return nil }
+        return reason
     }
 
     // A write may have succeeded even if its response was lost or malformed.

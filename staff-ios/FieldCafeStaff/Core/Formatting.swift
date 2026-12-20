@@ -22,6 +22,12 @@ enum Japan {
         return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
     }
 
+    static func dayLabel(_ date: Date) -> String {
+        let c = calendar.dateComponents([.year, .month, .day, .weekday], from: date)
+        let weekday = ["日", "月", "火", "水", "木", "金", "土"][c.weekday! - 1]
+        return "\(c.year!)年\(c.month!)月\(c.day!)日（\(weekday)）"
+    }
+
     static func clock(_ date: Date) -> String {
         let c = calendar.dateComponents([.hour, .minute], from: date)
         return String(format: "%02d:%02d", c.hour!, c.minute!)

@@ -34,14 +34,16 @@ final class SimulatorCafe: URLProtocol, @unchecked Sendable {
 
 private final class CoffeeShop: @unchecked Sendable {
     private let lock = NSLock()
+    private let arguments = ProcessInfo.processInfo.arguments
     private let startsWithMemo = ProcessInfo.processInfo.arguments.contains("--order-with-memo")
-    private lazy var placed = startsWithMemo
+    private lazy var placed = startsWithMemo || arguments.contains("--cancelled-history")
     private var addedTea = false
     private var paid = false
     private var served = false
     private var stage = 0
     private var discount = 0
     private var quantity = 1
+    private var failedVariantLoad = false
 
     func response(for request: URLRequest) -> String? {
         lock.lock()
@@ -60,7 +62,7 @@ private final class CoffeeShop: @unchecked Sendable {
         let categories = #"[{"id":"drink","name":"ドリンク"},{"id":"dessert","name":"デザート"}]"#
         let menu = #"""
         [{"id":"latte","name":"カフェラテ","price":480,"categoryId":"drink","category":"ドリンク","published":true,"orderable":true},
-         {"id":"tea","name":"紅茶","price":400,"categoryId":"drink","category":"ドリンク","published":true,"orderable":true},
+         {"id":"tea","name":"紅茶","price":400,"storefrontProductId":"tea","categoryId":"drink","category":"ドリンク","published":true,"orderable":true},
          {"id":"pudding","name":"プリン","price":450,"categoryId":"dessert","category":"デザート","published":true,"orderable":false}]
         """#
         let stageName = BoardStage.statuses[stage]
@@ -71,6 +73,15 @@ private final class CoffeeShop: @unchecked Sendable {
         let tea = addedTea ? #",{"itemId":"extra","productId":"tea","name":"紅茶","quantity":1,"amount":400,"options":[]}"# : ""
         let items = #"[{"itemId":"line","productId":"latte","name":"カフェラテ","quantity":\#(quantity),"variantName":"L","amount":\#(quantity * 550),"options":["HOT"]\#(memo)}\#(tea)]"#
         func order() -> String {
+            if arguments.contains("--cancelled-history") {
+                return #"""
+                {"orderId":"placed","orderNumber":"007","status":"cancelled","paymentStatus":"refunded",
+                 "channel":"staff","tableNumber":"B2","customerName":"テスト 花子","storeId":"cafe",
+                 "totalAmount":500,"discountAmount":50,"counterDiscountName":"ランチ割引",
+                 "placedAt":"2026-12-01T10:12:34+09:00","updatedAt":"2026-12-01T10:20:00+09:00",
+                 "items":\#(items),"servedItemIds":[]}
+                """#
+            }
             let payment = paid ? #""paid","counterPaymentMethod":"cash""# : #""unpaid""#
             return #"""
             {"orderId":"placed","orderNumber":"007","status":"\#(BoardStage.statuses[stage])","paymentStatus":\#(payment),
@@ -79,6 +90,27 @@ private final class CoffeeShop: @unchecked Sendable {
             """#
         }
         switch path {
+        case "/v1/field/agent/sessions": return #"{"session_id":"test"}"#
+        case "/v1/field/agent/sessions/test/execute":
+            return #"""
+            data: {"type":"say","text":"注文を確認します。"}
+
+            data: {"type":"tool_call_pending","tool_id":"search","tool_name":"field_search_operations","args":{"query":"注文"}}
+
+            data: {"type":"field_tool","tool_id":"search","tool_name":"field_search_operations","args":{"query":"注文"},"state":"done"}
+
+            data: {"type":"tool_call_pending","tool_id":"orders","tool_name":"field_execute_operation"}
+
+            data: {"type":"field_tool","tool_id":"orders","tool_name":"field_execute_operation","operation":{"summary":"今日の注文を取得","method":"GET"},"state":"done"}
+
+            data: {"type":"attempt_completion","result":"## 今日の注文\n\n|メニュー|点数|\n|:---|---:|\n|カフェラテ|3|\n|紅茶|2|\n\n- 合計 **5 点**\n- 未提供 **1 点**\n\n> 紅茶が 1 点、準備中です。"}
+
+            data: {"type":"done"}
+
+
+            """#
+        case "/v1/order-stores" where arguments.contains("--several-stores"):
+            return #"[{"id":"cafe","name":"本店"},{"id":"west","name":"西口店"},{"id":"east","name":"東口店"}]"#
         case "/v1/order-stores": return #"[{"id":"cafe","name":"本店"}]"#
         case "/v1/menu", "/v1/menu/items": return #"{"items":\#(menu),"categories":\#(categories)}"#
         case "/v1/menu/categories": return #"{"categories":\#(categories)}"#
@@ -96,6 +128,16 @@ private final class CoffeeShop: @unchecked Sendable {
              "options":[{"id":"hot","name":"HOT","priceDelta":0},{"id":"ice","name":"ICE","priceDelta":0}]}]}
             """#
         case "/v1/menu/selections/tea": return #"{"variants":[],"optionGroups":[]}"#
+        case "/v1/menu/recommendations" where arguments.contains("--suggestions"):
+            return #"{"items":[{"id":"tea"},{"id":"pudding"}]}"#
+        case "/v1/menu/products/tea/availability": return #"{"soldOut":false}"#
+        case "/v1/menu/items/tea/variants" where arguments.contains("--partial-menu") && !failedVariantLoad:
+            failedVariantLoad = true
+            return nil
+        case "/v1/menu/items/tea/variants":
+            return #"[{"id":"size","name":"大きめ","code":"L","status":"ACTIVE","unitAmount":500}]"#
+        case "/v1/menu/items/tea/selections":
+            return #"[{"id":"temp","name":"温度","selectionType":"single","minSelect":1,"maxSelect":1,"options":[{"name":"HOT","priceDelta":0},{"name":"ICE","priceDelta":0}]}]"#
         case "/v1/menu/recommendations", "/v1/menu/option-presets": return #"{"items":[]}"#
         case "/v1/menu/items/latte/variants", "/v1/menu/items/latte/selections": return "[]"
         case "/v1/order-board": return String(decoding: try! JSONEncoder().encode(BoardSettings.defaults), as: UTF8.self)
@@ -103,6 +145,23 @@ private final class CoffeeShop: @unchecked Sendable {
             guard !placed else { return nil }
             placed = true
             return order()
+        case "/v1/orders" where arguments.contains("--table-orders"):
+            return #"""
+            {"orders":[
+              {"orderId":"original","orderNumber":"010","status":"preparing","paymentStatus":"unpaid",
+               "channel":"self","tableNumber":"A1","storeId":"cafe","totalAmount":480,"guestCount":2,
+               "placedAt":"\#(Japan.day())T10:05:00+09:00","servedItemIds":[],
+               "items":[{"itemId":"first","productId":"latte","name":"カフェラテ","quantity":1,"amount":480,"options":["HOT"]}]},
+              {"orderId":"extra","orderNumber":"011","status":"placed","paymentStatus":"unpaid",
+               "channel":"self","tableNumber":"A1","storeId":"cafe","totalAmount":400,
+               "placedAt":"\#(Japan.day())T10:12:00+09:00","servedItemIds":[],
+               "items":[{"itemId":"second","productId":"tea","name":"紅茶","quantity":1,"amount":400,"options":[]}]},
+              {"orderId":"separate","orderNumber":"012","status":"picked_up","paymentStatus":"paid",
+               "channel":"staff","tableNumber":"A1","storeId":"cafe","totalAmount":450,"counterPaymentMethod":"card",
+               "placedAt":"\#(Japan.day())T10:14:00+09:00","servedItemIds":["third"],
+               "items":[{"itemId":"third","productId":"pudding","name":"プリン","quantity":1,"amount":450,"options":[]}]}
+            ]}
+            """#
         case "/v1/orders" where SimulatorCafe.holdChecks:
             return #"""
             {"orders":[{"orderId":"slow","orderNumber":"008","status":"placed","paymentStatus":"unpaid",
@@ -112,6 +171,8 @@ private final class CoffeeShop: @unchecked Sendable {
             "servedItemIds":[]}]}
             """#
         case "/v1/orders": return #"{"orders":[\#(placed ? order() : "")]}"#
+        case "/v1/counter/day" where arguments.contains("--table-orders"):
+            return #"{"orderCount":3,"guestCount":2,"orderTotal":1330000000,"byMethod":{"card":{"net":450000000}}}"#
         case "/v1/counter/day" where SimulatorCafe.holdChecks:
             return #"{"orderCount":1,"guestCount":0,"orderTotal":950000000}"#
         case "/v1/counter/day":

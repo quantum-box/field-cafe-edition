@@ -8,6 +8,13 @@ struct OrderPadView: View {
     @State private var checking = false
     @State private var fetching = false
     @State private var recommended: [String] = []
+    @State private var lastRequest: RecommendationKey?
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var suggestionKey: RecommendationKey? {
+        guard !pad.draft.awaitingConfirmation, catalog.products.contains(where: \.orderable) else { return nil }
+        return RecommendationKey(pad.draft)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,21 +40,41 @@ struct OrderPadView: View {
                 pad.receipt = nil
                 pad.error = nil
             }
+            .id(pad.draft.date)
             .disabled(pad.sending || pad.draft.awaitingConfirmation)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !pad.draft.lines.isEmpty { cartBar }
         }
         .sheet(isPresented: $checking) { CheckoutView() }
-        .task(id: RecommendationRequest(products: catalog.products, draft: pad.draft)) {
+        .onAppear { checkDay() }
+        .onChange(of: scenePhase) { if $0 == .active { checkDay() } }
+        .task(id: suggestionKey) {
+            guard let key = suggestionKey else {
+                recommended = []
+                lastRequest = nil
+                return
+            }
+            guard key != lastRequest else { return }
             recommended = []
-            guard !pad.draft.lines.isEmpty, !pad.draft.awaitingConfirmation else { return }
-            let request = RecommendationRequest(products: catalog.products, draft: pad.draft)
+            lastRequest = nil
             do {
                 try await Task.sleep(nanoseconds: 800_000_000)
+                guard suggestionKey == key else { return }
+                let request = RecommendationRequest(products: catalog.products, draft: pad.draft)
                 let result: Recommendations = try await catalog.client.send("POST", "/v1/menu/recommendations", request)
-                if !Task.isCancelled { recommended = result.items.map(\.id) }
+                guard !Task.isCancelled, suggestionKey == key else { return }
+                recommended = result.items.map(\.id)
+                lastRequest = key
             } catch { /* Suggestions are optional. */ }
+        }
+    }
+
+    private func checkDay() {
+        if pad.startNewDayIfNeeded() {
+            checking = false
+            searchFocused = false
+            lastRequest = nil
         }
     }
 
@@ -135,7 +162,7 @@ struct ProductPicker: View {
                 List {
                     if !suggested.isEmpty {
                         Section { ForEach(suggested) { row($0) } } header: {
-                            Label("おすすめ", systemImage: "sparkles")
+                            Label("AI のおすすめ", systemImage: "sparkles")
                         }
                     }
                     ForEach(groupedMenu(filtered, key: \.category)) { section in
@@ -159,6 +186,9 @@ struct ProductPicker: View {
                     }
                 }
                 .listStyle(.plain)
+                .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in
+                    if searchFocused { searchFocused = false }
+                })
                 .refreshable {
                     await catalog.reload()
                     if showsDiscounts { try? await pad.loadDiscounts(store: board.store?.id) }
@@ -239,12 +269,14 @@ struct ProductPicker: View {
             select(product, choices: choices)
             return
         }
+        let day = draft.date
         loadingID = product.id
         loading = true
         Task {
             defer { loadingID = nil; loading = false }
             do {
                 let choices = try await catalog.choices(for: product.id)
+                guard day == draft.date else { return }
                 select(product, choices: choices)
             } catch { self.error = message(for: error) }
         }

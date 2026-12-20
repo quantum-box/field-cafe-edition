@@ -33,7 +33,11 @@ struct OptionPreset: Decodable, Identifiable, Equatable {
     let productCount: Int?
     var summary: String {
         optionGroups.map { group in
-            group.name + "　" + group.options.map(\.name).joined(separator: "・")
+            let options = group.options.map { option in
+                let value = option.priceDelta
+                return option.name + (value == 0 ? "" : " \(value > 0 ? "+" : "")\(value)円")
+            }
+            return group.name + "　" + options.joined(separator: "・")
         }.joined(separator: "\n")
     }
 }
@@ -106,7 +110,7 @@ struct GroupDraft: Identifiable, Equatable {
 
     init(_ group: EditableGroup, copying: Bool = false, preset: String? = nil) {
         source = copying ? nil : group
-        presetId = preset ?? group.presetId
+        presetId = preset ?? group.presetId?.nonBlank
         name = group.name
         multiple = group.selectionType == "multiple"
         minimum = group.minSelect
@@ -175,6 +179,15 @@ struct MenuChange: Encodable {
     // The API distinguishes omitted (preserve exact timestamps) and null (remove the bound).
     var saleStartsAt: String??
     var saleEndsAt: String??
+}
+
+extension MenuItem {
+    static func copySources(_ items: [MenuItem], excluding current: String?) -> [MenuItem] {
+        var seen = Set<String>()
+        return items.filter {
+            $0.id != current && $0.id.nonBlank != nil && $0.name.nonBlank != nil && seen.insert($0.id).inserted
+        }
+    }
 }
 
 struct MenuDraft: Equatable {

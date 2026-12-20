@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 struct Attachment: Identifiable {
     let id = UUID()
@@ -6,6 +7,18 @@ struct Attachment: Identifiable {
     let contentType: String
     let bytes: Data
     static let limit = 32 * 1024 * 1024
+    static let selectionLimit = 10
+
+    static func read(_ url: URL) throws -> Attachment {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard let size, size <= limit else { throw CafeError.input("ファイルは 32 MB までです。") }
+        let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard bytes.count <= limit else { throw CafeError.input("ファイルは 32 MB までです。") }
+        return Attachment(name: url.lastPathComponent, contentType: type, bytes: bytes)
+    }
 }
 
 struct AgentFile: Encodable {
@@ -55,8 +68,9 @@ struct AgentRequest: Encodable {
 
         let manifest = files.map { file in
             let isText = file.content_type.hasPrefix("text/") || file.content_type == "application/json"
-            let canRead = isText || file.content_type == "application/pdf"
-            let wasInline = previous.contains { $0.id == file.id } && (isText || file.content_type.hasPrefix("image/"))
+            let isPDF = file.content_type == "application/pdf" || file.name.lowercased().hasSuffix(".pdf")
+            let canRead = isText || isPDF
+            let wasInline = !isPDF && previous.contains { $0.id == file.id } && (isText || file.content_type.hasPrefix("image/"))
             let view = attached.contains(file.id) || wasInline ? "attached_inline" :
                 canRead ? "read_with_field_read_attachment" : "pass_by_attachmentId"
             return Manifest(attachmentId: file.id, name: String(file.name.prefix(80)),
@@ -76,9 +90,61 @@ struct AgentEvent: Decodable {
     let tool_name: String?
     let state: String?
 
+    private let reason: String?
+    private let query: String?
+    private let operation: Operation?
+
+    private enum Keys: String, CodingKey {
+        case type, text, result, tool_id, tool_name, state, args, operation, message, error
+    }
+
+    private struct Operation: Decodable {
+        let method: String?
+        let summary: String?
+    }
+
+    init(from decoder: Decoder) throws {
+        struct Search: Decodable { let query: String? }
+        let values = try decoder.container(keyedBy: Keys.self)
+        func string(_ key: Keys) -> String? { try? values.decode(String.self, forKey: key) }
+        type = try values.decode(String.self, forKey: .type)
+        text = string(.text)
+        result = string(.result)
+        tool_id = string(.tool_id)
+        tool_name = string(.tool_name)
+        state = string(.state)
+        reason = CafeError.userFacingReason(string(.message) ?? string(.error))
+        // Extra tool metadata is optional. A different JSON shape must not interrupt the stream.
+        operation = try? values.decode(Operation.self, forKey: .operation)
+        if let json = string(.args) {
+            query = (try? JSONDecoder().decode(Search.self, from: Data(json.utf8)))?.query
+        } else {
+            query = (try? values.decode(Search.self, forKey: .args))?.query
+        }
+    }
+
+    var failureMessage: String {
+        "Field Agent が途中で停止しました。" + (reason ?? "")
+    }
+
+    private func labelText(_ value: String?) -> String? {
+        guard let text = value?.nonBlank, text.count <= 120,
+              text.range(of: #"[{}<>]|[A-Za-z0-9]+_[A-Za-z0-9_-]{6,}|\b[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}\b"#,
+                         options: .regularExpression) == nil else { return nil }
+        return text
+    }
+
     var toolLabel: String {
         switch tool_name {
-        case "field_search_operations": return "操作を探す"
+        case "field_search_operations":
+            return labelText(query).map { "「\($0)」の操作を探す" } ?? "操作を探す"
+        case "field_execute_operation":
+            if let summary = labelText(operation?.summary) { return summary }
+            switch operation?.method?.uppercased() {
+            case "GET", "HEAD": return "データを読む"
+            case "POST", "PUT", "PATCH", "DELETE": return "データを書き込む"
+            default: return "Field の操作"
+            }
         case "field_describe_operation": return "使い方を確認"
         case "field_read_attachment": return "添付ファイルを読む"
         case "field_upload_attachment": return "添付ファイルを送る"
@@ -163,7 +229,7 @@ extension CafeClient {
                 guard let event = try reader.feed(byte) else { continue }
                 try Task.checkCancellation()
                 guard isCurrent else { throw CancellationError() }
-                if event.type == "error" { throw CafeError.input("Field Agent が途中で停止しました。") }
+                if event.type == "error" { throw CafeError.input(event.failureMessage) }
                 if event.type == "done" { return }
                 receive(event)
             }

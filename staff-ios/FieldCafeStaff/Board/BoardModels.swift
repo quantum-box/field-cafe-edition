@@ -4,6 +4,8 @@ struct Store: Identifiable, Codable, Equatable {
     let id: String
     let name: String
 
+    var displayName: String { name.nonBlank.flatMap { $0 == id ? nil : $0 } ?? "名称未設定" }
+
     static func current(in stores: [Store], selection: String?) -> Store? {
         stores.count == 1 ? stores.first : stores.first { $0.id == selection }
     }
@@ -39,6 +41,7 @@ struct Order: Codable, Identifiable, Equatable {
     let totalAmount: Int
     let discountAmount: Int?
     let placedAt: String
+    var updatedAt: String?
     var items: [Item]
     var boardStageId: String?
     var servedItemIds: [String]
@@ -55,6 +58,20 @@ struct Order: Codable, Identifiable, Equatable {
     }
     var reference: String { orderNumber.isEmpty || orderNumber == orderId ? "注文" : "#\(orderNumber)" }
     var paid: Bool { paymentStatus == "paid" }
+    var paymentLabel: String {
+        switch paymentStatus {
+        case "paid":
+            guard let method = counterPaymentMethod, ["cash", "card", "qr", "other"].contains(method) else { return "会計済み" }
+            return "会計済み（\(paymentName(method))）"
+        case "unpaid": return "未会計"
+        case "refunded": return "返金済み"
+        case "partial", "partially_paid": return "一部支払い"
+        case "not_required": return "不要"
+        case "payment_pending": return "支払い待ち"
+        case "refund_pending": return "返金待ち"
+        default: return "支払い確認中"
+        }
+    }
     var cancelled: Bool { status == "cancelled" }
     var canAmend: Bool { BoardStage.statuses.contains(status) }
     var canPay: Bool { paymentStatus == "unpaid" && !cancelled && status != "pending" }
@@ -92,6 +109,17 @@ struct Order: Codable, Identifiable, Equatable {
             guard let entries = lookup[index] else { return nil }
             return MenuSection(id: index == groups.count ? "その他" : groups[index].label, items: entries)
         }
+    }
+
+    static func ticket(containing id: String, in orders: [Order]) -> [Order]? {
+        tickets(orders).first { $0.contains { $0.id == id } }
+    }
+
+    func matchesHistory(_ query: String, settings: BoardSettings) -> Bool {
+        guard let query = query.nonBlank else { return true }
+        let fields = [reference, destination, customerName ?? "", settings.label(for: self), paymentLabel,
+                      yen(totalAmount), String(totalAmount), date.map(Japan.timestamp) ?? ""]
+        return (fields + items.map(\.name)).joined(separator: " ").localizedCaseInsensitiveContains(query)
     }
 
     /// Only QR orders share a table ticket. Staff may send two independent checks to the same table.

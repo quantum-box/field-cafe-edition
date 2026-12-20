@@ -1,4 +1,6 @@
 import XCTest
+import UniformTypeIdentifiers
+import UIKit
 @testable import FieldCafeStaff
 
 final class MenuAndAgentTests: XCTestCase {
@@ -21,6 +23,79 @@ final class MenuAndAgentTests: XCTestCase {
         XCTAssertEqual(Japan.day(try XCTUnwrap(Japan.date("2026-12-31T15:00:00Z"))), "2027-01-01")
         XCTAssertEqual(Japan.clock(try XCTUnwrap(Japan.date("2026-12-31T23:59:00"))), "23:59")
         XCTAssertNil(Japan.date("invalid"))
+    }
+
+    func testSalePeriodShortcutsAndYearlessDatesUseJapanTime() throws {
+        let now = try XCTUnwrap(Japan.date("2026-11-30T15:01:00Z"))
+        var sale = SaleWindow()
+        sale.startToday(now)
+        sale.throughMonthEnd(now)
+        XCTAssertEqual(sale.startsAt, "2026-12-01T00:00:00+09:00")
+        XCTAssertEqual(sale.endsAt, "2027-01-01T00:00:00+09:00")
+        let winter = try SaleWindow(from: "１２／２０", through: "1月10日", today: now)
+        XCTAssertEqual(winter.startsAt, "2026-12-20T00:00:00+09:00")
+        XCTAssertEqual(winter.endsAt, "2027-01-11T00:00:00+09:00")
+        let leap = try SaleWindow(from: "2027-12-20", through: "2/29", today: now)
+        XCTAssertEqual(leap.endsAt, "2028-03-01T00:00:00+09:00")
+        XCTAssertThrowsError(try SaleWindow(from: "12/20", through: "2026/01/10", today: now))
+        XCTAssertThrowsError(try SaleWindow(from: "2/30", through: "", today: now))
+        XCTAssertThrowsError(try SaleWindow(from: "12/20", through: "2/29", today: now))
+        XCTAssertEqual(try SaleWindow(from: "", through: ""), SaleWindow())
+    }
+
+    func testCopySourcesAndSetPricePreview() {
+        XCTAssertTrue(MenuItem.copySources([item], excluding: item.id).isEmpty)
+        XCTAssertEqual(MenuItem.copySources([item, item], excluding: nil), [item])
+        let preset = OptionPreset(id: "set", name: "容器", optionGroups: [options], productCount: 2)
+        XCTAssertEqual(preset.summary, "カップ　持参 -50円")
+    }
+
+    func testMenuPhotoRejectsEmptyAndOversizeData() throws {
+        XCTAssertThrowsError(try MenuPhoto(Data(), use: .product))
+        XCTAssertThrowsError(try MenuPhoto(Data(count: MenuPhoto.limit + 1), use: .extraction))
+        XCTAssertEqual(try MenuPhoto(Data(count: MenuPhoto.limit), use: .product).contentType, "image/jpeg")
+        let image = Data([1])
+        XCTAssertEqual(try MenuPhoto(image, type: .webP, use: .product).contentType, "image/webp")
+        XCTAssertEqual(try MenuPhoto(image, type: .heic, use: .extraction).contentType, "image/heic")
+        XCTAssertThrowsError(try MenuPhoto(image, type: .gif, use: .extraction))
+        XCTAssertThrowsError(try MenuPhoto(image, type: .heic, use: .product))
+    }
+
+    @MainActor
+    func testPickedFilesKeepNamesAndContentsAndRejectNonImages() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("メニュー.png")
+        let bytes = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).pngData { _ in }
+        try bytes.write(to: url)
+        let attachment = try Attachment.read(url)
+        XCTAssertEqual(attachment.name, "メニュー.png")
+        XCTAssertEqual(attachment.contentType, "image/png")
+        XCTAssertEqual(attachment.bytes, bytes)
+        XCTAssertEqual(try MenuPhoto(file: url, use: .product).data, bytes)
+        XCTAssertEqual(try MenuPhoto(file: url, use: .extraction).contentType, "image/png")
+        try Data("画像ではありません".utf8).write(to: url, options: .atomic)
+        XCTAssertThrowsError(try MenuPhoto(file: url, use: .product))
+    }
+
+    func testPhotoBatchChecksEverySelectionBeforeSavingAndSkipsCompletedRows() throws {
+        let candidates = #"[{"name":" ラテ ","price":480},{"name":"紅茶","price":null},{"name":null,"price":400}]"#
+        var rows: [MenuImportRow] = try decode(Data(candidates.utf8))
+        XCTAssertEqual(rows[0].draft.name, "ラテ")
+        XCTAssertEqual(rows[1].draft.price, "")
+        XCTAssertThrowsError(try MenuImportRow.pending(&rows))
+        XCTAssertNotNil(rows[1].error)
+        rows[1].draft.price = "４００"
+        XCTAssertThrowsError(try MenuImportRow.pending(&rows))
+        XCTAssertNotNil(rows[2].error)
+        rows[2].selected = false
+        let pending = try MenuImportRow.pending(&rows)
+        XCTAssertEqual(pending.map { $0.1.price }, [480, 400])
+        XCTAssertTrue(pending.allSatisfy { !$0.1.published })
+        XCTAssertNil(rows[1].error)
+        rows[0].saved = true
+        XCTAssertEqual(try MenuImportRow.pending(&rows).map { $0.0 }, [1])
     }
 
     func testEditingNamePreservesRawDatesAndUnloadedSelections() throws {
@@ -122,6 +197,15 @@ final class MenuAndAgentTests: XCTestCase {
         XCTAssertTrue(request.task.contains("read_with_field_read_attachment"))
         XCTAssertTrue(request.task.contains("pass_by_attachmentId"))
         XCTAssertEqual(request.attachments.first?.data, uploads[0].1.bytes)
+    }
+
+    func testPreviousPDFIsReadableEvenWithAGenericContentType() throws {
+        let pdf = AgentFile(id: "file1", name: "メニュー.PDF", content_type: "application/octet-stream", size: 1024)
+        let next = try AgentRequest(text: "続けて価格も教えて", previous: [pdf], uploads: [])
+        XCTAssertEqual(next.files.map(\.id), [pdf.id])
+        XCTAssertTrue(next.attachments.isEmpty)
+        XCTAssertTrue(next.task.contains("read_with_field_read_attachment"))
+        XCTAssertFalse(next.task.contains("attached_inline"))
     }
 
     func testCallbackOnlyAcceptsOneCodeWithMatchingStateAndRedirect() throws {

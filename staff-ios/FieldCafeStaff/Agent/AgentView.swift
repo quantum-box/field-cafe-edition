@@ -3,8 +3,14 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class AgentChat: ObservableObject {
+    struct Operation: Equatable, Identifiable {
+        let id: UUID
+        let label: String
+        let succeeded: Bool?
+    }
+
     struct Message: Identifiable {
-        enum Kind: Equatable { case user, reply(String), tool(String, Bool?), notice }
+        enum Kind: Equatable { case user, reply(String), tool(String, Bool?), summary([Operation]), notice }
         let id = UUID()
         var kind: Kind
         var text: String
@@ -38,6 +44,7 @@ final class AgentChat: ObservableObject {
         turn = UUID()
         operation?.cancel()
         working = false
+        foldOperations()
         messages.append(Message(kind: .notice, text: "応答の受信を停止しました。"))
     }
 
@@ -55,7 +62,12 @@ final class AgentChat: ObservableObject {
         error = nil
         operation = Task { [weak self] in
             guard let self else { return }
-            defer { if self.turn == id { self.working = false } }
+            defer {
+                if self.turn == id {
+                    self.foldOperations()
+                    self.working = false
+                }
+            }
             do {
                 if self.conversation == nil {
                     let started = try await self.client.startAgent()
@@ -94,7 +106,29 @@ final class AgentChat: ObservableObject {
         return shown.contains(result) ? nil : result
     }
 
-    private func receive(_ event: AgentEvent) {
+    /// Fold only this request's tool calls, keeping the preamble and final answer in their original order.
+    func foldOperations() {
+        let start = messages.lastIndex { $0.kind == .user }.map { $0 + 1 } ?? 0
+        var entries: [Operation] = []
+        var position: Int?
+        var visible: [Message] = []
+        for message in messages[start...] {
+            if case .tool(_, let succeeded) = message.kind {
+                if position == nil { position = visible.count }
+                entries.append(Operation(id: message.id, label: message.text, succeeded: succeeded))
+            } else { visible.append(message) }
+        }
+        guard let position else { return }
+        let failed = entries.filter { $0.succeeded == false }.count
+        let unfinished = entries.filter { $0.succeeded == nil }.count
+        var summary = "\(entries.count) 件の操作"
+        if failed > 0 { summary += "（\(failed) 件失敗）" }
+        if unfinished > 0 { summary += "（\(unfinished) 件未確認）" }
+        visible.insert(Message(kind: .summary(entries), text: summary), at: position)
+        messages.replaceSubrange(start..., with: visible)
+    }
+
+    func receive(_ event: AgentEvent) {
         switch event.type {
         case "assistant", "say", "ask":
             guard let text = event.text, !text.isEmpty else { return }
@@ -106,8 +140,10 @@ final class AgentChat: ObservableObject {
         case "field_tool":
             let id = event.tool_id ?? ""
             let result = Message.Kind.tool(id, event.state != "error")
-            if let index = messages.lastIndex(where: { $0.kind == .tool(id, nil) }) { messages[index].kind = result }
-            else { messages.append(Message(kind: result, text: event.toolLabel)) }
+            if let index = messages.lastIndex(where: { $0.kind == .tool(id, nil) }) {
+                messages[index].kind = result
+                if event.toolLabel != "Field の操作" { messages[index].text = event.toolLabel }
+            } else { messages.append(Message(kind: result, text: event.toolLabel)) }
         case "attempt_completion":
             if let result = Self.completionText(event.result, after: messages) {
                 messages.append(Message(kind: .reply(event.type), text: result))
@@ -129,12 +165,17 @@ struct AgentView: View {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     if chat.messages.isEmpty {
                         EmptyState(icon: "sparkles", title: "Field Agent", detail: "注文やメニューについて質問できます。")
-                        ForEach(["今日の注文状況を教えて", "売れ筋のメニューをまとめて"], id: \.self) { sample in
-                            Button(sample) { chat.draft = sample }.buttonStyle(.bordered)
+                        if chat.draft.isEmpty && chat.parts.isEmpty {
+                            ForEach(["今日の注文状況を教えて", "売れ筋のメニューをまとめて", "取引先は何件ある？",
+                                     "今月の請求書で未入金のものを教えて", "最近の受注を 5 件見せて"], id: \.self) { sample in
+                                Button { chat.draft = sample; chat.send() } label: {
+                                    Label(sample, systemImage: "paperplane")
+                                }.buttonStyle(.bordered).accessibilityHint("この質問を送信")
+                            }
                         }
                     }
                     ForEach(chat.messages) { message in row(message) }
-                    if chat.working { ProgressView().controlSize(.small) }
+                    if chat.working { ProgressView("考えています…").controlSize(.small) }
                     Color.clear.frame(height: 1).id("end")
                 }.padding()
             }
@@ -152,20 +193,27 @@ struct AgentView: View {
             }
         }
         .sheet(item: $photo) { source in
-            PhotoPicker(source: source) { result in
-                do { chat.parts.append(Attachment(name: "写真.jpg", contentType: "image/jpeg", bytes: try result.get())) }
+            PhotoPicker(source: source, selectionLimit: max(1, Attachment.selectionLimit - chat.parts.count)) { result in
+                do {
+                    let sequence = (1...Attachment.selectionLimit).first { number in
+                        !chat.parts.contains { $0.name == "写真\(number).jpg" }
+                    }
+                    guard let sequence, chat.parts.count < Attachment.selectionLimit else { return }
+                    chat.parts.append(Attachment(name: "写真\(sequence).jpg", contentType: "image/jpeg", bytes: try result.get()))
+                    chat.error = nil
+                }
                 catch { chat.error = message(for: error) }
             }
         }
-        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             do {
-                let url = try result.get()
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                guard size <= Attachment.limit else { throw CafeError.input("ファイルは 32 MB までです。") }
-                let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                chat.parts.append(Attachment(name: url.lastPathComponent, contentType: type, bytes: try Data(contentsOf: url)))
+                let urls = try result.get()
+                guard urls.count + chat.parts.count <= Attachment.selectionLimit else {
+                    throw CafeError.input("一度に添付できるのは \(Attachment.selectionLimit) 件までです。")
+                }
+                let picked = try urls.map(Attachment.read)
+                chat.parts.append(contentsOf: picked)
+                chat.error = nil
             } catch { chat.error = message(for: error) }
         }
     }
@@ -177,15 +225,28 @@ struct AgentView: View {
                 .padding(12).background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
                 .frame(maxWidth: .infinity, alignment: .trailing)
         case .reply:
-            let formatted = try? AttributedString(markdown: message.text,
-                                                  options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-            Text(formatted ?? AttributedString(message.text)).textSelection(.enabled)
+            AgentReply(text: message.text).equatable()
         case .tool(_, let ok):
-            Label(message.text, systemImage: ok == nil ? "ellipsis.circle" : ok == true ? "checkmark.circle" : "xmark.circle")
-                .font(.subheadline).foregroundStyle(.secondary)
+            operation(message.text, icon: ok == nil ? "ellipsis.circle" : ok == true ? "checkmark.circle" : "xmark.circle")
+        case .summary(let entries):
+            DisclosureGroup {
+                ForEach(entries) { entry in
+                    let state = entry.succeeded
+                    operation(entry.label, icon: state == nil ? "questionmark.circle" : state == true ? "checkmark.circle" : "xmark.circle")
+                        .accessibilityValue(state == nil ? "未確認" : state == true ? "完了" : "失敗")
+                        .padding(.vertical, 4)
+                }
+            } label: {
+                Text(message.text).font(.subheadline.weight(.medium)).frame(minHeight: 36)
+            }
         case .notice:
             Text(message.text).font(.subheadline).foregroundStyle(.secondary)
         }
+    }
+
+    private func operation(_ text: String, icon: String) -> some View {
+        Label(text, systemImage: icon).font(.subheadline).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var composer: some View {
@@ -210,10 +271,14 @@ struct AgentView: View {
                     }
                     Button { pickingFile = true } label: { Label("ファイルを選ぶ", systemImage: "folder") }
                 } label: { Image(systemName: "paperclip").font(.title3).frame(width: 44, height: 44) }
-                .accessibilityLabel("添付").disabled(chat.working || chat.parts.count >= 10)
+                .accessibilityLabel("添付").disabled(chat.parts.count >= Attachment.selectionLimit)
                 if #available(iOS 16, *) {
                     TextField("メッセージ", text: $chat.draft, axis: .vertical).lineLimit(1...5).textFieldStyle(.roundedBorder)
-                } else { TextField("メッセージ", text: $chat.draft).textFieldStyle(.roundedBorder) }
+                        .submitLabel(.send).onSubmit { chat.send() }
+                } else {
+                    TextField("メッセージ", text: $chat.draft).textFieldStyle(.roundedBorder)
+                        .submitLabel(.send).onSubmit { chat.send() }
+                }
                 if chat.working {
                     Button { chat.stop() } label: { Image(systemName: "stop.circle.fill").font(.title).frame(width: 44, height: 44) }
                         .accessibilityLabel("停止")

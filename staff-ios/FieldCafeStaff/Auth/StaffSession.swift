@@ -23,6 +23,11 @@ struct Tenant: Identifiable, Codable, Equatable {
     }
 
     var isDemo: Bool { id == "tn_01m8f3bmnemvnf3pd3anpjbkpv" }
+    var environmentLabel: String {
+        if isDemo { return "デモ" }
+        return environment == "production" ? "本番" : "サンドボックス"
+    }
+
     static let demoNotice = "デモ用の会社です。誰でも利用でき、入力した内容は消えることがあります。"
 }
 
