@@ -69,6 +69,13 @@ struct Order: Codable, Identifiable, Equatable {
         return memo
     }
 
+    /// A newly added item can have no note. Keep the preview independent of the shared memo used for editing.
+    var railMemo: String? {
+        let notes = items.compactMap { $0.note?.nonBlank }
+        guard let first = notes.first else { return nil }
+        return notes.contains { $0 != first } ? "\(first) ほか" : first
+    }
+
     func visible(in store: Store?) -> Bool {
         guard let store, let assigned = storeId?.nonBlank else { return true }
         return store.id == assigned

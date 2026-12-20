@@ -2,12 +2,13 @@ import XCTest
 @testable import FieldCafeStaff
 
 func ticket(_ id: String = "one", table: String = "A1", channel: String = "staff", store: String = "shop",
-            status: String = "placed", paid: Bool = false, amount: Int = 500, minute: Int = 10) -> Order {
+            status: String = "placed", paid: Bool = false, amount: Int = 500, minute: Int = 10,
+            items: [Order.Item]? = nil) -> Order {
     let line = Order.Item(itemId: id + "-line", productId: "tea", name: "紅茶", quantity: 1, amount: amount,
                           variantName: nil, options: [], note: "先に提供")
     return Order(orderId: id, orderNumber: "007", status: status, paymentStatus: paid ? "paid" : "unpaid",
                  channel: channel, tableNumber: table, customerName: nil, storeId: store, totalAmount: amount,
-                 discountAmount: nil, placedAt: "2026-12-18T11:\(minute):00.000Z", items: [line], servedItemIds: [])
+                 discountAmount: nil, placedAt: "2026-12-18T11:\(minute):00.000Z", items: items ?? [line], servedItemIds: [])
 }
 
 final class BoardTests: XCTestCase {
@@ -30,6 +31,22 @@ final class BoardTests: XCTestCase {
         XCTAssertTrue(all[5].visible(in: nil))
         XCTAssertEqual(Store.current(in: [shop], selection: nil), shop)
         XCTAssertNil(Store.current(in: [shop, .init(id: "b", name: "分店")], selection: "missing"))
+    }
+
+    func testRailMemoIncludesNotesOutsideThePreviewWithoutChangingTheSharedMemo() {
+        func order(_ notes: [String?]) -> Order {
+            ticket(items: notes.enumerated().map { index, note in
+                Order.Item(itemId: String(index), productId: "tea", name: "紅茶", quantity: 1,
+                           amount: 400, variantName: nil, options: [], note: note)
+            })
+        }
+        XCTAssertNil(order([nil, "  "]).railMemo)
+        XCTAssertEqual(order(["先に提供", "先に提供"]).railMemo, "先に提供")
+        let amended = order(["先に提供", nil])
+        XCTAssertEqual(amended.railMemo, "先に提供")
+        XCTAssertNil(amended.commonMemo)
+        XCTAssertEqual(order([nil, nil, nil, nil, " 氷なし "]).railMemo, "氷なし")
+        XCTAssertEqual(order(["氷なし", nil, "砂糖なし"]).railMemo, "氷なし ほか")
     }
 
     func testStageRevisionAndLateItems() throws {
