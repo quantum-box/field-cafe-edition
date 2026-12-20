@@ -19,12 +19,25 @@ struct CheckoutView: View {
                 }
                 Section("注文内容") {
                     ForEach(pad.draft.lines) { item in
-                        QuantityRow(name: item.name, options: item.choiceNames, quantity: item.quantity,
+                        let eligible = pad.applied.map { pad.discounts?.matches(item, rule: $0.rule) == true } ?? false
+                        QuantityRow(name: item.name, options: item.choiceNames + (eligible ? ["割引対象"] : []), quantity: item.quantity,
                                     detail: yen(item.total)) { delta in
                             pad.draft.change(item.id, by: delta)
                         }
                     }
-                    ValueRow("合計 \(pad.draft.quantity) 点", yen(pad.draft.total)).font(.headline)
+                    if let quote = pad.applied {
+                        ValueRow("小計", yen(pad.draft.total))
+                        ValueRow(quote.rule.name, yen(-quote.amount))
+                    } else if pad.draft.discount != nil {
+                        Notice("割引を確認できません。読み直すか外してください。") {
+                            Task { try? await pad.loadDiscounts(store: board.store?.id) }
+                        }
+                    }
+                    if pad.draft.discount != nil {
+                        Button("割引を外す") { pad.draft.discount = nil }
+                    }
+                    if let notice = pad.discountNotice { Notice(notice) }
+                    ValueRow("合計 \(pad.draft.quantity) 点", yen(pad.payable)).font(.headline)
                 }.disabled(pad.draft.awaitingConfirmation)
                 GuestForm(details: $pad.draft.details)
                     .disabled(pad.draft.awaitingConfirmation)
@@ -35,7 +48,7 @@ struct CheckoutView: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
                     if let error = pad.error { Notice(error) }
-                    PrimaryButton("注文を送信　\(yen(pad.draft.total))", working: pad.sending) {
+                    PrimaryButton("注文を送信　\(yen(pad.payable))", working: pad.sending) {
                         Task {
                             if let order = await pad.submit(store: board.store, started: { dismiss() }) {
                                 board.accept(order)
@@ -44,7 +57,7 @@ struct CheckoutView: View {
                         }
                     }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(pad.draft.lines.isEmpty || !pad.draft.details.valid || pad.draft.awaitingConfirmation)
+                    .disabled((pad.draft.discount != nil && pad.applied == nil) || pad.draft.lines.isEmpty || !pad.draft.details.valid || pad.draft.awaitingConfirmation)
                 }.padding().background(.regularMaterial)
             }
             .navigationTitle("注文の確認")
@@ -52,7 +65,7 @@ struct CheckoutView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { CancelButton().disabled(pad.sending) } }
             .interactiveDismissDisabled(pad.sending)
             .confirmationDialog("入力中の注文を消しますか？", isPresented: $confirmClear, titleVisibility: .visible) {
-                Button("入力を消す", role: .destructive) { pad.draft = OrderDraft(); dismiss() }
+                Button("入力を消す", role: .destructive) { pad.draft = OrderDraft(); pad.discountNotice = nil; dismiss() }
                 Button("キャンセル", role: .cancel) {}
             }
         }

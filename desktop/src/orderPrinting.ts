@@ -37,7 +37,12 @@ export function orderPrintDocument(
           )}</td><td>${item.quantity}</td>${kind === 'receipt' ? `<td>${yen(item.amount)}</td>` : ''}</tr>`,
     )
     .join('')
-  return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>${title}</title><style>@page{size:80mm auto;margin:4mm}body{font:14px sans-serif;color:#000;width:72mm;margin:0 auto}h1{font-size:20px}small{display:block}table{width:100%;border-collapse:collapse}td{padding:8px 0;border-bottom:1px dashed #777;vertical-align:top}td:last-child{text-align:right}.total{font-size:20px;text-align:right}</style></head><body><h1>${title}</h1><p>${escape(storeName)}</p><p>注文番号 ${escape(order.orderNumber || order.orderId)}<br>卓 ${escape(order.tableNumber || '指定なし')}<br>${escape(order.customerName || '')}<br>${escape(new Date(order.placedAt).toLocaleString('ja-JP'))}</p><table>${lines}</table>${kind === 'receipt' ? `<p class="total">合計 ${yen(order.totalAmount)}</p><p>会計状態: ${escape(order.paymentStatus)}</p>` : ''}</body></html>`
+  const discount = order.discountAmount ?? 0
+  const adjustment =
+    kind === 'receipt' && discount > 0
+      ? `<p>小計 ${yen(order.totalAmount + discount)}<br>${escape(order.counterDiscountName || '値引き')} −${yen(discount)}</p>`
+      : ''
+  return `<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>${title}</title><style>@page{size:80mm auto;margin:4mm}body{font:14px sans-serif;color:#000;width:72mm;margin:0 auto}h1{font-size:20px}small{display:block}table{width:100%;border-collapse:collapse}td{padding:8px 0;border-bottom:1px dashed #777;vertical-align:top}td:last-child{text-align:right}.total{font-size:20px;text-align:right}</style></head><body><h1>${title}</h1><p>${escape(storeName)}</p><p>注文番号 ${escape(order.orderNumber || order.orderId)}<br>卓 ${escape(order.tableNumber || '指定なし')}<br>${escape(order.customerName || '')}<br>${escape(new Date(order.placedAt).toLocaleString('ja-JP'))}</p><table>${lines}</table>${adjustment}${kind === 'receipt' ? `<p class="total">合計 ${yen(order.totalAmount)}</p><p>会計状態: ${escape(order.paymentStatus)}</p>` : ''}</body></html>`
 }
 
 export function printOrder(

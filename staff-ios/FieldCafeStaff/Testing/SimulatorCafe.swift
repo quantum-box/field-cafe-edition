@@ -82,6 +82,13 @@ private final class CoffeeShop: @unchecked Sendable {
         case "/v1/order-stores": return #"[{"id":"cafe","name":"本店"}]"#
         case "/v1/menu", "/v1/menu/items": return #"{"items":\#(menu),"categories":\#(categories)}"#
         case "/v1/menu/categories": return #"{"categories":\#(categories)}"#
+        case "/v1/menu/discounts":
+            let shop = request.url?.query == "store_id=cafe" ? "cafe" : ""
+            return #"""
+            {"storeId":"\#(shop)","rules":[{"id":"d","revision":1,"name":"ドリンク割","active":true,
+            "scope":"category","targets":["drink"],"excludedProducts":[],"minimumYen":500,"kind":"percent","value":10}],
+            "products":\#(menu),"categories":\#(categories),"variants":[]}
+            """#
         case "/v1/menu/selections/latte":
             return #"""
             {"variants":[{"id":"small","name":"S","priceDelta":0},{"id":"large","name":"L","priceDelta":70}],

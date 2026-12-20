@@ -170,3 +170,53 @@ pub async fn orders(
         serde_json::json!({"orders": orders.into_iter().map(crate::orders::into_order_response).collect::<Vec<_>>()}),
     ))
 }
+
+#[derive(Deserialize)]
+pub struct DiscountQuery {
+    #[serde(default)]
+    store_id: String,
+}
+
+async fn discount_catalog(
+    state: AppState,
+    headers: HeaderMap,
+    q: DiscountQuery,
+    body: Option<Value>,
+) -> Result<Json<Value>, ApiError> {
+    if q.store_id.len() > 64
+        || !q
+            .store_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(ApiError::bad_request("店舗を選び直してください"));
+    }
+    let credentials = resolve_credentials(&state, &headers).await?;
+    let method = if body.is_some() {
+        Method::PUT
+    } else {
+        Method::GET
+    };
+    let path = format!("/v1/storekit/counter-discounts?store_id={}", q.store_id);
+    Ok(Json(
+        state
+            .field
+            .request(method, &path, credentials.as_field(), body)
+            .await?,
+    ))
+}
+pub async fn discounts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DiscountQuery>,
+) -> Result<Json<Value>, ApiError> {
+    discount_catalog(state, headers, q, None).await
+}
+pub async fn save_discount(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DiscountQuery>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    discount_catalog(state, headers, q, Some(body)).await
+}

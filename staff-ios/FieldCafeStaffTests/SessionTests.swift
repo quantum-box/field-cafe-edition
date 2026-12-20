@@ -36,6 +36,17 @@ private final class SessionTransport: URLProtocol, @unchecked Sendable {
         switch request.url?.path {
         case "/v1/order-stores" where auth == "Bearer renewed":
             return (200, #"[{"id":"shop","name":"店舗"}]"#)
+        case "/v1/menu/discounts" where auth == "Bearer first" && request.url?.query == "store_id=shop":
+            let list = #"{"storeId":"shop","products":[],"categories":[],"variants":[],"rules":"#
+            if request.httpMethod == "GET" { return (200, list + "[]}") }
+            guard request.httpMethod == "PUT",
+                  var rule = try? JSONDecoder().decode(DiscountRule.self, from: Data(body.utf8)),
+                  rule.valid, rule.revision == 0 ? rule.id.isEmpty : rule.id == "discount_1" && rule.revision == 1
+            else { return (409, "{}") }
+            rule.id = "discount_1"
+            rule.revision += 1
+            guard let data = try? JSONEncoder().encode([rule]) else { return (500, "{}") }
+            return (200, list + String(decoding: data, as: UTF8.self) + "}")
         case "/v1/orders" where auth == "Bearer offline": return (503, "{}")
         case "/v1/orders" where auth == "Bearer rejected": return (422, "{}")
         default: return (401, "{}")
@@ -60,6 +71,31 @@ final class SessionTests: XCTestCase {
         config.protocolClasses = [SessionTransport.self]
         return StaffSession(http: HTTP(session: URLSession(configuration: config)), keychain: keychain,
                             cache: StaffCache(folder: "tests-" + UUID().uuidString))
+    }
+
+    @MainActor
+    func testRegisterAndEditStoreDiscountInvalidatesSelection() async throws {
+        let session = isolatedSession(Keychain(service: "tests." + UUID().uuidString))
+        defer { session.signOut() }
+        await session.login(Tokens(access: "first", refresh: nil))
+        let tenant = try XCTUnwrap(session.tenants.first)
+        session.select(tenant)
+        let pad = OrderPad(CafeClient(session: session, tenant: tenant))
+        try await pad.loadDiscounts(store: "shop")
+        XCTAssertEqual(pad.discounts?.rules.count, 0)
+        try await pad.loadDiscounts(store: "shop", saving: DiscountRule(name: "朝割", value: 50))
+        var rule = try XCTUnwrap(pad.discounts?.rules.first)
+        XCTAssertEqual(rule.revision, 1)
+        pad.draft.add(CartLine(productId: "tea", name: "紅茶", unitPrice: 400))
+        pad.draft.discount = DiscountSelection(store: "shop", id: rule.id, revision: rule.revision)
+        XCTAssertEqual(pad.payable, 350)
+        rule.value = 100
+        try await pad.loadDiscounts(store: "shop", saving: rule)
+        XCTAssertEqual(pad.discounts?.rules.first?.revision, 2)
+        XCTAssertEqual(pad.discounts?.rules.first?.value, 100)
+        XCTAssertNil(pad.draft.discount)
+        XCTAssertNotNil(pad.discountNotice)
+        XCTAssertEqual(pad.payable, 400)
     }
 
     @MainActor

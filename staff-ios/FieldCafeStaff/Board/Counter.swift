@@ -13,6 +13,11 @@ struct Counter: Decodable {
     let subtotal: Int?
     let discount: Int?
     let manualDiscount: Int?
+    struct Registered: Decodable {
+        struct Rule: Decodable { let name: String }
+        let rule: Rule
+    }
+    var registeredDiscount: Registered?
     let storeId: String?
     let status: String
     let paymentStatus: String
@@ -48,6 +53,7 @@ struct Discount: Encodable {
 
     init(counter: Counter, text: String?, percent: Bool, reason: String) throws {
         guard !counter.paid else { throw CafeError.input("会計前の注文だけ値引きできます。") }
+        guard counter.registeredDiscount == nil else { throw CafeError.input("登録割引との併用はできません。") }
         expectedVersion = counter.version
         self.reason = String((reason.nonBlank ?? "値引き").prefix(500))
         guard let text else { return } // No amount fields means remove just the manual discount.
@@ -71,6 +77,25 @@ struct Amendment: Encodable {
     let expectedVersion: Int
     let items: [Existing]
     let additions: [ItemInput]?
+    struct Review: Encodable {
+        let preview: Bool
+        let totalYen: Int
+        let discountYen: Int
+
+        init(confirmed: Counter? = nil) throws {
+            preview = confirmed == nil
+            let total = confirmed?.total ?? 0
+            let discount = confirmed?.discount ?? 0
+            guard total >= 0, discount >= 0, total % 1_000_000 == 0, discount % 1_000_000 == 0,
+                  confirmed == nil || confirmed?.discount != nil else {
+                throw CafeError.input("割引後の金額を確認できません。")
+            }
+            totalYen = total / 1_000_000
+            discountYen = discount / 1_000_000
+        }
+    }
+    var discountReview: Review?
+
 
     init(counter: Counter, edited: [Counter.Line], added: [CartLine]) throws {
         guard !counter.paid, counter.items.map(\.id) == edited.map(\.id),

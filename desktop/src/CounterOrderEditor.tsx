@@ -255,7 +255,7 @@ export default function CounterOrderEditor({
           </p>
           <p>
             {discountOf(order).discount > 0 &&
-              `小計 ${yen(discountOf(order).subtotal)} − 値引き ${yen(discountOf(order).discount)} ／ `}
+              `小計 ${yen(discountOf(order).subtotal)} − ${order.registeredDiscount?.rule.name ?? '値引き'} ${yen(discountOf(order).discount)} ／ `}
             合計 {yen(order.total)} ／ 返金済み {yen(order.refunded)} ／{' '}
             {order.paymentStatus === 'paid'
               ? '入金済み'
@@ -263,7 +263,10 @@ export default function CounterOrderEditor({
                 ? '返金済み'
                 : '未入金'}
           </p>
-          <fieldset disabled={locked}>
+          {order.registeredDiscount && order.paymentStatus === 'unpaid' && (
+            <p>登録割引が適用されています。数量の変更はスタッフアプリで金額を確認して行ってください。</p>
+          )}
+          <fieldset disabled={locked || !!order.registeredDiscount}>
             <legend>数量変更・一部取消</legend>
             {order.items.map((item) => {
               const quantity = quantities[item.itemId] ?? item.quantity
@@ -326,6 +329,7 @@ export default function CounterOrderEditor({
           <button
             disabled={
               locked ||
+              !!order.registeredDiscount ||
               order.paymentStatus !== 'unpaid' ||
               !['placed', 'confirmed', 'preparing', 'ready', 'picked_up'].includes(order.status)
             }
@@ -334,7 +338,7 @@ export default function CounterOrderEditor({
             数量変更を記録
           </button>
           <fieldset
-            disabled={locked || order.paymentStatus !== 'unpaid' || order.status === 'cancelled'}
+            disabled={locked || !!order.registeredDiscount || order.paymentStatus !== 'unpaid' || order.status === 'cancelled'}
           >
             <legend>値引き（注文全体）</legend>
             <label>

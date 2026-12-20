@@ -1715,6 +1715,35 @@ mod web_sign_in_tests {
     }
 }
 
+/// 物理店舗ごとの登録割引。店舗未指定の注文は空の店舗キーで別管理。
+pub fn counter_discounts(
+    token: &str,
+    tenant: &Tenant,
+    store: &str,
+    save: Option<&Value>,
+) -> Result<Value, String> {
+    if !store
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err("店舗を選び直してください".into());
+    }
+    let path = format!("/v1/menu/discounts?store_id={store}");
+    let request = cafe_request(
+        if save.is_some() { "PUT" } else { "GET" },
+        &path,
+        token,
+        Some(&tenant.id),
+    );
+    match save {
+        Some(body) => request.send_json(body.clone()),
+        None => request.call(),
+    }
+    .map_err(describe_error)?
+    .into_json()
+    .map_err(|_| "割引を読み取れませんでした".into())
+}
+
 #[cfg(test)]
 mod amend_tests {
     use super::*;

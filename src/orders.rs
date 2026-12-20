@@ -15,9 +15,21 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 use crate::{
-    field::{yen_from_nanodollar, CartLineInput, CheckoutInput, Order, OrderTransition},
+    field::{
+        yen_from_nanodollar, CartLineInput, CheckoutInput, FieldError, Order, OrderTransition,
+    },
     gateway::{resolve_credentials, ApiError, AppState},
 };
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CounterDiscountSelection {
+    pub id: String,
+    pub revision: u64,
+    pub request_key: String,
+    pub subtotal_yen: i64,
+    pub discount_yen: i64,
+}
 
 /// How many orders the staff queue reads in one go. A cafe works through the
 /// front of this list; the rest is history.
@@ -94,6 +106,7 @@ pub struct PlaceOrderRequest {
     /// 受付の飲食割引券を使うか。受付を選んだスタッフ注文でだけ効く。
     #[serde(default = "default_true")]
     pub apply_meal_voucher: bool,
+    pub counter_discount: Option<CounterDiscountSelection>,
     pub items: Vec<PlaceOrderItem>,
     /// 客層: 性別×年齢層ごとの人数。省略・空は「入力なし」。
     #[serde(default)]
@@ -268,9 +281,11 @@ pub struct OrderResponse {
     pub customer_link_status: Option<String>,
     /// Whole yen.
     pub total_amount: i64,
-    /// クーポン値引き額（円）。値引き前は `totalAmount + discountAmount`。
+    /// クーポン・登録割引などの値引き額（円）。値引き前は `totalAmount + discountAmount`。
     #[serde(default)]
     pub discount_amount: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter_discount_name: Option<String>,
     /// 飲食割引券の結果: `applied` / `used`（使用済み）/ `expired`（受付日以外）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meal_voucher_status: Option<String>,
@@ -385,30 +400,50 @@ pub async fn place_order(
     };
     // サインインしたスタッフの注文なら、メニューに公開していない商品も売れる。
     let by_staff = request.channel == OrderChannel::Staff && request.fulfillment_method.is_some();
-    let cart = state.field.create_cart(field, &request.session_id).await?;
-    for item in &request.items {
-        let product_id = if by_staff {
-            crate::menu::cart_product_id(&state, field, &item.product_id).await?
-        } else {
-            item.product_id.clone()
-        };
-        let line = CartLineInput {
-            product_id: &product_id,
-            counter: by_staff,
-            quantity: item.quantity,
-            variant_id: item.variant_id.as_deref(),
-            option_ids: item.option_ids.as_deref(),
-            note: item
-                .note
-                .as_deref()
-                .map(str::trim)
-                .filter(|note| !note.is_empty()),
-        };
-        state
-            .field
-            .add_cart_item(field, &cart.id, &line)
-            .await
-            .map_err(|error| ApiError::from(error).for_product(&item.product_id))?;
+    // Field can return an existing session cart. Only release holds for an isolated
+    // discounted order, never for a cart named by the caller.
+    let isolated = request
+        .counter_discount
+        .as_ref()
+        .map(|_| format!("staff-{}", uuid::Uuid::new_v4()));
+    let cart = state
+        .field
+        .create_cart(field, isolated.as_deref().unwrap_or(&request.session_id))
+        .await?;
+    let fill: Result<(), ApiError> = async {
+        for item in &request.items {
+            let product_id = if by_staff {
+                crate::menu::cart_product_id(&state, field, &item.product_id).await?
+            } else {
+                item.product_id.clone()
+            };
+            let line = CartLineInput {
+                product_id: &product_id,
+                counter: by_staff,
+                quantity: item.quantity,
+                variant_id: item.variant_id.as_deref(),
+                option_ids: item.option_ids.as_deref(),
+                note: item
+                    .note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|note| !note.is_empty()),
+            };
+            state
+                .field
+                .add_cart_item(field, &cart.id, &line)
+                .await
+                .map_err(|error| ApiError::from(error).for_product(&item.product_id))?;
+        }
+
+        Ok(())
+    }
+    .await;
+    if let Err(error) = fill {
+        if isolated.is_some() {
+            state.field.release_counter_cart(field, &cart.id).await;
+        }
+        return Err(error);
     }
 
     // 割引券は受付1件につき1回。Field へ送る前に受付行で確保し、二重利用を防ぐ。
@@ -441,6 +476,7 @@ pub async fn place_order(
         .checkout(
             field,
             &CheckoutInput {
+                counter_discount: request.counter_discount.as_ref(),
                 cart_id: &cart.id,
                 customer_name: selected_customer
                     .as_ref()
@@ -479,6 +515,18 @@ pub async fn place_order(
         }
         (Ok(order), None) => order,
         (Err(error), hold) => {
+            // A transport failure may have happened after the commit.
+            if isolated.is_some()
+                && matches!(
+                    error,
+                    FieldError::Conflict(_)
+                        | FieldError::BadRequest(_)
+                        | FieldError::Forbidden(_)
+                        | FieldError::NotFound(_)
+                )
+            {
+                state.field.release_counter_cart(field, &cart.id).await;
+            }
             if let Some((reception_id, hold, _)) = hold {
                 release_meal_voucher(&state.pool, credentials.tenant_id(), *reception_id, hold)
                     .await;
@@ -700,6 +748,22 @@ pub async fn advance_order(
 }
 
 fn validate_order(request: &PlaceOrderRequest) -> Result<(), ApiError> {
+    if let Some(d) = &request.counter_discount {
+        if request.channel != OrderChannel::Staff
+            || request.fulfillment_method.is_none()
+            || (request.confirmed_reception_id.is_some() && request.apply_meal_voucher)
+            || d.id.is_empty()
+            || d.revision == 0
+            || d.request_key.trim().is_empty()
+            || d.request_key.len() > 128
+            || !(1..=d.subtotal_yen).contains(&d.discount_yen)
+        {
+            return Err(ApiError::bad_request(
+                "登録割引はスタッフの店頭注文でのみ使えます。飲食割引券とは併用できません。",
+            ));
+        }
+    }
+
     validate_guest_counts(&request.guest_counts)?;
     if request.session_id.trim().is_empty() {
         return Err(ApiError::bad_request("sessionId が空です"));
@@ -859,6 +923,7 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
         customer_link_status: None,
         total_amount: yen_from_nanodollar(order.total_nanodollar),
         discount_amount: yen_from_nanodollar(order.discount_nanodollar),
+        counter_discount_name: order.counter_discount_name,
         meal_voucher_status: None,
         // An order nobody has touched was last changed when it was placed.
         updated_at: order.updated_at.unwrap_or_else(|| order.created_at.clone()),
@@ -898,6 +963,7 @@ mod tests {
             customer_name: None,
             confirmed_reception_id: None,
             apply_meal_voucher: true,
+            counter_discount: None,
             items,
             guest_counts: Vec::new(),
             visit_type: None,
@@ -1057,6 +1123,7 @@ mod tests {
     ) -> Order {
         Order {
             discount_nanodollar: 0,
+            counter_discount_name: None,
             id: "co_1".to_owned(),
             order_number: None,
             status: "placed".to_owned(),

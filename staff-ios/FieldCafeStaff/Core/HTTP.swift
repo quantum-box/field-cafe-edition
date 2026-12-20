@@ -156,8 +156,8 @@ struct CafeClient {
         try await decode(data(URLRequest(Service.cafe, path, query: query)))
     }
 
-    func send<T: Decodable>(_ method: String, _ path: String, _ body: some Encodable) async throws -> T {
-        var request = try URLRequest(Service.cafe, path, method: method)
+    func send<T: Decodable>(_ method: String, _ path: String, _ body: some Encodable, query: [URLQueryItem] = []) async throws -> T {
+        var request = try URLRequest(Service.cafe, path, method: method, query: query)
         try request.json(body)
         return try await decode(data(request))
     }
