@@ -31,7 +31,9 @@ final class SimulatorCafe: URLProtocol, @unchecked Sendable {
 
 private final class CoffeeShop: @unchecked Sendable {
     private let lock = NSLock()
-    private var placed = false
+    private let startsWithMemo = ProcessInfo.processInfo.arguments.contains("--order-with-memo")
+    private lazy var placed = startsWithMemo
+    private var addedTea = false
     private var paid = false
     private var served = false
     private var stage = 0
@@ -61,8 +63,10 @@ private final class CoffeeShop: @unchecked Sendable {
         let stageName = BoardStage.statuses[stage]
         let status = paid ? "paid" : "unpaid"
         let ids = served ? #"["line"]"# : "[]"
-        let amount = quantity * 550 - discount
-        let items = #"[{"itemId":"line","productId":"latte","name":"カフェラテ","quantity":\#(quantity),"variantName":"L","amount":\#(quantity * 550),"options":["HOT"]}]"#
+        let amount = quantity * 550 + (addedTea ? 400 : 0) - discount
+        let memo = startsWithMemo ? #","note":"先に提供""# : ""
+        let tea = addedTea ? #",{"itemId":"extra","productId":"tea","name":"紅茶","quantity":1,"amount":400,"options":[]}"# : ""
+        let items = #"[{"itemId":"line","productId":"latte","name":"カフェラテ","quantity":\#(quantity),"variantName":"L","amount":\#(quantity * 550),"options":["HOT"]\#(memo)}\#(tea)]"#
         func order() -> String {
             let payment = paid ? #""paid","counterPaymentMethod":"cash""# : #""unpaid""#
             return #"""
@@ -101,7 +105,10 @@ private final class CoffeeShop: @unchecked Sendable {
         case "/v1/orders/placed/counter-payment": paid = true; return "{}"
         case "/v1/orders/placed/counter-payment-void": paid = false; return "{}"
         case "/v1/orders/placed/counter-discount": discount = 50; return "{}"
-        case "/v1/orders/placed/amend": quantity = 2; return "{}"
+        case "/v1/orders/placed/amend":
+            if startsWithMemo { addedTea = true }
+            else { quantity = 2 }
+            return "{}"
         case "/v1/orders/placed/board-served": served.toggle(); return #"{"servedItemIds":\#(served ? #"["line"]"# : "[]")}"#
         case "/v1/orders/placed/board-advance": stage = min(stage + 1, 4); return order()
         case "/v1/orders/placed/board-back": stage = max(stage - 1, 0); return order()
