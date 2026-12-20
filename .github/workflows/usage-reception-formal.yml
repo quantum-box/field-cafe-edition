@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   tlc:
-    runs-on: tachyoncloud
+    runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
