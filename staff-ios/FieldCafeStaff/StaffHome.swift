@@ -12,6 +12,8 @@ struct StaffHome: View {
     @State private var page = Page.pad
     @State private var management = false
     @State private var showMenu = false
+    @State private var checking = false
+    @State private var fetching = false
 
     init(client: CafeClient) {
         _board = StateObject(wrappedValue: LiveBoard(client))
@@ -65,13 +67,28 @@ struct StaffHome: View {
         .task { await board.loadSettings() }
     }
 
+    @ViewBuilder
     private func tabs(split: Bool) -> some View {
+        if #available(iOS 26.1, *) {
+            workspaceTabs(split: split)
+                .tabViewBottomAccessory(isEnabled: page == .pad && !management && !pad.draft.lines.isEmpty) {
+                    CartBar(checking: $checking, fetching: fetching)
+                        .padding(.leading, 16).padding(.trailing, 5)
+                }
+        } else {
+            workspaceTabs(split: split)
+        }
+    }
+
+    private func workspaceTabs(split: Bool) -> some View {
         TabView(selection: $page) {
             if management {
                 tab(.menu, "メニュー", "menucard") { MenuList() }
                 tab(.customers, "顧客", "person.2") { CustomerList(client: board.client) }
             } else {
-                tab(.pad, "注文入力", "square.and.pencil") { OrderPadView() }
+                tab(.pad, "注文入力", "square.and.pencil") {
+                    OrderPadView(checking: $checking, fetching: $fetching)
+                }
                 tab(.board, "注文ボード", "list.bullet.rectangle") { BoardView(split: split) }
                 tab(.history, "注文履歴", "clock") { HistoryView() }
             }

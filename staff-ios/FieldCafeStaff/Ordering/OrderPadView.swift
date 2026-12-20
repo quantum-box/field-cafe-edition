@@ -5,8 +5,8 @@ struct OrderPadView: View {
     @EnvironmentObject private var board: LiveBoard
     @EnvironmentObject private var catalog: Catalog
     @FocusState private var searchFocused: Bool
-    @State private var checking = false
-    @State private var fetching = false
+    @Binding var checking: Bool
+    @Binding var fetching: Bool
     @State private var recommended: [String] = []
     @State private var lastRequest: RecommendationKey?
     @Environment(\.scenePhase) private var scenePhase
@@ -42,10 +42,13 @@ struct OrderPadView: View {
             }
             .id(pad.draft.date)
             .disabled(pad.sending || pad.draft.awaitingConfirmation)
+            if #unavailable(iOS 26.1), !pad.draft.lines.isEmpty {
+                CartBar(checking: $checking, fetching: fetching)
+                    .padding(.horizontal, 18).padding(.vertical, 10)
+                    .background(.regularMaterial)
+            }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !pad.draft.lines.isEmpty { cartBar }
-        }
+        .onChange(of: checking) { if $0 { searchFocused = false } }
         .sheet(isPresented: $checking) { CheckoutView() }
         .onAppear { checkDay() }
         .onChange(of: scenePhase) { if $0 == .active { checkDay() } }
@@ -77,19 +80,29 @@ struct OrderPadView: View {
             lastRequest = nil
         }
     }
+}
 
-    private var cartBar: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("\(pad.draft.quantity) 点").font(.subheadline).foregroundStyle(.secondary)
+struct CartBar: View {
+    @EnvironmentObject private var pad: OrderPad
+    @Binding var checking: Bool
+    let fetching: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text("\(pad.draft.quantity)点").fixedSize()
+                    Text(yen(pad.payable)).bold().monospacedDigit()
+                }.font(.headline).lineLimit(1).minimumScaleFactor(0.75)
                 if let quote = pad.applied {
-                    Text("\(quote.rule.name) \(yen(-quote.amount))").font(.caption).lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(quote.rule.name).lineLimit(1)
+                        Text(yen(-quote.amount)).fixedSize()
+                    }.font(.caption).foregroundStyle(.secondary)
                 }
-                Text(yen(pad.payable)).font(.title3.bold()).monospacedDigit()
-            }.layoutPriority(1)
-            Spacer()
+            }
+            Spacer(minLength: 0)
             Button {
-                searchFocused = false
                 pad.error = nil
                 checking = true
             } label: {
@@ -97,9 +110,8 @@ struct OrderPadView: View {
                     .font(.headline).frame(minHeight: 34)
             }
             .buttonStyle(.borderedProminent).disabled(fetching || pad.sending)
+            .layoutPriority(1)
         }
-        .padding(.horizontal, 18).padding(.vertical, 10)
-        .background(.regularMaterial)
     }
 }
 
