@@ -30,6 +30,11 @@ describe('polling the queue for changes', () => {
     expect(nextCursor([])).toBeNull()
   })
 
+  test('retries a full read when a checklist could not be attached', () => {
+    const missed = { ...order('co_a', 'ready', '2026-09-04T01:02:00Z'), servingUnavailable: true }
+    expect(nextCursor([missed], '2026-09-04T01:00:00Z')).toBeNull()
+  })
+
   test('a changed order replaces itself, a new one joins, a finished one leaves', () => {
     const current = [
       order('co_b', 'placed', '2026-09-04T01:02:00Z'),

@@ -45,6 +45,8 @@ struct Order: Codable, Identifiable, Equatable {
     var items: [Item]
     var boardStageId: String?
     var servedItemIds: [String]
+    var servingParts: [String: [ServingPart]]?
+    var servingUnavailable: Bool?
     var guestCount: Int?
     var counterPaymentMethod: String?
     var counterDiscountName: String?
@@ -75,9 +77,9 @@ struct Order: Codable, Identifiable, Equatable {
     var cancelled: Bool { status == "cancelled" }
     var canAmend: Bool { BoardStage.statuses.contains(status) }
     var canPay: Bool { paymentStatus == "unpaid" && !cancelled && status != "pending" }
-    var allServed: Bool { !items.isEmpty && items.allSatisfy { !$0.itemId.isEmpty && servedItemIds.contains($0.itemId) } }
+    var allServed: Bool { servingUnavailable != true && !items.isEmpty && items.allSatisfy(isServed) }
     var lateItems: Bool {
-        status == "picked_up" && items.contains { !$0.itemId.isEmpty && !servedItemIds.contains($0.itemId) }
+        status == "picked_up" && items.contains { !$0.itemId.isEmpty && !isServed($0) }
     }
     var open: Bool { !["picked_up", "delivered", "completed", "cancelled"].contains(status) || lateItems }
 
@@ -163,15 +165,17 @@ struct BoardStage: Codable, Identifiable, Equatable {
 
 struct BoardSettings: Codable, Equatable {
     struct Group: Codable, Equatable { let label: String; let categories: [String] }
-    struct Update: Encodable {
+    struct Update: Codable {
         let stages: [BoardStage]
         let summaryItems: [String]
+        let servingChecklists: [String: ServingChecklist]?
         let expectedRevision: Int
     }
 
     var stages: [BoardStage]
     var groups: [Group]?
     var summaryItems: [String]?
+    var servingChecklists: [String: ServingChecklist]?
     var revision: Int
 
     static let defaults = BoardSettings(stages: BoardStage.defaults, revision: 0)
@@ -217,7 +221,12 @@ struct BoardSettings: Codable, Equatable {
             else { throw CafeError.input("段階の名前は 1〜20 文字にしてください。") }
             return BoardStage(id: stage.id, label: stage.label.trimmed, status: stage.status)
         }
-        return Update(stages: trimmed, summaryItems: Self.summaries.filter(visibleSummaries.contains), expectedRevision: revision)
+        guard (servingChecklists?.count ?? 0) <= 500 else {
+            throw CafeError.input("提供チェックを設定できるメニューは 500 件までです。")
+        }
+        let checks = try servingChecklists?.mapValues { try $0.validated() }
+        return Update(stages: trimmed, summaryItems: Self.summaries.filter(visibleSummaries.contains),
+                      servingChecklists: checks, expectedRevision: revision)
     }
 }
 

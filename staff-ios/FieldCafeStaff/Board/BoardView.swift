@@ -191,10 +191,16 @@ struct OrderRail: View {
                     .compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 ForEach(Array(order.items.prefix(4).enumerated()), id: \.offset) { _, item in
-                    let served = order.servedItemIds.contains(item.itemId)
-                    Label(item.title, systemImage: served ? "checkmark.square.fill" : "square")
-                        .font(.subheadline).lineLimit(2)
-                        .foregroundStyle(served ? Color.secondary : Color.primary)
+                    let served = order.isServed(item)
+                    HStack(alignment: .firstTextBaseline) {
+                        Label(item.title, systemImage: served ? "checkmark.square.fill" : "square")
+                            .font(.subheadline).lineLimit(2)
+                            .foregroundStyle(served ? Color.secondary : Color.primary)
+                        if let progress = order.progress(for: item) {
+                            Spacer(minLength: 4)
+                            Text(progress).monospacedDigit().font(.caption.bold()).fixedSize()
+                        }
+                    }
                 }
                 if order.items.count > 4 { Text("ほか \(order.items.count - 4) 品").font(.caption) }
                 if let memo = order.railMemo { Label(memo, systemImage: "note.text").font(.caption).lineLimit(2) }

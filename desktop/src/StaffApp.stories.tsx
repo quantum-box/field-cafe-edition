@@ -2,6 +2,11 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import storeSearch from '../../docs/src/userguide/mobile/images/swiftui/store-search.png'
 import recommendations from '../../docs/src/userguide/mobile/images/swiftui/recommendations.png'
 import tableOrders from '../../docs/src/userguide/mobile/images/swiftui/table-orders.png'
+import servingPicker from '../../docs/src/userguide/mobile/images/swiftui/serving-picker.png'
+import servingSettings from '../../docs/src/userguide/mobile/images/swiftui/serving-settings.png'
+import servingStarter from '../../docs/src/userguide/mobile/images/swiftui/serving-checklist.png'
+import servingBread from '../../docs/src/userguide/mobile/images/swiftui/serving-bread.png'
+import servingTable from '../../docs/src/userguide/mobile/images/swiftui/serving-table.png'
 import history from '../../docs/src/userguide/mobile/images/swiftui/order-history.png'
 import availability from '../../docs/src/userguide/mobile/images/swiftui/menu-availability.png'
 import copyChoices from '../../docs/src/userguide/mobile/images/swiftui/menu-copy.png'
@@ -47,6 +52,29 @@ export const Ordering: Story = {
   args: { device: 'iPhone', screens: [
     { image: storeSearch, caption: '店名でお店を探す' },
     { image: recommendations, caption: '最初の一品を選ぶ' },
+  ] },
+}
+
+export const Serving: Story = {
+  name: 'セットの提供チェック',
+  args: { device: 'iPhone', screens: [
+    { image: servingStarter, caption: '前菜を出したら 1/3' },
+    { image: servingBread, caption: 'パンも出したら 2/3' },
+  ] },
+}
+
+export const ServingSettings: Story = {
+  name: '提供チェックの設定',
+  args: { device: 'iPhone', screens: [
+    { image: servingPicker, caption: 'ボロネーゼを探す' },
+    { image: servingSettings, caption: 'いつも付く前菜とパンを登録する' },
+  ] },
+}
+
+export const ServingTable: Story = {
+  name: '卓上 QR の提供チェック',
+  args: { device: 'iPad', screens: [
+    { image: servingTable, caption: '最初の注文と追加注文で、別々にパンを確認する' },
   ] },
 }
 

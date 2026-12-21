@@ -138,6 +138,13 @@ async fn move_stage(
         )
         .await?;
     let mut order = into_order_response(result.order);
+    // 段階の応答には「出した」が含まれない。次のポーリングまで印が消えないようにする。
+    attach_positions(
+        &state,
+        credentials.as_field(),
+        std::slice::from_mut(&mut order),
+    )
+    .await;
     order.board_stage_id = Some(result.stage_id);
     Ok(Json(order))
 }
@@ -146,6 +153,15 @@ async fn move_stage(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServeRequest {
     pub item_id: String,
+    #[serde(default)]
+    pub part_id: Option<String>,
+    pub served: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ServingPart {
+    pub id: String,
+    pub name: String,
     pub served: bool,
 }
 
@@ -153,6 +169,8 @@ pub struct ServeRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ServeResponse {
     pub served_item_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_parts: Option<BTreeMap<String, Vec<ServingPart>>>,
 }
 
 /// Field の品目 ID の形（`oi_` で始まる英数字）。
@@ -175,26 +193,32 @@ pub async fn serve(
     if !is_order_id(&order_id) || !is_item_id(&input.item_id) {
         return Err(ApiError::bad_request("注文を確認できません。"));
     }
+    let mut body = json!({ "itemId": input.item_id, "served": input.served });
+    if let Some(part) = input.part_id {
+        if part.trim().is_empty() || part.chars().count() > 64 {
+            return Err(ApiError::bad_request("提供する品を確認できません。"));
+        }
+        body["partId"] = Value::String(part);
+    }
     let path = format!("/v1/storekit/orders/{order_id}/board-served");
     Ok(Json(
         state
             .field
-            .request(
-                Method::POST,
-                &path,
-                credentials.as_field(),
-                Some(json!({ "itemId": input.item_id, "served": input.served })),
-            )
+            .request(Method::POST, &path, credentials.as_field(), Some(body))
             .await?,
     ))
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct FieldPositions {
     positions: BTreeMap<String, String>,
     /// 古い Field は返さない。
     #[serde(default)]
     served: BTreeMap<String, Vec<String>>,
+    /// 明細 ID ごとの本体と付け合わせ。旧版の Field は品目の印だけ。
+    #[serde(default)]
+    serving_parts: Option<BTreeMap<String, Vec<ServingPart>>>,
     /// 古い Field は返さない。
     #[serde(default)]
     guests: BTreeMap<String, u32>,
@@ -208,7 +232,8 @@ pub(crate) async fn attach_positions(
     orders: &mut [OrderResponse],
 ) -> bool {
     // お渡し済みの注文にも、出した品目と客数を付ける（今日の一覧に残るため）。
-    for orders in orders.chunks_mut(POSITIONS_PER_READ) {
+    let mut batches = orders.chunks_mut(POSITIONS_PER_READ);
+    while let Some(orders) = batches.next() {
         let ids: Vec<&str> = orders
             .iter()
             .map(|order| order.order_id.as_str())
@@ -218,12 +243,20 @@ pub(crate) async fn attach_positions(
             continue;
         }
         let path = format!("{POSITIONS_PATH}?orderIds={}", ids.join(","));
-        let Ok(found) = state
+        let mut found = match state
             .field
             .request::<FieldPositions>(Method::GET, &path, credentials, None)
             .await
-        else {
-            return false;
+        {
+            Ok(found) => found,
+            // まだ注文ボードを持たない旧版は従来どおり状態だけで進める。
+            Err(FieldError::NotFound(_)) => return false,
+            Err(_) => {
+                for order in orders.iter_mut().chain(batches.flatten()) {
+                    order.serving_unavailable = true;
+                }
+                return false;
+            }
         };
         for order in orders.iter_mut() {
             order.board_stage_id = found.positions.get(&order.order_id).cloned();
@@ -232,6 +265,13 @@ pub(crate) async fn attach_positions(
                 .get(&order.order_id)
                 .cloned()
                 .unwrap_or_default();
+            order.serving_parts = found.serving_parts.as_mut().map(|parts| {
+                order
+                    .items
+                    .iter()
+                    .filter_map(|item| parts.remove_entry(&item.item_id))
+                    .collect()
+            });
             order.guest_count = found.guests.get(&order.order_id).copied();
         }
     }
@@ -258,6 +298,7 @@ mod tests {
         let old: FieldPositions =
             serde_json::from_value(json!({ "positions": { "co_1": "cooking" } })).unwrap();
         assert!(old.served.is_empty());
+        assert!(old.serving_parts.is_none());
         assert!(old.guests.is_empty());
         let new: FieldPositions = serde_json::from_value(json!({
             "positions": {}, "served": { "co_1": ["oi_1"] }, "guests": { "co_1": 3 }

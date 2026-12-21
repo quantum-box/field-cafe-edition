@@ -12,7 +12,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::{
     field::{
@@ -300,6 +300,13 @@ pub struct OrderResponse {
     /// 注文ボードで「出した」にした品目の ID（Field の記録）。
     #[serde(default)]
     pub served_item_ids: Vec<String>,
+    /// セットの明細ごとの提供チェック。本体、固定の品、注文で選んだ品の順。
+    /// 空のマップは、内訳を参照した結果すべて単品だった場合。旧版の応答では省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_parts: Option<BTreeMap<String, Vec<crate::order_board::ServingPart>>>,
+    /// 読み取りに失敗したとき、セットを単品と間違えて一括で提供済みにしないための印。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub serving_unavailable: bool,
     /// 客数。注文のときに人数を入れなかった注文と、古い Field では無い。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_count: Option<u32>,
@@ -944,6 +951,8 @@ pub(crate) fn into_order_response(order: Order) -> OrderResponse {
             .collect(),
         board_stage_id: None,
         served_item_ids,
+        serving_parts: None,
+        serving_unavailable: false,
         guest_count: None,
         counter_payment_method: order.counter_payment_method,
     }

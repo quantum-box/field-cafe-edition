@@ -58,7 +58,9 @@ final class LiveBoard: ObservableObject {
         let first: [Order] = cache.read("today", for: tenant) ?? []
         let day = Japan.day()
         savedToday = first.filter { $0.open || $0.date.map { Japan.day($0) } == day }
-        savedHistory = cache.read("history", for: tenant) ?? []
+            .map { $0.requiringBoardRead() }
+        let recent: [Order] = cache.read("history", for: tenant) ?? []
+        savedHistory = recent.map { $0.requiringBoardRead() }
     }
 
     func select(_ store: Store?) {
@@ -137,7 +139,7 @@ final class LiveBoard: ObservableObject {
 
     func receiveNew(_ order: Order) {
         guard saved(order.id) == nil, !syncing(order.id) else { return }
-        accept(order)
+        accept(order, awaitingPositions: true)
         if notifications.update(visible) { chime.play() }
         updated = Date()
     }
@@ -149,6 +151,7 @@ final class LiveBoard: ObservableObject {
     }
 
     func applySettings(_ result: BoardSettings) {
+        guard result.revision >= settings.revision else { return }
         settings = result
         client.session.cache.write(result, key: "settings", for: client.tenant)
     }
@@ -277,17 +280,20 @@ final class LiveBoard: ObservableObject {
         if !refreshed, savedHistory.contains(where: { $0.id == id }) { await loadHistory() }
     }
 
-    func accept(_ order: Order) {
+    func accept(_ order: Order, awaitingPositions: Bool = false) {
         invalidateReads(order.id)
+        let order = awaitingPositions ? order.requiringBoardRead() : order
         // A poll may receive this order before the POST returns.
         if !savedToday.contains(where: { $0.id == order.id }) { savedToday.insert(order, at: 0) }
         if !savedHistory.contains(where: { $0.id == order.id }) { savedHistory.insert(order, at: 0) }
     }
 
-    func toggle(_ item: Order.Item, on order: Order) {
-        guard !item.itemId.isEmpty, let current = find(order.id),
-              current.items.contains(where: { $0.itemId == item.itemId }) else { return }
-        enqueue(current) { $0.toggle(item.itemId, settings: settings) }
+    func toggle(_ item: Order.Item, on order: Order, partID: String? = nil) {
+        guard let current = find(order.id),
+              let intent = order.nextMark(for: item, partID: partID, completing: syncing(order.id)),
+              let mark = current.nextMark(for: item, partID: partID, completing: completing(order.id)),
+              intent == mark || updates[order.id]?.matchesLastLocalCheck(intent) == true else { return }
+        enqueue(current) { $0.check(mark) }
     }
 
     func advance(_ order: Order, back: Bool = false) {
@@ -330,6 +336,7 @@ final class LiveBoard: ObservableObject {
             previews[id] = nil
         }
         while client.isCurrent, let change = queue.next(settings) {
+            var refreshStages = false
             do {
                 let result = try await change.send(for: queue.confirmed, using: client, settings: settings)
                 guard client.isCurrent else { return false }
@@ -355,10 +362,15 @@ final class LiveBoard: ObservableObject {
                     queue.acknowledge(fresh)
                     needsOrderRead = false
                 }
-                if case .move = change { await loadSettings() }
+                if case .move = change { refreshStages = true }
+            }
+            if queue.discardHandedOverCorrections() {
+                success = false
+                actionError = "\(queue.confirmed.reference)　お渡し済みの品のチェックは外せません。未会計の場合は先に注文を前の段階に戻してください。"
             }
             let preview = queue.preview(settings)
             if previews[id] != preview { previews[id] = preview }
+            if refreshStages { await loadSettings() }
         }
         guard client.isCurrent else { return false }
         replace(queue.confirmed)

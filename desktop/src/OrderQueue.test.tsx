@@ -1,8 +1,9 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import OrderQueue from './OrderQueue'
 import { listPhysicalOrderStores } from './api'
+import { selectStore, setTokens } from './auth/session'
 
 // 店舗の一覧は別の要求。各テストの fetch のモックは注文の応答 1 つを返すので、ここで分ける。
 vi.mock('./api', async (importOriginal) => ({
@@ -12,6 +13,8 @@ vi.mock('./api', async (importOriginal) => ({
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
+  setTokens(null)
   vi.restoreAllMocks()
 })
 
@@ -314,4 +317,403 @@ test('shows only the chosen store and orders without a store', async () => {
   expect(screen.getByText('SK-main')).toBeInTheDocument()
   expect(screen.getByText('SK-none')).toBeInTheDocument()
   expect(screen.queryByText('SK-pop')).not.toBeInTheDocument()
+})
+
+const pasta = { itemId: 'oi_pasta', productId: 'pd_pasta', name: 'ボロネーゼ', quantity: 1, amount: 1200, options: ['パン'], note: 'チーズ抜き' }
+
+function checks(...checked: string[]) {
+  const parts = [
+    { id: 'main', name: 'ボロネーゼ' },
+    { id: 'included:前菜', name: '前菜' },
+    { id: 'oio_bread', name: 'パン' },
+  ].map(part => ({ ...part, served: checked.includes(part.id) }))
+  return {
+    servingParts: { oi_pasta: parts },
+    servedItemIds: parts.every(part => part.served) ? ['oi_pasta'] : [],
+  }
+}
+
+test('picks up a new set on an untouched order when another device saves the board settings', async () => {
+  vi.useFakeTimers()
+  try {
+    let revision = 1
+    let fullReads = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input)
+      if (url.endsWith('/v1/order-board')) return json({ revision, servingChecklists: {} })
+      if (url.includes('updatedAfter')) return json({ orders: [] })
+      fullReads++
+      const parts = revision === 1 ? { servingParts: {} } : checks()
+      return json({ orders: [order({ status: 'ready', items: [pasta], updatedAt: '2026-08-25T01:00:00Z', ...parts })] })
+    })
+    render(<OrderQueue />)
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'ボロネーゼを出した' })).toBeEnabled())
+    await vi.advanceTimersByTimeAsync(65_000)
+    expect(fullReads).toBe(1)
+    revision++
+    await vi.advanceTimersByTimeAsync(60_000)
+    await vi.waitFor(() => expect(screen.getByRole('checkbox', { name: 'ボロネーゼの前菜を出した' })).not.toBeChecked())
+    expect(screen.getByRole('button', { name: '未提供 あと3品' })).toBeDisabled()
+    expect(fullReads).toBe(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('advancing another order does not skip a check made on a second screen', async () => {
+  vi.useFakeTimers()
+  try {
+    const first = '2026-08-25T01:00:00Z'
+    const set = order({ updatedAt: first, status: 'ready', items: [pasta], ...checks() })
+    const other = order({ orderId: 'co_other', orderNumber: 'SK-other', status: 'preparing', updatedAt: first })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = decodeURIComponent(String(input))
+      if (url.endsWith('/v1/order-board')) return json({})
+      if (url.endsWith('/board-advance')) return json({ ...other, status: 'ready', updatedAt: '2026-08-25T01:00:04Z' })
+      if (url.includes('updatedAfter')) return json({ orders: url.includes(first)
+        ? [{ ...set, ...checks('included:前菜'), updatedAt: '2026-08-25T01:00:02Z' }] : [] })
+      return json({ orders: [set, other] })
+    })
+    render(<OrderQueue />)
+    await vi.waitFor(() => expect(screen.getByText('0/3 提供済み')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '「できあがり」にする' }))
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: '「お渡し済み」にする' })).toBeEnabled())
+    await vi.advanceTimersByTimeAsync(5_000)
+    await vi.waitFor(() => expect(screen.getByText('1/3 提供済み')).toBeInTheDocument())
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('does not mark new sides as served when the board still shows a single dish', async () => {
+  const posts: unknown[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (String(input).endsWith('/board-served')) {
+      posts.push(JSON.parse(String(init?.body)))
+      return json(checks('main'))
+    }
+    return json({ orders: [order({ status: 'ready', items: [pasta], servingParts: {} })] })
+  })
+  render(<OrderQueue />)
+  fireEvent.click(await screen.findByRole('button', { name: 'ボロネーゼを出した' }))
+  expect(await screen.findByText('1/3 提供済み')).toBeInTheDocument()
+  expect(posts).toEqual([{ itemId: 'oi_pasta', partId: 'main', served: true }])
+  expect(screen.getByRole('checkbox', { name: 'ボロネーゼの前菜を出した' })).not.toBeChecked()
+  expect(screen.getByRole('button', { name: '未提供 あと2品' })).toBeDisabled()
+})
+
+test('saves quick taps in order and waits for all parts before offering handover', async () => {
+  const posts: unknown[] = []
+  let first: (response: Response) => void
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (String(input).endsWith('/board-served')) {
+      posts.push(JSON.parse(String(init?.body)))
+      if (posts.length === 1) return new Promise(resolve => { first = resolve })
+      if (posts.length === 2) return json(checks('included:前菜', 'main', 'oio_bread'))
+      return json(checks('included:前菜', 'main'))
+    }
+    return json({ categories: [], items: [], orders: [order({ status: 'ready', items: [pasta], ...checks('included:前菜') })] })
+  })
+  render(<OrderQueue kitchen />)
+  expect(await screen.findByRole('group', { name: 'ボロネーゼの提供チェック' })).toBeInTheDocument()
+  expect(screen.getByText('1/3 提供済み')).toBeInTheDocument()
+  expect(screen.getByText('備考: チーズ抜き')).toBeInTheDocument()
+  expect(screen.getAllByText('パン')).toHaveLength(1)
+  expect(screen.getByRole('checkbox', { name: 'ボロネーゼの前菜を出した' })).toBeChecked()
+  expect(screen.getByRole('button', { name: '未提供 あと2品' })).toBeDisabled()
+  const bread = screen.getByRole('checkbox', { name: 'ボロネーゼのパンを出した' })
+  fireEvent.click(screen.getByRole('checkbox', { name: 'ボロネーゼを出した' }))
+  expect(screen.getByText('2/3 提供済み')).toBeInTheDocument()
+  fireEvent.click(bread)
+  expect(bread).toBeChecked()
+  expect(screen.getByText('3/3 提供済み')).toBeInTheDocument()
+  await waitFor(() => expect(posts).toEqual([{ itemId: 'oi_pasta', partId: 'main', served: true }]))
+  expect(screen.queryByRole('button', { name: '「お渡し済み」にする' })).not.toBeInTheDocument()
+  first!(json(checks('included:前菜', 'main')))
+  expect(await screen.findByRole('button', { name: '「お渡し済み」にする' })).toBeEnabled()
+  expect(posts[1]).toEqual({ itemId: 'oi_pasta', partId: 'oio_bread', served: true })
+  fireEvent.click(bread)
+  expect(await screen.findByRole('button', { name: '未提供 あと1品' })).toBeDisabled()
+  expect(bread).not.toBeChecked()
+  expect(posts[2]).toEqual({ itemId: 'oi_pasta', partId: 'oio_bread', served: false })
+})
+
+test('undoes a failed check without losing another part or blocking a cooking step', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    if (String(input).endsWith('/board-served')) return json({ message: '保存に失敗しました' }, 500)
+    return json({ orders: [order({ status: 'preparing', items: [pasta], ...checks('main') })] })
+  })
+  render(<OrderQueue />)
+  const side = await screen.findByRole('checkbox', { name: 'ボロネーゼの前菜を出した' })
+  fireEvent.click(side)
+  expect(side).toBeChecked()
+  expect(await screen.findByRole('alert')).toHaveTextContent('保存に失敗しました')
+  expect(side).not.toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'ボロネーゼを出した' })).toBeChecked()
+  expect(screen.getByRole('button', { name: '「できあがり」にする' })).toBeEnabled()
+})
+
+test('refreshes a removed side after the server refuses a stale tap', async () => {
+  let changed = false
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    if (String(input).endsWith('/board-served')) {
+      changed = true
+      return json({ message: '提供する品が変更されました' }, 404)
+    }
+    const current = changed ? { servingParts: {}, servedItemIds: [] } : checks()
+    return json({ orders: [order({ status: 'ready', items: [pasta], ...current })] })
+  })
+  render(<OrderQueue />)
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'ボロネーゼの前菜を出した' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('提供する品が変更されました')
+  expect(await screen.findByRole('button', { name: 'ボロネーゼを出した' })).toBeEnabled()
+  expect(screen.queryByRole('checkbox', { name: 'ボロネーゼの前菜を出した' })).not.toBeInTheDocument()
+})
+
+test('a late set can be corrected and leaves the open queue after the last part', async () => {
+  const original = { ...pasta, itemId: 'oi_original', variantName: '大盛り' }
+  const oldParts = checks('main', 'included:前菜', 'oio_bread').servingParts.oi_pasta
+  const status = (...checked: string[]) => {
+    const late = checks(...checked)
+    return {
+      servingParts: { ...late.servingParts, oi_original: oldParts },
+      servedItemIds: ['oi_original', ...late.servedItemIds],
+    }
+  }
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    if (String(input).endsWith('/board-served')) return json(status('main', 'oio_bread', 'included:前菜'))
+    return json({ orders: [order({ status: 'picked_up', items: [original, pasta], ...status('main', 'oio_bread') })] })
+  })
+  render(<OrderQueue />)
+  expect(await screen.findByRole('checkbox', { name: 'ボロネーゼ（大盛り）の前菜を出した' })).toBeDisabled()
+  expect(screen.getByRole('checkbox', { name: 'ボロネーゼを出した' })).toBeEnabled()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'ボロネーゼの前菜を出した' }))
+  await waitFor(() => expect(screen.queryByRole('group', { name: 'ボロネーゼの提供チェック' })).not.toBeInTheDocument())
+})
+
+test('keeps modifiers visible and ignores a refresh started before a check was saved', async () => {
+  const item = { ...pasta, options: ['パン', 'チーズ多め'] }
+  const initial = order({ status: 'ready', items: [item], ...checks('main') })
+  let finishRefresh: (response: Response) => void
+  let reads = 0
+  let saved = false
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    if (String(input).endsWith('/board-served')) {
+      saved = true
+      return json(checks('main', 'oio_bread'))
+    }
+    if (String(input).includes('/v1/orders?') && ++reads === 2) return new Promise(resolve => { finishRefresh = resolve })
+    const other = order({ orderId: 'co_new', orderNumber: 'SK-new' })
+    return json({ orders: saved ? [{ ...initial, ...checks('main', 'oio_bread') }, other] : [initial] })
+  })
+  render(<OrderQueue />)
+  expect(await screen.findByText('チーズ多め')).toBeInTheDocument()
+  expect(screen.getAllByText('パン')).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: '最新にする' }))
+  await waitFor(() => expect(reads).toBe(2))
+  const bread = screen.getByRole('checkbox', { name: 'ボロネーゼのパンを出した' })
+  fireEvent.click(bread)
+  expect(await screen.findByRole('button', { name: '未提供 あと1品' })).toBeDisabled()
+  await act(async () => finishRefresh!(json({ orders: [initial] })))
+  expect(await screen.findByText('SK-new')).toBeInTheDocument()
+  expect(screen.getByText('2/3 提供済み')).toBeInTheDocument()
+  expect(screen.getByRole('checkbox', { name: 'ボロネーゼのパンを出した' })).toBeChecked()
+})
+
+test('a temporary read failure cannot mark an unseen set as a single dish', async () => {
+  let available = false
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ orders: [
+    order({ status: 'ready', items: [pasta], ...(available ? checks('main') : { servingUnavailable: true }) }),
+  ] }))
+  render(<OrderQueue />)
+  expect(await screen.findByRole('button', { name: 'ボロネーゼを出した' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '提供状況を確認中' })).toBeDisabled()
+  available = true
+  fireEvent.click(screen.getByRole('button', { name: '最新にする' }))
+  expect(await screen.findByRole('checkbox', { name: 'ボロネーゼを出した' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'ボロネーゼのパンを出した' })).toBeEnabled()
+})
+
+test('a completed set still waits for the standalone drink on the same order', async () => {
+  const drink = { itemId: 'oi_tea', productId: 'pd_tea', name: '紅茶', quantity: 1, amount: 300 }
+  const set = checks('main', 'included:前菜', 'oio_bread')
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    if (String(input).endsWith('/board-served')) return json({ ...set, servedItemIds: ['oi_pasta', 'oi_tea'] })
+    return json({ orders: [order({ status: 'ready', items: [pasta, drink], ...set })] })
+  })
+  render(<OrderQueue />)
+  expect(await screen.findByRole('button', { name: '未提供 あと1品' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: '紅茶を出した' }))
+  expect(await screen.findByRole('button', { name: '「お渡し済み」にする' })).toBeEnabled()
+})
+
+function boardSocket() {
+  setTokens({ accessToken: 'access', idToken: 'id', expiresAt: Date.now() + 3_600_000 })
+  selectStore({ id: 'tn_order_board', name: '本店' })
+  let notify: (data: string) => void
+  vi.stubGlobal('WebSocket', class {
+    onmessage?: (event: MessageEvent) => void
+    constructor() { notify = data => this.onmessage?.(new MessageEvent('message', { data })) }
+    close() {}
+  })
+  return async (data: string) => {
+    await waitFor(() => expect(notify).toBeDefined())
+    await act(async () => notify(data))
+  }
+}
+
+test('shows a QR order immediately but waits for its sides before enabling checks', async () => {
+  const notify = boardSocket()
+  const reads: ((response: Response) => void)[] = []
+  const card = order({ items: [pasta], servedItemIds: [] })
+  const created = JSON.stringify({ type: 'created', storeKey: '', order: card })
+  const writes: string[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input)
+    if (url.endsWith('/board/ticket-v2')) return json({ ticket: 'board-test', stores: {} })
+    if (url.endsWith('/v1/order-board')) return json({ revision: 1 })
+    if (url.includes('/v1/menu')) return json({ items: [], categories: [] })
+    if (url.endsWith('/board-served')) writes.push(url)
+    return new Promise(resolve => { reads.push(resolve) })
+  })
+  render(<OrderQueue kitchen />)
+  await waitFor(() => expect(reads).toHaveLength(1))
+  await notify(created)
+  expect(screen.getByText(card.orderNumber)).toBeInTheDocument()
+  const whole = screen.getByRole('button', { name: 'ボロネーゼを出した' })
+  expect(whole).toBeDisabled()
+  fireEvent.click(whole)
+  expect(writes).toEqual([])
+  await act(async () => reads.shift()!(json({ orders: [] })))
+  expect(screen.getByText(card.orderNumber)).toBeInTheDocument()
+  await waitFor(() => expect(reads).toHaveLength(1))
+  await act(async () => reads.shift()!(json({ orders: [{ ...card, ...checks('included:前菜') }] })))
+  const starter = () => screen.getByRole('checkbox', { name: 'ボロネーゼの前菜を出した' })
+  expect(starter()).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'ボロネーゼのパンを出した' })).toBeEnabled()
+  await notify(created)
+  expect(starter()).toBeChecked()
+  expect(screen.getAllByText(card.orderNumber)).toHaveLength(1)
+})
+
+test('loads the sides when a delayed QR card predates the order change cursor', async () => {
+  const notify = boardSocket()
+  const newer = order({ orderId: 'next', orderNumber: 'SK-newer', updatedAt: '2026-08-25T02:00:00Z' })
+  const card = order({ items: [pasta], updatedAt: '2026-08-25T01:00:00Z' })
+  let full = 0
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input)
+    if (url.endsWith('/board/ticket-v2')) return json({ ticket: 'board-test', stores: {} })
+    if (url.endsWith('/v1/order-board')) return json({ revision: 1 })
+    if (url.includes('updatedAfter')) return json({ orders: [] })
+    return json({ orders: ++full === 1 ? [newer] : [newer, { ...card, ...checks('oio_bread') }] })
+  })
+  render(<OrderQueue />)
+  expect(await screen.findByText('SK-newer')).toBeInTheDocument()
+  await notify(JSON.stringify({ type: 'created', storeKey: '', order: card }))
+  expect(await screen.findByRole('checkbox', { name: 'ボロネーゼのパンを出した' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'ボロネーゼの前菜を出した' })).not.toBeChecked()
+  expect(full).toBe(2)
+})
+
+test('keeps a remote starter when the saved bread response arrives after a live update', async () => {
+  const notify = boardSocket()
+  let finish: (response: Response) => void
+  let server = checks()
+  let revision = 1
+  let settings: ((response: Response) => void) | undefined
+  let editing = false
+  const hints: string[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input)
+    if (url.endsWith('/board/ticket-v2')) return json({ ticket: 'board-test', stores: {} })
+    if (url.endsWith('/board/changed')) {
+      hints.push('changed')
+      return new Response(null, { status: 204 })
+    }
+    if (url.endsWith('/v1/order-board')) {
+      if (editing) return new Promise(resolve => { settings = resolve })
+      return json({ revision })
+    }
+    if (url.endsWith('/board-served')) return new Promise(resolve => { finish = resolve })
+    const status = revision === 1 ? { servingParts: {} } : server
+    return json({ orders: [order({ status: 'ready', items: [pasta], updatedAt: '2026-08-25T01:00:00Z', ...status })] })
+  })
+  render(<OrderQueue />)
+  expect(await screen.findByRole('button', { name: 'ボロネーゼを出した' })).toBeEnabled()
+  await notify('ready')
+  expect(await screen.findByText('リアルタイム更新中')).toBeInTheDocument()
+  editing = true
+  await notify('settings')
+  await waitFor(() => expect(settings).toBeDefined())
+  editing = false
+  revision = 2
+  await act(async () => settings!(json({ revision })))
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'ボロネーゼのパンを出した' }))
+  await waitFor(() => expect(finish).toBeDefined())
+  server = checks('oio_bread', 'included:前菜')
+  await notify('changed')
+  expect(await screen.findByText('2/3 提供済み')).toBeInTheDocument()
+  await act(async () => finish(json(checks('oio_bread'))))
+  expect(hints).toEqual(['changed'])
+  expect(screen.getByRole('checkbox', { name: 'ボロネーゼのパンを出した' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'ボロネーゼの前菜を出した' })).toBeChecked()
+  expect(screen.getByRole('button', { name: '未提供 あと1品' })).toBeDisabled()
+})
+
+test('keeps a completed late set in all orders when the last save started in open orders', async () => {
+  let finish: (response: Response) => void
+  let server = checks('main', 'oio_bread')
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input)
+    if (url.endsWith('/board-served')) return new Promise(resolve => { finish = resolve })
+    if (url.endsWith('/v1/order-board')) return json({})
+    const late = order({ orderNumber: 'SK-current', status: 'picked_up', items: [pasta], ...server })
+    const earlier = order({ orderId: 'co_history', orderNumber: 'SK-history', status: 'picked_up' })
+    return json({ orders: url.includes('scope=all') ? [late, earlier] : [late] })
+  })
+  render(<OrderQueue />)
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'ボロネーゼの前菜を出した' }))
+  await waitFor(() => expect(finish).toBeDefined())
+  fireEvent.click(screen.getByRole('button', { name: 'すべて' }))
+  expect(await screen.findByText('SK-history')).toBeInTheDocument()
+  server = checks('main', 'oio_bread', 'included:前菜')
+  await act(async () => finish(json(server)))
+  expect(screen.getByText('SK-current')).toBeInTheDocument()
+  expect(screen.getByText('3/3 提供済み')).toBeInTheDocument()
+  expect(screen.getByRole('checkbox', { name: 'ボロネーゼの前菜を出した' })).toBeDisabled()
+})
+
+test('retries a failed refresh without serving twice or allowing an unconfirmed handover', async () => {
+  let readsFail = false
+  let finish: (response: Response) => void
+  let posts = 0
+  let server = checks('main', 'included:前菜')
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input)
+    if (url.endsWith('/v1/order-board')) return json({})
+    if (url.endsWith('/board-served')) {
+      posts++
+      return new Promise(resolve => { finish = resolve })
+    }
+    if (readsFail) return json({ message: '最新の注文を確認できません' }, 503)
+    return json({ orders: [order({ status: 'ready', items: [pasta], ...server })] })
+  })
+  render(<OrderQueue />)
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'ボロネーゼのパンを出した' }))
+  await waitFor(() => expect(finish).toBeDefined())
+  server = checks('main', 'included:前菜', 'oio_bread')
+  const refresh = screen.getByRole('button', { name: '最新にする' })
+  fireEvent.click(refresh)
+  const handover = await screen.findByRole('button', { name: '「お渡し済み」にする' })
+  expect(handover).toBeDisabled()
+  readsFail = true
+  await act(async () => finish(json(server)))
+  expect(await screen.findByRole('alert')).toHaveTextContent('最新の注文を確認できません')
+  expect(handover).toBeDisabled()
+  readsFail = false
+  fireEvent.click(refresh)
+  await waitFor(() => expect(handover).toBeEnabled())
+  expect(screen.getByText('3/3 提供済み')).toBeInTheDocument()
+  expect(posts).toBe(1)
 })

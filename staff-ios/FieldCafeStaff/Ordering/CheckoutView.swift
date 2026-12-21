@@ -51,7 +51,7 @@ struct CheckoutView: View {
                     PrimaryButton("注文を送信　\(yen(pad.payable))", working: pad.sending) {
                         Task {
                             if let order = await pad.submit(store: board.store, started: { dismiss() }) {
-                                board.accept(order)
+                                board.accept(order, awaitingPositions: true)
                                 await board.reload(forceTotals: true)
                             }
                         }

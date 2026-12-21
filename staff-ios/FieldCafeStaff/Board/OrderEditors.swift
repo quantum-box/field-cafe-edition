@@ -257,7 +257,7 @@ struct AmendView: View {
                 additions.details.table = table
                 let body = PlaceOrder(additions, store: counter.storeId?.nonBlank ?? order.storeId)
                 let next: Order = try await board.client.send("POST", "/v1/orders", body)
-                board.accept(next)
+                board.accept(next, awaitingPositions: true)
             } else if cancelling {
                 try await board.client.cancelUnpaidOrder(order.id, original: counter)
             } else {

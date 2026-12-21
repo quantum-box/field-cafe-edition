@@ -71,6 +71,7 @@ async fn start_field_stub() -> (SocketAddr, mpsc::UnboundedReceiver<SeenRequest>
         .route("/v1/storekit/carts/{cart_id}/clear", post(stub_clear_cart))
         .route("/v1/storekit/checkout_sessions", post(stub_checkout))
         .route("/v1/storekit/orders", get(stub_orders))
+        .route("/v1/storekit/orders/{id}/board-served", post(stub_serve))
         .route("/v1/storekit/orders/{id}/counter", get(stub_counter_get))
         .route("/v1/storekit/orders/{id}/amend", post(stub_counter_post))
         .route(
@@ -393,6 +394,30 @@ async fn stub_checkout(
         ),
         _ => (StatusCode::OK, Json(order_json("placed"))),
     }
+}
+
+fn serving_parts() -> Value {
+    json!({
+        "oi_added": [
+            {"id": "main", "name": "ボロネーゼ", "served": false},
+            {"id": "oio_bread", "name": "パン", "served": true}
+        ]
+    })
+}
+
+async fn stub_serve(
+    State(state): State<StubState>,
+    headers: HeaderMap,
+    Path(order_id): Path<String>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(
+        &state,
+        &headers,
+        &format!("/v1/storekit/orders/{order_id}/board-served"),
+        body,
+    );
+    Json(json!({ "servedItemIds": ["oi_1"], "servingParts": serving_parts() }))
 }
 
 async fn stub_orders(
@@ -1239,7 +1264,7 @@ async fn start_busy_field_stub(positions_ok: bool) -> SocketAddr {
                     } else {
                         StatusCode::INTERNAL_SERVER_ERROR
                     };
-                    (status, Json(json!({ "positions": {}, "served": served })))
+                    (status, Json(json!({ "positions": {}, "served": served, "servingParts": serving_parts() })))
                 },
             ),
         );
@@ -1267,6 +1292,8 @@ async fn an_old_order_with_an_added_item_comes_back_to_the_board() {
         let (status, body) = call(field, "GET", path, None).await;
         assert_eq!(status, 200, "{path}");
         assert_eq!(ids(&body), ["co_waiting", "co_added"], "{path}");
+        assert_eq!(body["orders"][0]["servingParts"], json!({}));
+        assert_eq!(body["orders"][1]["servingParts"], serving_parts());
         assert_eq!(
             body["orders"][1]["servedItemIds"],
             json!(["oi_1"]),
@@ -1279,6 +1306,45 @@ async fn an_old_order_with_an_added_item_comes_back_to_the_board() {
     let (status, body) = call(field, "GET", "/v1/orders?scope=today", None).await;
     assert_eq!(status, 200);
     assert_eq!(ids(&body), ["co_waiting"]);
+    assert_eq!(body["orders"][0]["servingUnavailable"], true);
+}
+
+#[tokio::test]
+async fn staff_checks_only_the_selected_part_with_the_callers_credentials() {
+    let (field, mut seen) = start_field_stub().await;
+    for request in [
+        json!({"itemId": "oi_added", "partId": "oio_bread", "served": true}),
+        json!({"itemId": "oi_added", "partId": "included:前菜", "served": false}),
+        json!({"itemId": "oi_1", "served": true}),
+    ] {
+        let (status, body) = call(
+            field,
+            "POST",
+            "/v1/orders/co_placed/board-served",
+            Some(request.clone()),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["servedItemIds"], json!(["oi_1"]));
+        assert_eq!(body["servingParts"], serving_parts());
+        let upstream = seen.recv().await.unwrap();
+        assert_eq!(upstream.path, "/v1/storekit/orders/co_placed/board-served");
+        assert_eq!(
+            upstream.authorization.as_deref(),
+            Some("Bearer staff-token")
+        );
+        assert_eq!(upstream.operator_id.as_deref(), Some(OPERATOR_ID));
+        assert_eq!(upstream.body, request);
+    }
+    let (status, _) = call(
+        field,
+        "POST",
+        "/v1/orders/co_placed/board-served",
+        Some(json!({"itemId": "oi_1", "partId": "", "served": true})),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(seen.try_recv().is_err());
 }
 
 #[tokio::test]

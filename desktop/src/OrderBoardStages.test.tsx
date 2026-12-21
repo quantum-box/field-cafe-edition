@@ -29,6 +29,7 @@ test('drops the confirm step, adds a cooking step and saves the stages', async (
   const [, request] = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
   const body = JSON.parse(String(request?.body))
   expect(body.expectedRevision).toBe(0)
+  expect(body).not.toHaveProperty('servingChecklists')
   expect(body.stages.map((stage: { label: string; status: string }) => `${stage.label}:${stage.status}`)).toEqual([
     '受付済み:placed', '準備中:preparing', '盛り付け:preparing', 'できあがり:ready', 'お渡し済み:picked_up',
   ])
@@ -75,4 +76,78 @@ test('makes a drink and a food group and assigns menu categories to them', async
     { id: 'group-1', label: 'ドリンク', categories: ['コーヒー', 'ソフトドリンク'] },
     { id: 'group-2', label: 'フード', categories: ['ケーキ'] },
   ])
+})
+
+test('registers and clears fixed sides using the storefront product, without changing groups', async () => {
+  const saves: Record<string, unknown>[] = []
+  const settings = { revision: 4, groups: [{ id: 'g', label: '食事', categories: [] }], servingChecklists: {} }
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (init?.method === 'PUT') {
+      const body = JSON.parse(String(init.body))
+      saves.push(body)
+      return json({ ...body, revision: 4 + saves.length })
+    }
+    if (String(input).endsWith('/v1/menu/items')) return json({ items: [
+      { id: 'prod_1', storefrontProductId: 'pd_pasta', name: 'ボロネーゼ' },
+    ] })
+    if (String(input).endsWith('/v1/menu')) return json({ categories: [], items: [] })
+    return json(settings)
+  })
+  render(<OrderBoardStages />)
+  const choice = await screen.findByRole('option', { name: 'ボロネーゼ' })
+  expect(choice).toHaveValue('pd_pasta')
+  fireEvent.change(screen.getByRole('combobox', { name: 'メニューを選ぶ' }), { target: { value: 'pd_pasta' } })
+  const save = screen.getByRole('button', { name: '保存する' })
+  expect(save).toBeDisabled()
+  fireEvent.change(screen.getByRole('textbox', { name: 'ボロネーゼに付く品 1' }), { target: { value: ' 前菜 ' } })
+  fireEvent.click(screen.getByRole('button', { name: 'ボロネーゼに品を足す' }))
+  const second = screen.getByRole('textbox', { name: 'ボロネーゼに付く品 2' })
+  fireEvent.change(second, { target: { value: '前菜' } })
+  expect(save).toBeDisabled()
+  fireEvent.change(second, { target: { value: 'パン' } })
+  fireEvent.keyDown(second, { key: 'Enter' })
+  expect(saves).toHaveLength(0)
+  fireEvent.click(save)
+  expect(await screen.findByRole('status')).toHaveTextContent('保存しました')
+  expect(saves[0]).toMatchObject({ expectedRevision: 4, groups: settings.groups, servingChecklists: { pd_pasta: { includedItems: ['前菜', 'パン'], checkOptions: false } } })
+
+  fireEvent.click(screen.getByRole('button', { name: 'ボロネーゼに付く品 2 を消す' }))
+  fireEvent.click(screen.getByRole('button', { name: 'ボロネーゼに付く品 1 を消す' }))
+  fireEvent.click(save)
+  expect(await screen.findByRole('status')).toHaveTextContent('保存しました')
+  expect(saves[1]).toMatchObject({ expectedRevision: 5, servingChecklists: {} })
+})
+
+test('can check just the options a customer selected without requiring any fixed sides', async () => {
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (init?.method === 'PUT') return json({ ...JSON.parse(String(init.body)), revision: 1 })
+    if (String(input).endsWith('/v1/menu/items')) return json({ items: [] })
+    if (String(input).endsWith('/v1/menu')) return json({ categories: [], items: [{ id: 'pd_set', name: 'ランチ' }] })
+    return json({ servingChecklists: {} })
+  })
+  render(<OrderBoardStages />)
+  await screen.findByRole('option', { name: 'ランチ' })
+  fireEvent.change(screen.getByRole('combobox', { name: 'メニューを選ぶ' }), { target: { value: 'pd_set' } })
+  fireEvent.click(screen.getByRole('checkbox', { name: /オプション/ }))
+  fireEvent.click(screen.getByRole('button', { name: '保存する' }))
+  expect(await screen.findByRole('status')).toHaveTextContent('保存しました')
+  const [, request] = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+  expect(JSON.parse(String(request?.body)).servingChecklists).toEqual({ pd_set: { includedItems: [], checkOptions: true } })
+  expect(screen.getByRole('checkbox', { name: /オプション/ })).toBeChecked()
+})
+
+test('keeps registered sides when the menu cannot be loaded', async () => {
+  const servingChecklists = { pd_pasta: { includedItems: ['前菜', 'パン'], checkOptions: false } }
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (init?.method === 'PUT') return json({ ...JSON.parse(String(init.body)), revision: 2 })
+    if (String(url).includes('/v1/menu')) return json({}, 503)
+    return json({ revision: 1, servingChecklists })
+  })
+  render(<OrderBoardStages />)
+  expect(await screen.findByRole('alert')).toHaveTextContent('メニューを読み込めませんでした')
+  expect(screen.queryByRole('combobox', { name: 'メニューを選ぶ' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '保存する' }))
+  expect(await screen.findByRole('status')).toHaveTextContent('保存しました')
+  const [, request] = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+  expect(JSON.parse(String(request?.body)).servingChecklists).toEqual(servingChecklists)
 })

@@ -21,10 +21,17 @@ export interface ItemGroup {
   categories: string[]
 }
 
+export interface ServingChecklistSettings {
+  includedItems: string[]
+  checkOptions: boolean
+}
+
 export interface BoardSettings {
   stages: BoardStage[]
   /** 空なら品目を分けずに出す。 */
   groups: ItemGroup[]
+  /** 追加のチェックを使う商品だけが入る。旧版からは返らない。 */
+  servingChecklists?: Record<string, ServingChecklistSettings>
   revision: number
 }
 
@@ -64,7 +71,14 @@ export function boardSettingsFrom(body: unknown): BoardSettings {
         return [{ id, label, categories: categories.filter((name): name is string => typeof name === 'string') }]
       })
     : []
+  const checklists = source.servingChecklists
+  const servingChecklists = checklists && typeof checklists === 'object' && !Array.isArray(checklists)
+    && Object.values(checklists).every(setting => setting && typeof setting.checkOptions === 'boolean'
+      && Array.isArray(setting.includedItems) && setting.includedItems.every((name: unknown) => typeof name === 'string'))
+    ? checklists as BoardSettings['servingChecklists']
+    : undefined
   return {
+    ...(servingChecklists && { servingChecklists }),
     stages: stages.length >= 2 ? stages : DEFAULT_BOARD_STAGES,
     groups,
     revision: typeof source.revision === 'number' ? source.revision : 0,
