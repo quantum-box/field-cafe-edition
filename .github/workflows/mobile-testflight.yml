@@ -40,15 +40,19 @@ jobs:
           persist-credentials: false
 
       # 起動・ビルド・テストを分け、遅いときや止まったときにどこかが分かるようにする。
+      # xcode-27 runner の iOS 27.0 シミュレータは固まることがあるので 27.2 を選ぶ
+      # （actions/runner-images#15553）。
       - name: Boot iPhone simulator
         timeout-minutes: 15
         run: |
           xcodebuild -version
           device=$(xcrun simctl list devices available -j | jq -er '
-            [.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[]
-             | select(.name | startswith("iPhone"))]
+            [.devices | to_entries | sort_by(.key | endswith("iOS-27-2") | not)[]
+             | select(.key | contains(".iOS-")) | .value[] | select(.name | startswith("iPhone"))]
             | (map(select(.name == "iPhone 17e"))[0] // map(select(.name == "iPhone 17"))[0] // .[0]).udid')
           echo "DEVICE=$device" >> "$GITHUB_ENV"
+          xcrun simctl list devices available -j | jq -r --arg id "$device" \
+            '.devices | to_entries[] | .key as $os | .value[] | select(.udid == $id) | "\(.name) \($os)"'
           xcrun simctl bootstatus "$device" -b
 
       - name: Build tests
