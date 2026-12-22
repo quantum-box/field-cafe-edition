@@ -13,6 +13,14 @@ version=$(plutil -extract CFBundleShortVersionString raw "$info")
   exit 1
 }
 
+# App Store Connect rejects builds made with an SDK older than iOS 27 from April 2027.
+sdk=$(plutil -extract DTSDKName raw "$info")
+echo "DTSDKName = $sdk"
+[[ "$sdk" =~ ^iphoneos(2[7-9]|[3-9][0-9])\. ]] || {
+  echo "::error::Build the staff app with the iOS 27 SDK or later (got $sdk)"
+  exit 1
+}
+
 signing=$(mktemp -d "$RUNNER_TEMP/staff-sign.XXXXXXXX")
 trap 'rm -rf "$signing"' EXIT
 credentials="$signing/key.json"

@@ -4,7 +4,7 @@ iPhone と iPad の店頭用アプリです。注文入力・注文ボード・�
 
 ## 開発とテスト
 
-Xcode 26 以降で `FieldCafeStaff.xcodeproj` を開き、`FieldCafeStaff` スキームを選びます。iOS 15 以降が対象です。外部パッケージのインストールは不要です。注文入力の検索にはデスクトップ版の `desktop/src/kanjiReadings.json` を同梱します。
+Xcode 27 以降で `FieldCafeStaff.xcodeproj` を開き、`FieldCafeStaff` スキームを選びます。iOS 15 以降が対象です。外部パッケージのインストールは不要です。注文入力の検索にはデスクトップ版の `desktop/src/kanjiReadings.json` を同梱します。
 
 テストは iOS 17 以降のシミュレータで実行します。実際の店舗には接続しません。通常の起動では本番 API を使います。「デモで試す」は公開デモのデータを使うため、個人情報は入力しないでください。
 
