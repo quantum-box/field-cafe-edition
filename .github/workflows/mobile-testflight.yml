@@ -33,23 +33,37 @@ jobs:
   staff:
     name: SwiftUI Staff
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
-      - name: Test on iPhone
+      # 起動・ビルド・テストを分け、遅いときや止まったときにどこかが分かるようにする。
+      - name: Boot iPhone simulator
+        timeout-minutes: 15
         run: |
           xcodebuild -version
           device=$(xcrun simctl list devices available -j | jq -er '
             [.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[]
              | select(.name | startswith("iPhone"))]
             | (map(select(.name == "iPhone 17e"))[0] // map(select(.name == "iPhone 17"))[0] // .[0]).udid')
+          echo "DEVICE=$device" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$device" -b
+
+      - name: Build tests
+        timeout-minutes: 25
+        run: |
+          xcodebuild build-for-testing -quiet -project FieldCafeStaff.xcodeproj -scheme FieldCafeStaff \
+            -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/dd"
+
+      - name: Test on iPhone
+        timeout-minutes: 40
+        run: |
           # 失敗した操作とアサーションを残すため、テストは通常のログ出力で実行する。
-          xcodebuild test -project FieldCafeStaff.xcodeproj -scheme FieldCafeStaff \
-            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+          xcodebuild test-without-building -project FieldCafeStaff.xcodeproj -scheme FieldCafeStaff \
+            -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/dd" \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 600 \
             -resultBundlePath "$RUNNER_TEMP/StaffTests.xcresult"
 
       - name: Archive SwiftUI app
