@@ -22,6 +22,17 @@ final class StaffUITests: XCTestCase {
         target.tap()
     }
 
+    // 遅い CI では、タップの直後はまだ入力欄にフォーカスが無いことがある。当たるまで待ってから入力する。
+    @MainActor
+    private func focus(_ field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        tap(field, file: file, line: line)
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: field)], timeout: 5) == .completed { return }
+        field.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: field)], timeout: 10),
+                       .completed, "入力欄にフォーカスが当たりません", file: file, line: line)
+    }
+
     @MainActor
     private func button(_ app: XCUIApplication, starting text: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
@@ -104,7 +115,7 @@ final class StaffUITests: XCTestCase {
         let app = submitOrder()
         tap(app.buttons["値引き"])
         let amount = app.textFields["値引き額"]
-        tap(amount)
+        focus(amount)
         if UIDevice.current.userInterfaceIdiom == .pad {
             // XCUI switches keyboards while typing. Finish editing before tapping a button on the moving sheet.
             amount.typeText("50\n")
