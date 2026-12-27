@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS wfp_canary_probe (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
