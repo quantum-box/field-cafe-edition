@@ -48,7 +48,9 @@ test('flags a published item Field has not projected yet, and only that', async 
 })
 
 test('adds a menu item through the API and lists it', async () => {
-  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [] }))
+  const fetchMock = mockApi([[/\/v1\/menu\/items$/, (_url, init) => init?.method === 'POST'
+    ? json(item({ id: 'prod_new', name: '本日のコーヒー', price: 480, orderable: false }), 201)
+    : json({ items: [] })]])
   render(<MenuAdmin />)
   await screen.findByText('登録されたメニューがありません。')
   fireEvent.click(screen.getByRole('button', { name: '＋ メニューを追加' }))
@@ -57,13 +59,10 @@ test('adds a menu item through the API and lists it', async () => {
   fireEvent.change(screen.getByLabelText(/価格/), { target: { value: '480' } })
   fireEvent.change(screen.getByLabelText(/カテゴリ/), { target: { value: 'ドリンク' } })
 
-  fetchMock.mockResolvedValueOnce(
-    json(item({ id: 'prod_new', name: '本日のコーヒー', price: 480, orderable: false }), 201),
-  )
   fireEvent.click(screen.getByRole('button', { name: 'メニューに追加する' }))
 
   expect(await screen.findByText('本日のコーヒー')).toBeInTheDocument()
-  const [, request] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
+  const [, request] = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST') ?? []
   const body = JSON.parse(String(request?.body))
   expect(body).toMatchObject({
     name: '本日のコーヒー',
@@ -152,6 +151,7 @@ test('preserves ERP IDs and metadata when editing a choice', async () => {
 
 test('does not allow choice edits when the ERP response is invalid', async () => {
   mockApi([
+    [/\/v1\/order-board$/, () => json({})],
     [/\/v1\/menu\/items\/prod_latte\/selections$/, () => json({ optionGroups: [] })],
     [/\/v1\/menu\/items$/, () => json({ items: [item()] })],
   ])
@@ -201,7 +201,10 @@ test('takes an item off the menu without deleting it', async () => {
 })
 
 test('refuses to save a nameless item before calling the API', async () => {
-  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [] }))
+  const fetchMock = mockApi([
+    [/\/v1\/order-board$/, () => json({})],
+    [/\/v1\/menu\/items$/, () => json({ items: [] })],
+  ])
   render(<MenuAdmin />)
   await screen.findByText('登録されたメニューがありません。')
   fireEvent.click(screen.getByRole('button', { name: '＋ メニューを追加' }))
@@ -209,7 +212,7 @@ test('refuses to save a nameless item before calling the API', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'メニューに追加する' }))
 
   expect(await screen.findByRole('alert')).toHaveTextContent('メニュー名を入力してください。')
-  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+  expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
 })
 
 test('lets the price be cleared and asks for it before saving', async () => {
@@ -318,7 +321,10 @@ test('saves the sale period as Japan-time days and clears it when emptied', asyn
 })
 
 test('refuses a sale period that ends before it starts', async () => {
-  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json({ items: [] }))
+  const fetchMock = mockApi([
+    [/\/v1\/order-board$/, () => json({})],
+    [/\/v1\/menu\/items$/, () => json({ items: [] })],
+  ])
   render(<MenuAdmin />)
   await screen.findByText('登録されたメニューがありません。')
   fireEvent.click(screen.getByRole('button', { name: '＋ メニューを追加' }))
@@ -326,11 +332,10 @@ test('refuses a sale period that ends before it starts', async () => {
   fireEvent.change(screen.getByLabelText(/価格/), { target: { value: '620' } })
   fireEvent.change(screen.getByLabelText('販売開始日'), { target: { value: '2026-12-10' } })
   fireEvent.change(screen.getByLabelText('販売終了日（この日まで）'), { target: { value: '2026-12-01' } })
-  const calls = fetchMock.mock.calls.length
   fireEvent.click(screen.getByRole('button', { name: 'メニューに追加する' }))
 
   expect(await screen.findByRole('alert')).toHaveTextContent('販売終了日は販売開始日以降')
-  expect(fetchMock.mock.calls.length).toBe(calls)
+  expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
 })
 
 test('adds a flavour and stops a removed one', async () => {
@@ -357,4 +362,72 @@ test('adds a flavour and stops a removed one', async () => {
     { name: 'キウイ', price: 550, status: 'ACTIVE' },
     { id: 'var_blue', code: 'VAR-blue', name: 'ブルーベリー', price: 500, status: 'ARCHIVED' },
   ])
+})
+
+function servingApi(menu: Record<string, unknown>[], failFirst = false) {
+  let failed = !failFirst
+  const board = {
+    stages: [{ id: 'placed', label: '受付済み', status: 'placed' }, { id: 'done', label: 'お渡し', status: 'picked_up' }],
+    groups: [{ id: 'g', label: 'フード', categories: ['お食事'] }],
+    servingChecklists: { pd_other: { includedItems: ['スープ'], checkOptions: false } }, revision: 7,
+  }
+  return mockApi([
+    [/\/v1\/order-board$/, (_url, init) => {
+      if (init?.method === 'PUT' && !failed) { failed = true; return json({ message: '混み合っています。' }, 503) }
+      return json(board)
+    }],
+    [/\/(variants|selections)$/, () => json([])],
+    [/\/v1\/menu\/items\/prod_latte$/, () => json(item())],
+    [/\/v1\/menu\/items$/, (_url, init) => init?.method === 'POST' ? json(item(), 201) : json({ items: menu })],
+  ])
+}
+const sent = (mock: ReturnType<typeof servingApi>, method: string) =>
+  mock.mock.calls.filter(([, init]) => init?.method === method)
+
+test('いつも付く品を足しても、ほかのメニューと段階の設定は残す', async () => {
+  window.history.replaceState(null, '', '/menu/prod_latte/edit')
+  const api = servingApi([item()])
+  render(<MenuAdmin />)
+  fireEvent.click(await screen.findByRole('button', { name: 'カフェラテに品を足す' }))
+  fireEvent.change(screen.getByLabelText('カフェラテに付く品 1'), { target: { value: ' パン ' } })
+  fireEvent.click(screen.getByRole('button', { name: '変更を保存する' }))
+  await waitFor(() => expect(sent(api, 'PUT')).toHaveLength(1))
+  const body = JSON.parse(String(sent(api, 'PUT')[0][1]?.body))
+  expect(body).toMatchObject({ expectedRevision: 7, groups: [{ label: 'フード' }], stages: [{ id: 'placed' }, { id: 'done' }] })
+  expect(body.servingChecklists).toEqual({
+    pd_other: { includedItems: ['スープ'], checkOptions: false },
+    pd_latte: { includedItems: ['パン'], checkOptions: false },
+  })
+})
+
+test('いつも付く品だけ保存に失敗したら、新しいメニューは二度送らない', async () => {
+  window.history.replaceState(null, '', '/menu/new')
+  const api = servingApi([], true)
+  render(<MenuAdmin />)
+  await screen.findByRole('button', { name: 'メニューに品を足す' })
+  fireEvent.change(screen.getByLabelText(/メニュー名/), { target: { value: 'カフェラテ' } })
+  fireEvent.change(screen.getByLabelText(/価格 必須/), { target: { value: '560' } })
+  fireEvent.click(await screen.findByRole('button', { name: 'カフェラテに品を足す' }))
+  fireEvent.click(screen.getByRole('button', { name: 'メニューに追加する' }))
+  expect(await screen.findByText('いつも付く品の名前を入力してください。')).toBeInTheDocument()
+  expect(sent(api, 'POST')).toHaveLength(0)
+  fireEvent.change(screen.getByLabelText('カフェラテに付く品 1'), { target: { value: 'パン' } })
+  fireEvent.click(screen.getByRole('button', { name: 'メニューに追加する' }))
+  expect(await screen.findByText(/メニューは保存しましたが、いつも付く品を保存できませんでした/)).toBeInTheDocument()
+  expect(screen.queryByLabelText(/メニュー名/)).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'いつも付く品を保存する' }))
+  await waitFor(() => expect(window.location.pathname).toBe('/menu'))
+  expect(sent(api, 'POST')).toHaveLength(1)
+  expect(sent(api, 'PUT')).toHaveLength(2)
+})
+
+test('変えていなければ提供チェックは送らず、未公開のメニューでは公開を案内する', async () => {
+  window.history.replaceState(null, '', '/menu/prod_latte/edit')
+  const api = servingApi([item({ published: false, orderable: false, storefrontProductId: null })])
+  render(<MenuAdmin />)
+  expect(await screen.findByText('「メニューに公開する」をオンにすると登録できます。')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '変更を保存する' }))
+  await waitFor(() => expect(sent(api, 'PATCH')).toHaveLength(1))
+  await waitFor(() => expect(window.location.pathname).toBe('/menu'))
+  expect(sent(api, 'PUT')).toHaveLength(0)
 })

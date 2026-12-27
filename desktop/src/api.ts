@@ -1,6 +1,6 @@
 import { signalBoard } from './boardEvents'
 import { accessToken, currentStore, signOut, type Store } from './auth/session'
-import { boardSettingsFrom, type BoardSettings, type BoardStage, type ItemGroup } from './boardStages'
+import { boardSettingsFrom, type BoardSettings, type ServingChecklistSettings, type BoardStage, type ItemGroup } from './boardStages'
 
 export interface HealthResponse {
   status: string
@@ -886,6 +886,16 @@ export function fetchOrderBoard(signal?: AbortSignal): Promise<BoardSettings> {
 
 export function saveOrderBoard(stages: BoardStage[], expectedRevision: number, groups?: ItemGroup[], servingChecklists?: BoardSettings['servingChecklists']): Promise<BoardSettings> {
   return request<unknown>('/v1/order-board', { method: 'PUT', body: JSON.stringify({ stages, groups, servingChecklists, expectedRevision }) }).then(boardSettingsFrom)
+}
+
+/** 1 つのメニューの提供チェックだけを変える。直前の設定を読み、ほかのメニューや段階は残す。 */
+export async function saveServingChecklist(productId: string, setting: ServingChecklistSettings): Promise<void> {
+  const latest = await fetchOrderBoard()
+  if (!latest.servingChecklists) throw new Error('提供チェックの設定を読み取れませんでした。')
+  const lists = { ...latest.servingChecklists }
+  if (setting.includedItems.length || setting.checkOptions) lists[productId] = setting
+  else delete lists[productId]
+  await saveOrderBoard(latest.stages, latest.revision, latest.groups, lists)
 }
 
 /**

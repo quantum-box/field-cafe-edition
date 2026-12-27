@@ -1,5 +1,7 @@
 import { ChoiceSelect } from './ChoiceSelect'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import type { ServingChecklistSettings } from './boardStages'
+import { checklistProblem, IncludedItemsFields } from './IncludedItemsEditor'
 import MenuPhotoImport from './MenuPhotoImport'
 import OrderAppearanceSettings from './OrderAppearanceSettings'
 import MenuProductPhoto from './MenuProductPhoto'
@@ -14,6 +16,8 @@ import {
   fetchMenuItemSelections,
   fetchMenuItemVariants,
   fetchMenuItems,
+  fetchOrderBoard,
+  saveServingChecklist,
   updateMenuItem,
   type MenuItem,
   type MenuItemInput,
@@ -68,6 +72,12 @@ const NEW_GROUP: OptionGroupInput = {
   options: [{ name: '', priceDelta: 0 }],
 }
 
+const EMPTY_SERVING: ServingChecklistSettings = { includedItems: [], checkOptions: false }
+
+/** 注文の明細に載る商品の ID。一度も公開も販売もしていないメニューにはまだ無い。 */
+const servingProductId = (item?: MenuItem | null) =>
+  item ? item.storefrontProductId || (item.id.startsWith('prod_') ? null : item.id) : null
+
 const TEMPERATURE_GROUP_NAME = '温度'
 
 /** Keep ERP IDs and fields that the editor does not change. */
@@ -108,6 +118,12 @@ export default function MenuAdmin() {
   // 読み込みに失敗したら null のまま、種類は送らない（Field の種類はそのまま残る）。
   const [savedVariants, setSavedVariants] = useState<DraftVariant[] | null>(null)
   const [savedPrice, setSavedPrice] = useState<number | null>(null)
+  // 読み込めていないときと、提供チェックの無い古い Field では null。欄を出さず、保存でも送らない。
+  const [savedServing, setSavedServing] = useState<ServingChecklistSettings | null>(null)
+  const [serving, setServing] = useState(EMPTY_SERVING)
+  const [servingFailed, setServingFailed] = useState(false)
+  // メニューは保存できて、提供チェックだけ残っている。もう一度送ると新しいメニューが二重になる。
+  const [savedItem, setSavedItem] = useState<MenuItem | null>(null)
   const editingRequest = useRef(0)
   const [query, setQuery] = useState('')
   const [activeCategory, setActiveCategory] = useState<string | null>(null)
@@ -235,6 +251,13 @@ export default function MenuAdmin() {
       setError('販売終了日は販売開始日以降の日付にしてください。')
       return
     }
+    const checklist = { ...serving, includedItems: serving.includedItems.map((name) => name.trim()) }
+    const savesServing = savedServing !== null && canSetServing && JSON.stringify(checklist) !== JSON.stringify(savedServing)
+    const servingProblem = savesServing ? checklistProblem({ menu: checklist }) : null
+    if (servingProblem) {
+      setError(servingProblem)
+      return
+    }
     setSaving(true)
     setError(null)
     const input: MenuItemInput = {
@@ -250,14 +273,28 @@ export default function MenuAdmin() {
       saleEndsAt: saleEndsAtFromDate(draft.saleEndDate),
     }
     try {
-      const saved = editingId
-        ? await updateMenuItem(editingId, input)
-        : await createMenuItem(input)
-      setItems((current) =>
-        editingId
-          ? current.map((item) => (item.id === saved.id ? saved : item))
-          : [...current, saved],
-      )
+      let saved = savedItem
+      if (!saved) {
+        const item = editingId
+          ? await updateMenuItem(editingId, input)
+          : await createMenuItem(input)
+        saved = item
+        setItems((current) =>
+          editingId
+            ? current.map((entry) => (entry.id === item.id ? item : entry))
+            : [...current, item],
+        )
+      }
+      if (savesServing) {
+        try {
+          const productId = servingProductId(saved)
+          if (!productId) throw new Error('メニューを開き直して登録してください。')
+          await saveServingChecklist(productId, checklist)
+        } catch (caught) {
+          setSavedItem(saved)
+          throw new Error(`メニューは保存しましたが、いつも付く品を保存できませんでした。${caught instanceof Error ? caught.message : ''}`)
+        }
+      }
       setDraft(EMPTY_DRAFT)
       setEditingId(null)
       navigatePath(menuPath)
@@ -268,8 +305,22 @@ export default function MenuAdmin() {
     }
   }
 
+  const loadServing = async (item: MenuItem | null, requestId: number) => {
+    setServingFailed(false)
+    try {
+      const { servingChecklists } = await fetchOrderBoard()
+      if (requestId !== editingRequest.current || !servingChecklists) return
+      const setting = servingChecklists[servingProductId(item) ?? ''] ?? EMPTY_SERVING
+      setSavedServing(setting)
+      setServing(setting)
+    } catch {
+      if (requestId === editingRequest.current) setServingFailed(true)
+    }
+  }
+
   const edit = async (item: MenuItem) => {
     const requestId = ++editingRequest.current
+    void loadServing(item, requestId)
     setChoicesFailed(false)
     setEditingId(item.id)
     setDraft({
@@ -319,6 +370,11 @@ export default function MenuAdmin() {
     setDraft({ ...EMPTY_DRAFT, category: isNew ? new URLSearchParams(window.location.search).get('category') ?? '' : '' })
     setLoadingChoices(false)
     setChoicesFailed(false)
+    setSavedServing(null)
+    setServing(EMPTY_SERVING)
+    setServingFailed(false)
+    setSavedItem(null)
+    if (isNew && loaded) void loadServing(null, editingRequest.current)
     if (!routeItemId || !loaded) setError(null)
     if (routeItemId && loaded) {
       const item = items.find((entry) => encodeURIComponent(entry.id) === routeItemId)
@@ -328,6 +384,9 @@ export default function MenuAdmin() {
     return () => { editingRequest.current++ }
     // Initialize on navigation and initial load, preserving the draft during item updates.
   }, [pathname, loaded])
+
+  const editingItem = items.find((entry) => entry.id === editingId)
+  const canSetServing = draft.published || servingProductId(savedItem ?? editingItem) !== null
 
   const togglePublished = async (item: MenuItem) => {
     setError(null)
@@ -440,7 +499,7 @@ export default function MenuAdmin() {
       {showForm && (
       <form className="menu-form" onSubmit={save} noValidate ref={formRef}>
         <h2>{editingId ? 'メニューを編集' : 'メニューを追加'}</h2>
-        <div className="field-grid">
+        {!savedItem && <div className="field-grid">
           <label className="field">
             <span>
               メニュー名 <b>必須</b>
@@ -503,7 +562,32 @@ export default function MenuAdmin() {
             />
             <span>メニューに公開する</span>
           </label>
-        </div>
+        </div>}
+
+        {(savedServing || servingFailed) && (
+          <fieldset className="option-editor">
+            <legend>
+              いつも付く品 <em>任意</em>
+            </legend>
+            <p className="option-editor-hint">
+              前菜やパンなど、いつも一緒に出す品です。注文ボードの提供チェックで、本体と一緒に一つずつチェックできます。注文金額や在庫は変わりません。
+            </p>
+            {servingFailed ? (
+              <p role="alert">
+                いつも付く品を読み込めませんでした。{' '}
+                <button type="button" className="retry-api"
+                  onClick={() => void loadServing(editingItem ?? null, editingRequest.current)}>もう一度読み込む</button>
+              </p>
+            ) : canSetServing ? (
+              <div>
+                <IncludedItemsFields product={draft.name.trim() || 'メニュー'} setting={serving}
+                  onChange={(next) => { setServing(next); setError(null) }} />
+              </div>
+            ) : <p className="option-editor-hint">「メニューに公開する」をオンにすると登録できます。</p>}
+          </fieldset>
+        )}
+
+        {!savedItem && <>
 
         <fieldset className="option-editor sale-period-editor">
           <legend>
@@ -723,6 +807,7 @@ export default function MenuAdmin() {
             HOT / ICE を追加
           </button>
         </fieldset>
+        </>}
 
         {error && (
           <p className="step-error" role="alert">
@@ -749,7 +834,7 @@ export default function MenuAdmin() {
             )}
           </span>
           <button type="submit" className="primary-button" disabled={saving || uploadingPhoto || loadingChoices}>
-            {saving ? '保存中…' : editingId ? '変更を保存する' : 'メニューに追加する'}
+            {saving ? '保存中…' : savedItem ? 'いつも付く品を保存する' : editingId ? '変更を保存する' : 'メニューに追加する'}
           </button>
         </footer>
       </form>
