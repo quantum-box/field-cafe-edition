@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import OrderQueue from './OrderQueue'
+import MenuAdmin from './MenuAdmin'
 import OrderBoardStages from './OrderBoardStages'
 import type { Order } from './api'
 import { DEFAULT_BOARD_STAGES, type BoardSettings } from './boardStages'
@@ -40,7 +41,11 @@ function serveExample() {
     const path = url.pathname
     if (path.includes('/api/order-staff/board/')) return new Response(null, { status: 204 })
     if (path.endsWith('/v1/menu')) return Response.json(menu)
-    if (path.endsWith('/v1/menu/items')) return Response.json({ items: [] })
+    if (path.endsWith('/v1/menu/items')) return Response.json({ items: [{
+      id: 'prod_pasta', name: 'ボロネーゼ', description: null, price: 1280, category: 'お食事',
+      published: true, orderable: true, storefrontProductId: 'pd_pasta',
+    }] })
+    if (path.endsWith('/variants') || path.endsWith('/selections')) return Response.json([])
     if (path.endsWith('/v1/order-stores')) return Response.json([])
     if (path.endsWith('/v1/order-board')) {
       if (init?.method === 'PUT') settings = { ...JSON.parse(String(init.body)), revision: settings.revision + 1 }
@@ -92,4 +97,14 @@ export const Counter: Story = { name: '注文状況' }
 export const IncludedItems: Story = {
   name: 'いつも付く品の設定',
   render: () => <OrderBoardStages />,
+}
+
+export const MenuEditing: Story = {
+  name: 'メニュー編集でいつも付く品を登録',
+  render: () => <MenuAdmin />,
+  beforeEach: () => {
+    const url = window.location.href
+    window.history.replaceState(null, '', '/menu/prod_pasta/edit')
+    return () => window.history.replaceState(null, '', url)
+  },
 }
