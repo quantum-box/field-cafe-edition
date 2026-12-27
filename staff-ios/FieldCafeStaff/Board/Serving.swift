@@ -19,6 +19,15 @@ struct ServingChecklist: Codable, Equatable {
     }
 }
 
+extension BoardSettings {
+    /// Replace one menu's checklist and leave every other menu as it is. An empty checklist removes it.
+    mutating func setServing(_ checklist: ServingChecklist, for id: String) throws {
+        var lists = servingChecklists ?? [:]
+        lists[id] = checklist == ServingChecklist() ? nil : try checklist.validated()
+        servingChecklists = lists
+    }
+}
+
 struct ServingPart: Identifiable, Codable, Equatable {
     let id: String
     let name: String

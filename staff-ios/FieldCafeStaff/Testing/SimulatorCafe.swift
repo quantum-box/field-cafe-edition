@@ -44,6 +44,9 @@ private final class CoffeeShop: @unchecked Sendable {
     private var discount = 0
     private var quantity = 1
     private var failedVariantLoad = false
+    private var failedServingSave = false
+    // A second PATCH fails, so a retry that sends the menu again is caught.
+    private var savedPasta = false
 
     private let pasta = ProcessInfo.processInfo.arguments.contains("--serving-checklist")
     private var board = BoardSettings.defaults
@@ -190,9 +193,17 @@ private final class CoffeeShop: @unchecked Sendable {
         case "/v1/menu/items/tea/selections":
             return #"[{"id":"temp","name":"温度","selectionType":"single","minSelect":1,"maxSelect":1,"options":[{"name":"HOT","priceDelta":0},{"name":"ICE","priceDelta":0}]}]"#
         case "/v1/menu/recommendations", "/v1/menu/option-presets": return #"{"items":[]}"#
-        case "/v1/menu/items/latte/variants", "/v1/menu/items/latte/selections": return "[]"
+        case "/v1/menu/items/latte/variants", "/v1/menu/items/latte/selections",
+             "/v1/menu/items/pd_pasta/variants", "/v1/menu/items/pd_pasta/selections": return "[]"
+        case "/v1/menu/items/pd_pasta" where request.httpMethod == "PATCH" && !savedPasta:
+            savedPasta = true
+            return #"{"id":"pd_pasta","name":"ボロネーゼ","price":1280,"category":"食事","published":true,"orderable":true}"#
         case "/v1/order-board":
             if request.httpMethod == "PUT" {
+                if arguments.contains("--fail-serving-save") && !failedServingSave {
+                    failedServingSave = true
+                    return nil
+                }
                 guard let update = decode(BoardSettings.Update.self, from: request),
                       update.expectedRevision == board.revision else { return nil }
                 board.stages = update.stages

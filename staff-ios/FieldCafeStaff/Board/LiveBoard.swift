@@ -156,6 +156,13 @@ final class LiveBoard: ObservableObject {
         client.session.cache.write(result, key: "settings", for: client.tenant)
     }
 
+    /// Read the latest settings first so another device's menus and stages are not overwritten.
+    func saveServing(_ checklist: ServingChecklist, for id: String) async throws {
+        var latest: BoardSettings = try await client.get("/v1/order-board")
+        try latest.setServing(checklist, for: id)
+        applySettings(try await client.send("PUT", "/v1/order-board", latest.validated()))
+    }
+
     func reload(forceTotals: Bool = false) async {
         let request = UUID()
         boardRequest = request

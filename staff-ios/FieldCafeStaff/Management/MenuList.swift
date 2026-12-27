@@ -72,6 +72,7 @@ struct MenuList: View {
 private struct MenuDetail: View {
     let item: MenuItem
     @EnvironmentObject private var catalog: Catalog
+    @EnvironmentObject private var board: LiveBoard
     @Environment(\.dismiss) private var dismiss
     @State private var confirm = false
     @State private var edit = false
@@ -89,6 +90,10 @@ private struct MenuDetail: View {
                 ValueRow("名前", current.name)
                 ValueRow("価格", yen(current.price))
                 ValueRow("カテゴリ", current.section)
+                if let id = current.servingProductID,
+                   let names = board.settings.servingChecklists?[id]?.includedItems, !names.isEmpty {
+                    ValueRow("いつも付く品", names.joined(separator: "・"))
+                }
                 if let description = current.description?.nonBlank { Text(description) }
             }
             Section("販売状況") {
