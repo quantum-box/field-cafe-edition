@@ -100,6 +100,26 @@ final class ServingTests: XCTestCase {
         XCTAssertNil(legacy.servingParts)
     }
 
+    func testSettingOneMenuKeepsTheOthers() throws {
+        var settings = BoardSettings.defaults
+        let drink = ServingChecklist(checkOptions: true)
+        settings.servingChecklists = ["pd_drink": drink]
+        try settings.setServing(ServingChecklist(includedItems: [" 前菜 ", "パン"]), for: "pd_pasta")
+        XCTAssertEqual(settings.servingChecklists, ["pd_drink": drink,
+                                                    "pd_pasta": ServingChecklist(includedItems: ["前菜", "パン"])])
+        XCTAssertThrowsError(try settings.setServing(ServingChecklist(includedItems: [" "]), for: "pd_pasta"))
+        XCTAssertEqual(settings.servingChecklists?["pd_pasta"]?.includedItems, ["前菜", "パン"])
+        try settings.setServing(ServingChecklist(), for: "pd_pasta")
+        XCTAssertEqual(settings.servingChecklists, ["pd_drink": drink])
+    }
+
+    func testMenuItemUsesTheOrderLineID() throws {
+        func item(_ json: String) throws -> MenuItem { try decode(Data(json.utf8)) }
+        let base = #""name":"料理","price":700,"published":true,"orderable":true"#
+        XCTAssertEqual(try item(#"{"id":"prod_1","storefrontProductId":"pd_2",\#(base)}"#).servingProductID, "pd_2")
+        XCTAssertNil(try item(#"{"id":"prod_1",\#(base)}"#).servingProductID)
+    }
+
     func testChecklistsUseStorefrontIDsAndValidateBeforeSaving() throws {
         func menuItem(_ id: String, soldAs: String? = nil) -> Product {
             Product(id: id, name: "料理", price: 700, orderable: true, category: "ランチ",

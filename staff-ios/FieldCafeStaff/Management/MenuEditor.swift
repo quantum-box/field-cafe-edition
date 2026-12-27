@@ -8,6 +8,7 @@ struct MenuEditor: View {
     }
     let item: MenuItem?
     @EnvironmentObject private var catalog: Catalog
+    @EnvironmentObject private var board: LiveBoard
     @Environment(\.dismiss) private var dismiss
     @State private var draft: MenuDraft
     @State private var page = Page.basic
@@ -19,6 +20,12 @@ struct MenuEditor: View {
     @State private var presetsError: String?
     @State private var copyNote: String?
     @State private var presetNote: String?
+    // Nil when the settings could not be read or the server has no checklists.
+    @State private var savedServing: ServingChecklist?
+    @State private var serving = ServingChecklist()
+    @State private var servingError: String?
+    @State private var savedItem: MenuItem?
+    @FocusState private var focused: BoardField?
     @State private var busy = false
     @State private var loading = true
 
@@ -30,17 +37,23 @@ struct MenuEditor: View {
     var body: some View {
         StaffNavigation {
             VStack(spacing: 0) {
-                Picker("編集項目", selection: $page) {
-                    Text("基本").tag(Page.basic)
-                    Text("選択肢").tag(Page.choices)
-                    Text("公開・期間").tag(Page.sale)
-                }.pickerStyle(.segmented).padding()
+                if savedItem == nil {
+                    Picker("編集項目", selection: $page) {
+                        Text("基本").tag(Page.basic)
+                        Text("選択肢").tag(Page.choices)
+                        Text("公開・期間").tag(Page.sale)
+                    }.pickerStyle(.segmented).padding()
+                }
                 if let error { Notice(error).padding(.horizontal).padding(.bottom, 8) }
                 Form {
-                    switch page {
-                    case .basic: basic
-                    case .choices: choices
-                    case .sale: sale
+                    // The menu itself is already saved. Only the checklist is left to retry.
+                    if savedItem != nil { servingSection }
+                    else {
+                        switch page {
+                        case .basic: basic
+                        case .choices: choices
+                        case .sale: sale
+                        }
                     }
                 }.id(page)
             }
@@ -58,7 +71,7 @@ struct MenuEditor: View {
                 }
             }
             .task { if loading { await load() } }
-            .interactiveDismissDisabled(busy || draft.name != (item?.name ?? ""))
+            .interactiveDismissDisabled(busy || draft.name != (item?.name ?? "") || servingChanged)
             .sheet(item: $sheet) { target in
                 switch target {
                 case .categories: CategoryEditor { renamed, added in
@@ -109,6 +122,7 @@ struct MenuEditor: View {
                 }
                 Button("カテゴリを整理") { sheet = .categories }
             }
+            servingSection
             Section("説明") {
                 TextEditor(text: $draft.description).frame(minHeight: 90).accessibilityLabel("説明")
             }
@@ -116,6 +130,28 @@ struct MenuEditor: View {
                 let current = catalog.items.first { $0.id == item.id } ?? item
                 MenuPhotoSection(current: current, busy: $busy, error: $error)
             }
+        }
+    }
+
+    private var servingChanged: Bool { savedServing.map { $0 != serving } ?? false }
+    /// Order lines carry the storefront ID, which a menu gets when it is first published.
+    private var canSetServing: Bool { (savedItem ?? item)?.servingProductID != nil || draft.published }
+
+    @ViewBuilder private var servingSection: some View {
+        if let servingError {
+            Section("提供チェック") {
+                Notice("いつも付く品を読み込めませんでした。\(servingError)") { Task { await load(retrying: true) } }
+            }
+        } else if savedServing != nil {
+            Section {
+                if canSetServing {
+                    ServingFields(productID: item?.id ?? "new", product: draft.name.nonBlank ?? "メニュー",
+                                  title: "いつも付く品", checklist: $serving, focused: $focused)
+                } else {
+                    Text("「公開・期間」でメニューに公開すると登録できます。").foregroundStyle(.secondary)
+                }
+            } header: { Text("提供チェック") }
+            footer: { Text("前菜やパンなど、いつも一緒に出す品を注文ボードで一つずつチェックできます。注文金額や在庫は変わりません。") }
         }
     }
 
@@ -262,6 +298,7 @@ struct MenuEditor: View {
         defer { loading = false }
         // Retry only failed reads. Successful sections may contain unsaved edits.
         async let sets: Void = loadPresets(retrying: retrying)
+        async let checklist: Void = loadServing(retrying: retrying)
         if let item {
             async let variants: Void = loadVariants(item.id, retrying: retrying)
             if !retrying || choicesError != nil {
@@ -274,6 +311,19 @@ struct MenuEditor: View {
             await variants
         }
         await sets
+        await checklist
+    }
+
+    private func loadServing(retrying: Bool) async {
+        guard !retrying || servingError != nil else { return }
+        do {
+            let settings: BoardSettings = try await catalog.client.get("/v1/order-board")
+            if let lists = settings.servingChecklists {
+                serving = item?.servingProductID.flatMap { lists[$0] } ?? ServingChecklist()
+                savedServing = serving
+            }
+            servingError = nil
+        } catch { servingError = message(for: error) }
     }
 
     private func loadVariants(_ id: String, retrying: Bool) async {
@@ -313,14 +363,39 @@ struct MenuEditor: View {
 
     private func save() async {
         guard !busy, !loading else { return }
+        focused = nil
         busy = true
         defer { busy = false }
+        let updatesServing = servingChanged && canSetServing
         do {
-            let path = "/v1/menu/items" + (item.map { "/\($0.id)" } ?? "")
-            let saved: MenuItem = try await catalog.client.send(item == nil ? "POST" : "PATCH", path, draft.change())
-            catalog.replace(saved)
-            dismiss()
-            await catalog.reload()
-        } catch { self.error = message(for: error) }
+            if updatesServing, serving != ServingChecklist() {
+                do { _ = try serving.validated() } catch { page = .basic; throw error }
+            }
+            if savedItem == nil {
+                let path = "/v1/menu/items" + (item.map { "/\($0.id)" } ?? "")
+                let saved: MenuItem = try await catalog.client.send(item == nil ? "POST" : "PATCH", path, draft.change())
+                catalog.replace(saved)
+                if updatesServing { savedItem = saved }
+            }
+        } catch {
+            self.error = message(for: error)
+            return
+        }
+        // Do not send the menu again when only this part fails: a new menu would be added twice.
+        if let savedItem, updatesServing {
+            do {
+                guard let id = savedItem.servingProductID else {
+                    throw CafeError.input("メニューを開き直して登録してください。")
+                }
+                try await board.saveServing(serving, for: id)
+            } catch {
+                self.error = "メニューは保存しましたが、いつも付く品を保存できませんでした。\(message(for: error))"
+                await catalog.reload()
+                return
+            }
+        }
+        dismiss()
+        await catalog.reload()
+        if updatesServing { await board.reload() }
     }
 }

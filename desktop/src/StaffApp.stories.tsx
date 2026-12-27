@@ -9,6 +9,7 @@ import servingBread from '../../docs/src/userguide/mobile/images/swiftui/serving
 import servingTable from '../../docs/src/userguide/mobile/images/swiftui/serving-table.png'
 import history from '../../docs/src/userguide/mobile/images/swiftui/order-history.png'
 import availability from '../../docs/src/userguide/mobile/images/swiftui/menu-availability.png'
+import menuServing from '../../docs/src/userguide/mobile/images/swiftui/menu-serving.png'
 import copyChoices from '../../docs/src/userguide/mobile/images/swiftui/menu-copy.png'
 import salePeriod from '../../docs/src/userguide/mobile/images/swiftui/sale-period.png'
 import agentReply from '../../docs/src/userguide/mobile/images/swiftui/agent-reply.png'
@@ -96,6 +97,7 @@ export const Menu: Story = {
   name: 'メニュー編集',
   args: { device: 'iPhone', screens: [
     { image: availability, caption: '今日の販売状況を切り替える' },
+    { image: menuServing, caption: 'いつも付く前菜とパンを登録する' },
     { image: copyChoices, caption: '種類と選択肢を写す' },
     { image: salePeriod, caption: '販売期間を指定する' },
   ] },

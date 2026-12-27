@@ -253,6 +253,37 @@ final class StaffUITests: XCTestCase {
     }
 
     @MainActor
+    func testRegisterSidesFromMenuAndRetryOnlyTheChecklist() {
+        let app = launch(["--serving-checklist", "--fail-serving-save"])
+        tap(app.buttons["サイドメニュー"])
+        tap(button(app, starting: "メニュー・顧客"))
+        tap(button(app, starting: "ボロネーゼ"))
+        XCTAssertTrue(app.staticTexts["前菜・パン"].waitForExistence(timeout: 10))
+        tap(app.buttons["編集"])
+        let add = app.buttons["品を足す"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        if !add.isHittable { app.swipeUp() }
+        capture(app, "swift-menu-serving")
+        tap(add)
+        let third = app.textFields["ボロネーゼに付く品 3"]
+        focus(third)
+        third.typeText("Dolce\n")
+        expectValue(third, "Dolce")
+        tap(app.buttons["保存"])
+        let partial = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "メニューは保存しましたが")).firstMatch
+        XCTAssertTrue(partial.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["選択肢"].exists)
+        capture(app, "swift-menu-serving-retry")
+        tap(app.buttons["保存"])
+        XCTAssertTrue(app.staticTexts["前菜・パン・Dolce"].waitForExistence(timeout: 10))
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.buttons["サイドメニュー"])
+        tap(button(app, starting: "注文"))
+        tap(app.buttons["注文ボード"])
+        XCTAssertTrue(app.buttons["serve.line.included:Dolce"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testServingSettingsApplyUntilTheFirstCheck() {
         let app = launch(["--serving-checklist"])
         tap(app.buttons["注文ボード"])

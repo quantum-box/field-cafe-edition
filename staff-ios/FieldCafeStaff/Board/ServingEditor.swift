@@ -7,6 +7,13 @@ extension Product {
     }
 }
 
+extension MenuItem {
+    /// Nil until the menu is first published or sold.
+    var servingProductID: String? {
+        storefrontProductId?.nonBlank ?? (id.hasPrefix("prod_") ? nil : id.nonBlank)
+    }
+}
+
 struct ServingEditor: View {
     @EnvironmentObject private var catalog: Catalog
     @Binding var checklists: [String: ServingChecklist]
@@ -28,7 +35,7 @@ struct ServingEditor: View {
                     ?? catalog.items.first(where: { $0.storefrontProductId == id })?.name
                     ?? "メニューにない商品"
                 if let checklist = checklists[id] {
-                    ServingFields(productID: id, product: name, checklist: Binding(
+                    ServingFields(productID: id, product: name, title: name, checklist: Binding(
                         get: { checklists[id] ?? checklist },
                         set: { updated in
                             if updated.includedItems.isEmpty && !updated.checkOptions {
@@ -61,9 +68,10 @@ struct ServingEditor: View {
     }
 }
 
-private struct ServingFields: View {
+struct ServingFields: View {
     let productID: String
     let product: String
+    let title: String
     @Binding var checklist: ServingChecklist
     @FocusState.Binding var focused: BoardField?
 
@@ -82,7 +90,7 @@ private struct ServingFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(product).font(.headline)
+                Text(title).font(.headline)
                 Spacer()
                 Button {
                     checklist.includedItems.append("")
@@ -124,7 +132,7 @@ private struct ServingFields: View {
             ))
             .font(.subheadline)
             .frame(minHeight: 44)
-            if let problem = validationMessage {
+            if checklist != ServingChecklist(), let problem = validationMessage {
                 Text(problem).font(.footnote).foregroundStyle(.red)
             }
         }
