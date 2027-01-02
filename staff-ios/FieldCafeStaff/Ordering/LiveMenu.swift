@@ -44,6 +44,17 @@ enum LiveMenu {
         ])
     }
 
+    static func spokenProducts(_ text: String, products: [Product]) -> [String] {
+        let speech = MenuSearch.fold(text)
+        guard !speech.isEmpty else { return [] }
+        let matches = products.filter(\.orderable).compactMap { product -> (String, Int, Int)? in
+            let name = MenuSearch.fold(product.name)
+            guard !name.isEmpty, let range = speech.range(of: name, options: .backwards) else { return nil }
+            return (product.id, speech.distance(from: range.upperBound, to: speech.endIndex), name.count)
+        }
+        return matches.sorted { a, b in a.1 == b.1 ? a.2 > b.2 : a.1 < b.1 }.prefix(3).map { $0.0 }
+    }
+
     static func candidates(_ arguments: String, products: [Product]) -> [String] {
         struct Selection: Decodable { let ids: [String] }
         guard let selection = try? JSONDecoder().decode(Selection.self, from: Data(arguments.utf8)) else { return [] }
@@ -84,6 +95,13 @@ final class MenuListener: NSObject, ObservableObject, WKScriptMessageHandler, WK
     enum Phase: Equatable { case idle, connecting, listening, failed(String) }
     @Published private(set) var phase = Phase.idle
     @Published private(set) var ids: [String] = []
+    @Published private(set) var transcript = ""
+    @Published private(set) var feedback = ""
+    @Published private(set) var level = 0
+    private var reminder: Task<Void, Never>?
+    private var clearText: Task<Void, Never>?
+    private var lastFragment: Date?
+    private var receivedAudio = false
     private weak var catalog: Catalog?
     private var exchange: Task<Void, Never>?
     private var timer: Task<Void, Never>?
@@ -101,6 +119,8 @@ final class MenuListener: NSObject, ObservableObject, WKScriptMessageHandler, WK
             startup = """
             channel = {send() {}, close() {}}
             receive({data:JSON.stringify({type:'session.started'})})
+            post({type:'level', value:'4'})
+            receive({data:JSON.stringify({type:'session.input_transcript.delta',delta:'カフェラテをください'})})
             receive({data:JSON.stringify({type:'response.event',event:{type:'response.output_item.done',
               item:{type:'function_call',name:'recommend_menu',call_id:'sample',arguments:JSON.stringify({ids:['latte','tea']})}}})})
             """
@@ -132,8 +152,42 @@ final class MenuListener: NSObject, ObservableObject, WKScriptMessageHandler, WK
         web?.evaluateJavaScript("shutdown()")
         web?.loadHTMLString("", baseURL: nil)
         web = nil
+        reminder?.cancel()
+        clearText?.cancel()
+        lastFragment = nil
+        receivedAudio = false
+        feedback = ""
+        transcript = ""
+        level = 0
         ids = []
         phase = .idle
+    }
+
+    private func remind(_ text: String, after seconds: UInt64 = 6) {
+        reminder?.cancel()
+        reminder = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            if !Task.isCancelled { self?.feedback = text }
+        }
+    }
+
+    private func heard(_ fragment: String, products: [Product]) {
+        let now = Date()
+        if let lastFragment, now.timeIntervalSince(lastFragment) > 2 {
+            transcript = ""
+            ids = []
+        }
+        lastFragment = now
+        transcript = String((transcript + fragment).suffix(48))
+        clearText?.cancel()
+        clearText = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            if !Task.isCancelled { self?.transcript = "" }
+        }
+        ids = LiveMenu.spokenProducts(transcript, products: products)
+        feedback = ids.isEmpty ? "メニューを検索中…" : "商品名が一致しました"
+        reminder?.cancel()
+        if ids.isEmpty { remind("候補がありません。商品名をもう一度どうぞ。") }
     }
 
     private func fail(_ reason: String = "聞き取りが切れました。もう一度お試しください。") {
@@ -170,10 +224,39 @@ final class MenuListener: NSObject, ObservableObject, WKScriptMessageHandler, WK
                     if !Task.isCancelled, self?.web === view { self?.fail("接続できません。マイクと AI の利用権限を確認してください。") }
                 }
             }
-        case "ready": phase = .listening
+        case "ready":
+            phase = .listening
+            feedback = "商品名やお好みを話してください"
+            remind("音声を認識できていません。マイクの近くで話してください。", after: 10)
+        case "level":
+            guard phase == .listening, let value = event["value"].flatMap(Int.init) else { return }
+            if value != level { level = value }
+            if value >= 2, !receivedAudio, lastFragment == nil {
+                receivedAudio = true
+                feedback = "音声を認識中…"
+                remind("マイクに音が入っていますが、認識結果が届きません。接続し直してください。", after: 10)
+            }
+        case "transcript":
+            guard phase == .listening, let delta = event["delta"], !delta.isEmpty else { return }
+            heard(delta, products: catalog.products)
+        case "stalled":
+            fail("音声を送信できません。通信状態を確認し、マイクを押し直してください。")
+        case "muted":
+            guard phase == .listening else { return }
+            reminder?.cancel()
+            level = 0
+            feedback = "マイクが一時停止しました。再開しない場合は接続し直してください。"
+        case "unmuted":
+            if phase == .listening { feedback = "商品名やお好みを話してください" }
+        case "noResponse":
+            reminder?.cancel()
+            feedback = "AI が応答できませんでした。もう一度お話しください。"
         case "recommend_menu":
             guard phase == .listening, let args = event["arguments"], let call = event["call"] else { return }
+            reminder?.cancel()
+            lastFragment = .distantPast
             ids = LiveMenu.candidates(args, products: catalog.products)
+            feedback = ids.isEmpty ? "該当する商品がありません。別の言い方でお試しください。" : "AI の候補"
             view.callAsyncJavaScript("complete(call, ids)", arguments: ["call": call, "ids": ids], in: nil, in: .page) {
                 [weak self, weak view] result in
                 if case .failure = result, let view, self?.web === view { self?.fail() }
@@ -198,9 +281,50 @@ final class MenuListener: NSObject, ObservableObject, WKScriptMessageHandler, WK
     <script>
     const post = body => window.webkit.messageHandlers.menu.postMessage(body)
     const calls = new Set()
-    let stream, peer, channel, stopped = false
+    let stream, peer, channel, meter, audio, watchdog, stopped = false
+    function observeInput() {
+      let previous = -1
+      const report = rms => {
+        const value = Math.min(5, Math.round(Math.sqrt(rms) * 14))
+        if (!stopped && previous !== value) post({type:'level', value:String(value)})
+        previous = value
+      }
+      let lastBytes = -1, unchanged = 0
+      watchdog = setInterval(async () => {
+        try {
+          const stats = await peer.getStats()
+          if (stopped) return
+          for (const stat of stats.values()) {
+            if (stat.type === 'media-source' && typeof stat.audioLevel === 'number' && audio?.state !== 'running') {
+              report(stat.audioLevel)
+            }
+            if (stat.type !== 'outbound-rtp' || stat.kind !== 'audio' || typeof stat.bytesSent !== 'number') continue
+            unchanged = stat.bytesSent === lastBytes && !stream.getAudioTracks()[0].muted ? unchanged + 1 : 0
+            lastBytes = stat.bytesSent
+            if (unchanged >= 5) { shutdown(); post({type:'stalled'}); return }
+          }
+        } catch { /* Some WebKit versions omit sender statistics. */ }
+      }, 2000)
+      try {
+        audio = new AudioContext()
+        const source = audio.createMediaStreamSource(stream)
+        const analyser = audio.createAnalyser()
+        analyser.fftSize = 1024
+        source.connect(analyser)
+        const samples = new Float32Array(analyser.fftSize)
+        audio.resume().catch(() => {})
+        meter = setInterval(() => {
+          if (audio.state !== 'running') return
+          analyser.getFloatTimeDomainData(samples)
+          report(Math.sqrt(samples.reduce((sum, x) => sum + x*x, 0) / samples.length))
+        }, 150)
+      } catch { /* Metering is optional. Keep the WebRTC track live. */ }
+    }
     function shutdown() {
       stopped = true
+      clearInterval(meter)
+      clearInterval(watchdog)
+      audio?.close().catch(() => {})
       stream?.getTracks().forEach(track => track.stop())
       if (channel?.readyState === 'open') channel.send(JSON.stringify({type:'session.close'}))
       channel?.close()
@@ -221,6 +345,8 @@ final class MenuListener: NSObject, ObservableObject, WKScriptMessageHandler, WK
       if (stopped) return shutdown()
       const track = stream.getAudioTracks()[0]
       track.onended = fail
+      track.onmute = () => post({type:'muted'})
+      track.onunmute = () => post({type:'unmuted'})
       peer = new RTCPeerConnection()
       peer.addTransceiver(track, {direction:'sendonly', streams:[stream]})
       peer.onconnectionstatechange = () => {
@@ -243,10 +369,21 @@ final class MenuListener: NSObject, ObservableObject, WKScriptMessageHandler, WK
     function receive({data}) {
       let msg
       try { msg = JSON.parse(data) } catch { return }
-      if (msg?.type === 'session.started') return post({type:'ready'})
+      if (msg?.type === 'session.started') {
+        post({type:'ready'})
+        if (stream && !watchdog) observeInput()
+        return
+      }
+      if (msg?.type === 'session.input_transcript.delta' && typeof msg.delta === 'string') {
+        return post({type:'transcript', delta:msg.delta})
+      }
+      if (msg?.event?.type === 'response.done' && msg.event.response?.status === 'failed') {
+        return post({type:'noResponse'})
+      }
       if (msg?.type === 'session.closed' || msg?.type === 'error' || msg?.event?.type === 'error') return fail()
-      if (msg?.type !== 'response.event' || msg.event?.type !== 'response.output_item.done') return
-      const item = msg.event.item
+      const event = msg?.type === 'response.event' ? msg.event : msg
+      if (event?.type !== 'response.output_item.done') return
+      const item = event.item
       if (item?.type !== 'function_call' || item.name !== 'recommend_menu' ||
           typeof item.arguments !== 'string' || !item.call_id || calls.has(item.call_id)) return
       calls.add(item.call_id)

@@ -17,6 +17,17 @@ final class LiveMenuTests: XCTestCase {
         XCTAssertFalse(LiveMenu.allowed("tn_first,tn_second", configured: tenants))
     }
 
+    func testPartialSpeechCanShowMenuBeforeToolCall() {
+        let products = ["カフェラテ", "紅茶", "プリン"].map {
+            Product(id: $0, name: $0, price: 500, orderable: $0 != "プリン", category: "店内",
+                    soldAs: nil, photo: nil, search: MenuSearch($0))
+        }
+        XCTAssertEqual(LiveMenu.spokenProducts("かふぇ らてをひとつ", products: products), ["カフェラテ"])
+        XCTAssertEqual(LiveMenu.spokenProducts("カフェラテ、あと紅茶", products: products), ["紅茶", "カフェラテ"])
+        XCTAssertEqual(LiveMenu.spokenProducts("プリン", products: products), [])
+        XCTAssertEqual(LiveMenu.spokenProducts("", products: products), [])
+    }
+
     func testMenuBoundary() throws {
         let products = (0...4).map { Product(id: String($0), name: "商品\($0)", price: 500, orderable: $0 != 0,
                                             category: "ドリンク", soldAs: nil, photo: nil, search: MenuSearch("商品")) }

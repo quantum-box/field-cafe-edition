@@ -52,7 +52,7 @@ type Story = StoryObj<typeof meta>
 export const LiveMenu: Story = {
   name: '音声でメニュー候補を表示',
   args: { device: 'iPhone', screens: [
-    { image: liveMenu, caption: '聞き取り中の候補をタップして注文に追加' },
+    { image: liveMenu, caption: 'マイクの音量と聞き取った言葉を確認し、候補を選ぶ' },
   ] },
 }
 

@@ -175,7 +175,7 @@ struct ProductPicker: View {
                         Button("開始") { listener.start(catalog) }
                         Button("キャンセル", role: .cancel) {}
                     } message: {
-                        Text("お客さまの同意を得てから開始してください。音声と販売中のメニューを OpenAI に送ります。音声は再生せず、最長5分で停止します。")
+                        Text("お客さまの同意を得てから開始してください。音声と販売中のメニューを OpenAI に送ります。聞き取った言葉を一時表示します。音声は再生せず、最長5分で停止します。")
                     }
                 }
             }
@@ -187,8 +187,32 @@ struct ProductPicker: View {
             .onChange(of: scene) { if $0 == .background { listener.stop() } }
             if listener.active {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label(listener.phase == .connecting ? "マイクに接続中…" : "聞き取り中", systemImage: "waveform")
-                        .font(.subheadline.bold()).foregroundStyle(.red)
+                    if listener.phase == .connecting {
+                        HStack {
+                            ProgressView()
+                            Text("マイクと AI に接続中…").font(.subheadline)
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            HStack(spacing: 2) {
+                                ForEach(0..<5) { index in
+                                    Capsule()
+                                        .fill(index < listener.level ? Color.red : Color.secondary.opacity(0.25))
+                                        .frame(width: 3, height: CGFloat(5 + 3 * index))
+                                }
+                            }
+                            .accessibilityElement()
+                            .accessibilityLabel("マイク入力")
+                            .accessibilityValue("\(listener.level) / 5")
+                            Text("聞き取り中").font(.subheadline.bold()).foregroundStyle(.red).fixedSize()
+                            Text(listener.feedback).font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !listener.transcript.isEmpty {
+                            Text(listener.transcript).font(.subheadline).lineLimit(2).truncationMode(.head)
+                                .privacySensitive()
+                        }
+                    }
                     if !listener.ids.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack {
