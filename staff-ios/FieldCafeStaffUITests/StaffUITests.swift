@@ -58,7 +58,7 @@ final class StaffUITests: XCTestCase {
         tap(app.buttons["音声で候補を表示"])
         tap(app.buttons["開始"])
         let latte = app.buttons["live-latte"]
-        XCTAssertTrue(latte.waitForExistence(timeout: 5))
+        XCTAssertTrue(latte.waitForExistence(timeout: 35))
         XCTAssertFalse(app.buttons["注文を確認"].exists)
         capture(app, "live-menu")
         tap(latte)

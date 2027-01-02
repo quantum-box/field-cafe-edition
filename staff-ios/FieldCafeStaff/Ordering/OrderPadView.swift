@@ -160,7 +160,7 @@ struct ProductPicker: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 SearchField(query: $search, placeholder: "商品名・カテゴリで検索", focused: $searchFocused)
-                if LiveMenu.enabled && showsDiscounts {
+                if showsDiscounts && LiveMenu.enabled(for: catalog.client.tenant.id) {
                     Button {
                         if listener.active { listener.stop() }
                         else { searchFocused = false; consent = true }

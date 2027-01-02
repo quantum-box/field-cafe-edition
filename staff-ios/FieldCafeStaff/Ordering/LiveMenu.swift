@@ -2,12 +2,16 @@ import SwiftUI
 import WebKit
 
 enum LiveMenu {
-    static var enabled: Bool {
+    static func enabled(for tenant: String) -> Bool {
         #if DEBUG
         ProcessInfo.processInfo.arguments.contains("--live-menu")
         #else
-        false
+        allowed(tenant, configured: Bundle.main.object(forInfoDictionaryKey: "LiveMenuTenant") as? String)
         #endif
+    }
+
+    static func allowed(_ tenant: String, configured: String?) -> Bool {
+        tenant.hasPrefix("tn_") && tenant.count > 3 && tenant == configured
     }
 
     static func payload(offer: String, menu: [RecommendationRequest.Candidate]) throws -> Data {
@@ -87,6 +91,7 @@ final class MenuListener: NSObject, ObservableObject, WKScriptMessageHandler, WK
 
     func start(_ catalog: Catalog) {
         stop()
+        guard LiveMenu.enabled(for: catalog.client.tenant.id), catalog.client.isCurrent else { return }
         self.catalog = catalog
         phase = .connecting
         var startup = "start().catch(e => { if (!stopped) post({type:e.name === 'NotAllowedError' ? 'denied' : 'error'}) })"
@@ -210,7 +215,7 @@ final class MenuListener: NSObject, ObservableObject, WKScriptMessageHandler, WK
       }}))
       channel.send(JSON.stringify({type:'response.create'}))
     }
-    async function start(microphone = () => navigator.mediaDevices.getUserMedia({audio:true})) {
+    async function makeOffer(microphone) {
       stream = await microphone()
       if (stopped) return shutdown()
       const track = stream.getAudioTracks()[0]
@@ -223,7 +228,12 @@ final class MenuListener: NSObject, ObservableObject, WKScriptMessageHandler, WK
       channel = peer.createDataChannel('oai-events')
       channel.onerror = channel.onclose = fail
       channel.onmessage = receive
-      await peer.setLocalDescription(await peer.createOffer())
+      return peer.createOffer()
+    }
+    async function start() {
+      const offer = await makeOffer(() => navigator.mediaDevices.getUserMedia({audio:true}))
+      if (stopped) return
+      await peer.setLocalDescription(offer)
       if (peer.iceGatheringState !== 'complete') await new Promise(resolve => {
         peer.onicegatheringstatechange = () => { if (peer.iceGatheringState === 'complete') resolve() }
       })

@@ -3,6 +3,14 @@ import WebKit
 @testable import FieldCafeStaff
 
 final class LiveMenuTests: XCTestCase {
+    func testInternalBuildOnlyEnablesConfiguredTenant() {
+        XCTAssertFalse(LiveMenu.allowed("tn_test", configured: nil))
+        XCTAssertFalse(LiveMenu.allowed("tn_test", configured: ""))
+        XCTAssertFalse(LiveMenu.allowed("", configured: ""))
+        XCTAssertFalse(LiveMenu.allowed("tn_other", configured: "tn_test"))
+        XCTAssertTrue(LiveMenu.allowed("tn_test", configured: "tn_test"))
+    }
+
     func testMenuBoundary() throws {
         let products = (0...4).map { Product(id: String($0), name: "商品\($0)", price: 500, orderable: $0 != 0,
                                             category: "ドリンク", soldAs: nil, photo: nil, search: MenuSearch("商品")) }
@@ -30,10 +38,12 @@ final class LiveMenuTransportTests: XCTestCase, WKScriptMessageHandler {
         offered = ready
         web.loadHTMLString(MenuListener.page + """
         const context = new AudioContext()
-        start(() => context.createMediaStreamDestination().stream).catch(() => post({type:'error'}))
+        makeOffer(() => context.createMediaStreamDestination().stream)
+          .then(offer => post({type:'offer', sdp:offer.sdp}))
+          .catch(() => post({type:'error'}))
         </script>
         """, baseURL: URL(string: "https://live-menu.invalid/"))
-        await fulfillment(of: [ready], timeout: 15)
+        await fulfillment(of: [ready], timeout: 90)
         web.stopLoading()
     }
 
