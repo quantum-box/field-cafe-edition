@@ -53,6 +53,25 @@ final class StaffUITests: XCTestCase {
     }
 
     @MainActor
+    func testLiveMenu() {
+        let app = launch(["--live-menu"])
+        tap(app.buttons["音声で候補を表示"])
+        tap(app.buttons["開始"])
+        let latte = app.buttons["live-latte"]
+        XCTAssertTrue(latte.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["注文を確認"].exists)
+        capture(app, "live-menu")
+        tap(latte)
+        tap(button(app, starting: "L"))
+        tap(button(app, starting: "HOT"))
+        tap(app.buttons["¥550 で追加"])
+        tap(app.buttons["注文を確認"])
+        tap(app.buttons["キャンセル"])
+        XCTAssertTrue(app.buttons["音声で候補を表示"].waitForExistence(timeout: 5))
+        XCTAssertFalse(latte.exists)
+    }
+
+    @MainActor
     private func submitOrder() -> XCUIApplication {
         let app = launch()
         let latte = button(app, starting: "カフェラテ")

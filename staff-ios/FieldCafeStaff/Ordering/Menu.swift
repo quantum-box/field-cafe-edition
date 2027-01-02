@@ -179,6 +179,10 @@ struct RecommendationRequest: Encodable, Equatable {
         }
         cart = lines
         guestCount = draft.details.count > 0 ? draft.details.count : nil
-        candidates = products.filter(\.orderable).map { Candidate(id: $0.id, name: $0.name, category: $0.category, price: $0.price) }
+        candidates = Self.availableProducts(products)
+    }
+
+    static func availableProducts(_ products: [Product]) -> [Candidate] {
+        products.filter(\.orderable).map { Candidate(id: $0.id, name: $0.name, category: $0.category, price: $0.price) }
     }
 }

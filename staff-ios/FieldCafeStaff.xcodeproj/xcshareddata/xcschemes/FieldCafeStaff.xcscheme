@@ -21,6 +21,9 @@
     <BuildableProductRunnable runnableDebuggingMode="0">
       <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="CAFE00000000000000000010" BuildableName="FieldCafeStaff.app" BlueprintName="FieldCafeStaff" ReferencedContainer="container:FieldCafeStaff.xcodeproj"/>
     </BuildableProductRunnable>
+    <CommandLineArguments>
+      <CommandLineArgument argument="--live-menu" isEnabled="NO"/>
+    </CommandLineArguments>
   </LaunchAction>
   <ProfileAction buildConfiguration="Release" shouldUseLaunchSchemeArgsEnv="YES" useCustomWorkingDirectory="NO" debugDocumentVersioning="YES">
     <BuildableProductRunnable runnableDebuggingMode="0">

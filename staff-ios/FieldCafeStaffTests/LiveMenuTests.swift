@@ -1,0 +1,50 @@
+import XCTest
+import WebKit
+@testable import FieldCafeStaff
+
+final class LiveMenuTests: XCTestCase {
+    func testMenuBoundary() throws {
+        let products = (0...4).map { Product(id: String($0), name: "商品\($0)", price: 500, orderable: $0 != 0,
+                                            category: "ドリンク", soldAs: nil, photo: nil, search: MenuSearch("商品")) }
+        XCTAssertEqual(LiveMenu.candidates(#"{"ids":["0","3","3","x","1","2","4"]}"#, products: products), ["3","1","2"])
+        XCTAssertEqual(LiveMenu.candidates("null", products: products), [])
+        let menu = RecommendationRequest(products: products, draft: OrderDraft()).candidates
+        let body = try LiveMenu.payload(offer: "offer", menu: menu)
+        let text = String(decoding: body, as: UTF8.self)
+        XCTAssertFalse(text.contains("商品0"))
+        XCTAssertTrue(text.contains("商品1"))
+        XCTAssertTrue(text.contains("recommend_menu"))
+    }
+}
+
+@MainActor
+final class LiveMenuTransportTests: XCTestCase, WKScriptMessageHandler {
+    private var offered: XCTestExpectation?
+
+    func testSendOnlyOfferWithSilentTrack() async {
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(self, name: "menu")
+        defer { config.userContentController.removeScriptMessageHandler(forName: "menu") }
+        let web = WKWebView(frame: .zero, configuration: config)
+        let ready = expectation(description: "WebRTC offer")
+        offered = ready
+        web.loadHTMLString(MenuListener.page + """
+        const context = new AudioContext()
+        start(() => context.createMediaStreamDestination().stream).catch(() => post({type:'error'}))
+        </script>
+        """, baseURL: URL(string: "https://live-menu.invalid/"))
+        await fulfillment(of: [ready], timeout: 15)
+        web.stopLoading()
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        let event = message.body as? [String: String]
+        let sdp = event?["sdp"] ?? ""
+        XCTAssertEqual(event?["type"], "offer")
+        XCTAssertTrue(sdp.contains("m=audio"))
+        XCTAssertTrue(sdp.contains("a=sendonly"))
+        XCTAssertFalse(sdp.contains("a=sendrecv"))
+        XCTAssertTrue(sdp.contains("m=application"))
+        offered?.fulfill()
+    }
+}
