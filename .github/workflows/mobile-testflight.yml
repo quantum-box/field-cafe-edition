@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       live_menu:
-        description: "Quantum Box の音声注文を試す（TestFlight 内部テスト専用）"
+        description: "Quantum Box とバナスクの音声注文を試す（TestFlight 内部テスト専用）"
         type: boolean
         default: false
   push:
@@ -80,7 +80,7 @@ jobs:
         run: |
           options=()
           if [[ "${{ inputs.live_menu }}" == "true" ]]; then
-            options+=("LIVE_MENU_TENANT=tn_01kxz0ytmhnab5vh53011cwctj")
+            options+=("LIVE_MENU_TENANTS=tn_01kxz0ytmhnab5vh53011cwctj,tn_01kshr165k3wwr8xyk0e6vy36c")
           fi
           xcodebuild -quiet archive -project FieldCafeStaff.xcodeproj -scheme FieldCafeStaff \
             -configuration Release -destination 'generic/platform=iOS' \

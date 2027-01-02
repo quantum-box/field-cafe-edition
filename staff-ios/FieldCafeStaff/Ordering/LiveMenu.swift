@@ -6,12 +6,13 @@ enum LiveMenu {
         #if DEBUG
         ProcessInfo.processInfo.arguments.contains("--live-menu")
         #else
-        allowed(tenant, configured: Bundle.main.object(forInfoDictionaryKey: "LiveMenuTenant") as? String)
+        allowed(tenant, configured: Bundle.main.object(forInfoDictionaryKey: "LiveMenuTenants") as? String)
         #endif
     }
 
     static func allowed(_ tenant: String, configured: String?) -> Bool {
-        tenant.hasPrefix("tn_") && tenant.count > 3 && tenant == configured
+        guard tenant.hasPrefix("tn_"), tenant.count > 3, let configured else { return false }
+        return configured.split(separator: ",").contains(Substring(tenant))
     }
 
     static func payload(offer: String, menu: [RecommendationRequest.Candidate]) throws -> Data {

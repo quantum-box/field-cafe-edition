@@ -3,12 +3,18 @@ import WebKit
 @testable import FieldCafeStaff
 
 final class LiveMenuTests: XCTestCase {
-    func testInternalBuildOnlyEnablesConfiguredTenant() {
+    func testInternalBuildOnlyEnablesConfiguredTenants() {
         XCTAssertFalse(LiveMenu.allowed("tn_test", configured: nil))
         XCTAssertFalse(LiveMenu.allowed("tn_test", configured: ""))
         XCTAssertFalse(LiveMenu.allowed("", configured: ""))
         XCTAssertFalse(LiveMenu.allowed("tn_other", configured: "tn_test"))
         XCTAssertTrue(LiveMenu.allowed("tn_test", configured: "tn_test"))
+        let tenants = "tn_first,tn_second"
+        XCTAssertTrue(LiveMenu.allowed("tn_first", configured: tenants))
+        XCTAssertTrue(LiveMenu.allowed("tn_second", configured: tenants))
+        XCTAssertFalse(LiveMenu.allowed("tn_sec", configured: tenants))
+        XCTAssertFalse(LiveMenu.allowed("tn_other", configured: tenants))
+        XCTAssertFalse(LiveMenu.allowed("tn_first,tn_second", configured: tenants))
     }
 
     func testMenuBoundary() throws {

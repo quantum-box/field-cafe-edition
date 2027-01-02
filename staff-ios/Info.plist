@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>LiveMenuTenant</key>
-    <string>$(LIVE_MENU_TENANT)</string>
+    <key>LiveMenuTenants</key>
+    <string>$(LIVE_MENU_TENANTS)</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>注文中の音声を GPT Live に送り、メニュー候補を表示します。</string>
     <key>CFBundleDisplayName</key>

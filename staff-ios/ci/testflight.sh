@@ -21,10 +21,10 @@ echo "DTSDKName = $sdk"
   exit 1
 }
 
-live_menu_tenant=$(plutil -extract LiveMenuTenant raw "$info")
+live_menu_tenants=$(plutil -extract LiveMenuTenants raw "$info")
 if [[ "${1:-}" == true ]]; then
-  [[ -n "$live_menu_tenant" ]] || { echo "::error::Missing Live Menu tenant"; exit 1; }
-elif [[ -n "$live_menu_tenant" ]]; then
+  [[ -n "$live_menu_tenants" ]] || { echo "::error::Missing Live Menu tenant"; exit 1; }
+elif [[ -n "$live_menu_tenants" ]]; then
   echo "::error::Live Menu requires an internal TestFlight build"
   exit 1
 fi
@@ -43,7 +43,7 @@ jq -er '.p8_pem' "$credentials" > "$key"
 
 options="$signing/ExportOptions.plist"
 plutil -create xml1 "$options"
-if [[ -n "$live_menu_tenant" ]]; then
+if [[ -n "$live_menu_tenants" ]]; then
   plutil -insert testFlightInternalTestingOnly -bool YES "$options"
 fi
 plutil -insert method -string app-store-connect "$options"

@@ -42,7 +42,7 @@ UI テストのローカル応答は Debug のシミュレータ専用です。�
 
 ## 注文中の音声によるメニュー候補（Debug・TestFlight 内部テスト）
 
-Xcode の FieldCafeStaff スキームで Edit Scheme → Run → Arguments の `--live-menu` をオンにして実機で起動します。通常はオフです。Mobile TestFlight を手動実行して `live_menu` を選んだときだけ、Quantum Box の注文入力で使える内部テスト専用ビルドを配信します。このビルドは外部テストと App Store には配信できません。Tachyon のチャットルーム作成と GPT Live の利用権限、AI クレジットが必要です。
+Xcode の FieldCafeStaff スキームで Edit Scheme → Run → Arguments の `--live-menu` をオンにして実機で起動します。通常はオフです。Mobile TestFlight を手動実行して `live_menu` を選んだときだけ、Quantum Box とバナスクの注文入力で使える内部テスト専用ビルドを配信します。このビルドは外部テストと App Store には配信できません。Tachyon のチャットルーム作成と GPT Live の利用権限、AI クレジットが必要です。
 
 注文入力のマイクを押し、会話する全員の同意を得て「開始」を押します。音声と販売中の商品 ID・商品名・カテゴリ・価格を OpenAI に送ります。「温かい飲み物がいい」「やっぱり紅茶で」などと話して、候補が切り替わるか確認します。端末から AI の声は流れません。候補はタップして初めて通常の商品選択に進みます。赤い停止ボタン、注文確認、店舗変更、注文画面からの移動、バックグラウンド移行、または開始から5分で終了します。
 
