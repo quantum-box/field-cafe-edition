@@ -3,6 +3,11 @@ name: Mobile TestFlight
 
 on:
   workflow_dispatch:
+    inputs:
+      live_menu:
+        description: "Quantum Box とバナスクの音声注文を試す（TestFlight 内部テスト専用）"
+        type: boolean
+        default: false
   push:
     branches: [main]
     tags: ["v*"]
@@ -73,11 +78,15 @@ jobs:
       - name: Archive SwiftUI app
         if: github.event_name != 'pull_request'
         run: |
+          options=()
+          if [[ "${{ inputs.live_menu }}" == "true" ]]; then
+            options+=("LIVE_MENU_TENANTS=tn_01kxz0ytmhnab5vh53011cwctj,tn_01kshr165k3wwr8xyk0e6vy36c")
+          fi
           xcodebuild -quiet archive -project FieldCafeStaff.xcodeproj -scheme FieldCafeStaff \
             -configuration Release -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/FieldCafeStaff.xcarchive" \
             CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" MARKETING_VERSION="0.3.$GITHUB_RUN_NUMBER" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= "${options[@]}"
 
       - name: Prepare signing tools
         if: github.event_name != 'pull_request'
@@ -87,4 +96,4 @@ jobs:
         if: github.event_name != 'pull_request'
         env:
           WHISKER_CREDENTIALS_KEY: ${{ secrets.WHISKER_CREDENTIALS_KEY }}
-        run: bash ci/testflight.sh
+        run: bash ci/testflight.sh "${{ inputs.live_menu }}"

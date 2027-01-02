@@ -36,7 +36,7 @@ struct OrderPadView: View {
                 }.padding(.horizontal)
             }
             ProductPicker(draft: $pad.draft, loading: $fetching, searchFocused: $searchFocused,
-                          recommendations: recommended, showsDiscounts: true) {
+                          checking: checking, recommendations: recommended, showsDiscounts: true) {
                 pad.receipt = nil
                 pad.error = nil
             }
@@ -129,6 +129,10 @@ struct ProductPicker: View {
     @Binding var draft: OrderDraft
     @Binding var loading: Bool
     @FocusState.Binding var searchFocused: Bool
+    var checking = false
+    @StateObject private var listener = MenuListener()
+    @Environment(\.scenePhase) private var scene
+    @State private var consent = false
     var recommendations: [String] = []
     var onlyOrderable = false
     var showsDiscounts = false
@@ -143,7 +147,7 @@ struct ProductPicker: View {
     private var items: [Product] { catalog.products.filter { !onlyOrderable || $0.orderable } }
 
     private var suggested: [Product] {
-        guard search.isEmpty, category == nil else { return [] }
+        guard !listener.active, search.isEmpty, category == nil else { return [] }
         return recommendations.compactMap { id in
             guard !draft.lines.contains(where: { $0.productId == id }) else { return nil }
             return items.first { $0.id == id && $0.orderable }
@@ -154,8 +158,80 @@ struct ProductPicker: View {
         let all = groupedMenu(items, key: \.category)
         let filtered = items.filter { ($0.category == category || category == nil) && $0.search.matches(search) }
         VStack(spacing: 0) {
-            SearchField(query: $search, placeholder: "商品名・カテゴリで検索", focused: $searchFocused)
-                .padding(.horizontal).padding(.vertical, 8)
+            HStack(spacing: 8) {
+                SearchField(query: $search, placeholder: "商品名・カテゴリで検索", focused: $searchFocused)
+                if showsDiscounts && LiveMenu.enabled(for: catalog.client.tenant.id) {
+                    Button {
+                        if listener.active { listener.stop() }
+                        else { searchFocused = false; consent = true }
+                    } label: {
+                        Image(systemName: listener.active ? "stop.circle.fill" : "mic.circle.fill")
+                            .font(.largeTitle).foregroundStyle(listener.active ? Color.red : Color.accentColor)
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(listener.active ? "聞き取りを停止" : "音声で候補を表示")
+                    .disabled(!listener.active && !items.contains(where: \.orderable))
+                    .alert("注文を聞き取りますか？", isPresented: $consent) {
+                        Button("開始") { listener.start(catalog) }
+                        Button("キャンセル", role: .cancel) {}
+                    } message: {
+                        Text("お客さまの同意を得てから開始してください。音声と販売中のメニューを OpenAI に送ります。聞き取った言葉を一時表示します。音声は再生せず、最長5分で停止します。")
+                    }
+                }
+            }
+            .padding(.horizontal).padding(.vertical, 8)
+            .background(listener.transport)
+            .onDisappear { listener.stop() }
+            .onChange(of: checking) { if $0 { listener.stop() } }
+            .onChange(of: board.store?.id) { _ in listener.stop() }
+            .onChange(of: scene) { if $0 == .background { listener.stop() } }
+            if listener.active {
+                VStack(alignment: .leading, spacing: 6) {
+                    if listener.phase == .connecting {
+                        HStack {
+                            ProgressView()
+                            Text("マイクと AI に接続中…").font(.subheadline)
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            HStack(spacing: 2) {
+                                ForEach(0..<5) { index in
+                                    Capsule()
+                                        .fill(index < listener.level ? Color.red : Color.secondary.opacity(0.25))
+                                        .frame(width: 3, height: CGFloat(5 + 3 * index))
+                                }
+                            }
+                            .accessibilityElement()
+                            .accessibilityLabel("マイク入力")
+                            .accessibilityValue("\(listener.level) / 5")
+                            Text("聞き取り中").font(.subheadline.bold()).foregroundStyle(.red).fixedSize()
+                            Text(listener.feedback).font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !listener.transcript.isEmpty {
+                            Text(listener.transcript).font(.subheadline).lineLimit(2).truncationMode(.head)
+                                .privacySensitive()
+                        }
+                    }
+                    if !listener.ids.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack {
+                                ForEach(listener.ids, id: \.self) { id in
+                                    if let product = items.first(where: { $0.id == id && $0.orderable }) {
+                                        Button("\(product.name)  \(yen(product.price))") { choose(product) }
+                                            .buttonStyle(.bordered).disabled(loading)
+                                            .accessibilityIdentifier("live-\(id)")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal).padding(.bottom, 8)
+            } else if case let .failed(reason) = listener.phase {
+                Notice(reason).padding(.horizontal)
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     filter(nil)

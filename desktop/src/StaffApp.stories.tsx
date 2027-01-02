@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import liveMenu from '../../docs/src/userguide/mobile/images/swiftui/live-menu.png'
 import storeSearch from '../../docs/src/userguide/mobile/images/swiftui/store-search.png'
 import recommendations from '../../docs/src/userguide/mobile/images/swiftui/recommendations.png'
 import tableOrders from '../../docs/src/userguide/mobile/images/swiftui/table-orders.png'
@@ -47,6 +48,13 @@ const meta = {
 } satisfies Meta<typeof StaffScreens>
 export default meta
 type Story = StoryObj<typeof meta>
+
+export const LiveMenu: Story = {
+  name: '音声でメニュー候補を表示',
+  args: { device: 'iPhone', screens: [
+    { image: liveMenu, caption: 'マイクの音量と聞き取った言葉を確認し、候補を選ぶ' },
+  ] },
+}
 
 export const Ordering: Story = {
   name: 'お店の検索とおすすめ',
